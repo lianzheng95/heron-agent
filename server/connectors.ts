@@ -91,7 +91,8 @@ export function isPushSourceType(type: string): boolean {
     type === "wecom" ||
     type === "dingtalk" ||
     type === "ruliu" ||
-    type === "digest"
+    type === "digest" ||
+    type === "manual"
   );
 }
 

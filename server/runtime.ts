@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { Store, nowIso, uid } from "./store.js";
 import { fetchSourceItems } from "./sources.js";
-import { clampSummary, taskSystemPrompt, taskUserMessage } from "./core.js";
+import { clampSummary, taskInstructionMessage, taskSystemPrompt, taskUserMessage } from "./core.js";
 import { createChatAgent } from "./pi.js";
 import { isPushSourceType } from "./connectors.js";
 import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./notifications.js";
@@ -54,8 +54,9 @@ import { buildDigest } from "./digest.js";
 import { archiveDir, dueArchiveDate, exportDay, listArchives, pruneArchives } from "./archive.js";
 import { pushDigestEvent } from "./digest-push.js";
 import { pushWeeklyEvent } from "./weekly-push.js";
-import { approveOutbox, createNotifier, drainOutbox, listOutbox, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
+import { approveOutbox, createNotifier, drainOutbox, listOutbox, notifyNow, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
 import { DEFAULT_TOOLS, executeTool, GATEWAY_TOOLS } from "./gateway.js";
+import { inQuietHours, startOfLocalDay } from "./schedules.js";
 import { workerEnv } from "./worker-env.js";
 import { SCHEMA_VERSION } from "./db.js";
 import type { ChatMessage, ChatToolTrace, RunRecord, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult } from "./types.js";
@@ -72,7 +73,7 @@ const MAX_TRACE_CHARS = 1_600;
 /** Profile text injected into the chat prompt; the task prompt has its own budget. */
 const MAX_PROFILE_PROMPT_CHARS = 2_400;
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 type Emit = (event: Record<string, unknown>) => void;
 
@@ -246,14 +247,20 @@ export class Runtime {
     if (this.ticking) return;
     this.ticking = true;
     const now = new Date();
+    const settings = this.store.getSettings();
     try {
       reconcileTasks(this.store, now, MAX_ATTEMPTS, { alive: (row) => this.isAlive(row) });
       ensureSourceTimers(this.store, now, this.pollMs);
       await this.fireDueTimers(now);
+      this.fireDueSchedules(now);
       flushPendingMonitors(this.store, now);
       flushUnroutedEvents(this.store, now);
       await this.dispatch(now);
-      await drainOutbox(this.store, this.notifier, { now, windowMs: this.outboxWindowMs });
+      // Quiet hours hold delivery, not work: results keep accumulating and go
+      // out when the window closes.
+      if (!inQuietHours(now, settings.quietStart, settings.quietEnd)) {
+        await drainOutbox(this.store, this.notifier, { now, windowMs: this.outboxWindowMs });
+      }
       if (now.getTime() - this.lastPruneAt > 60 * 60_000) {
         this.lastPruneAt = now.getTime();
         this.maintain(now);
@@ -263,6 +270,59 @@ export class Runtime {
     } finally {
       this.ticking = false;
     }
+  }
+
+  private capNotifiedDay = "";
+
+  /** Tell the user once per day that the ceiling was hit, then stay quiet. */
+  private announceCostCap(now: Date): void {
+    const day = startOfLocalDay(now).toISOString();
+    if (this.capNotifiedDay === day) return;
+    this.capNotifiedDay = day;
+    const cap = this.store.getSettings().dailyCostCapUsd;
+    try {
+      notifyNow(this.store, {
+        title: "已达到每日花费上限",
+        body: `今天已经花到 $${cap.toFixed(2)}，后台任务会停到明天。可以在运行台里调整上限或关闭。`,
+      });
+    } catch (error) {
+      console.warn(`[budget] could not queue cap notice: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    console.warn(`[budget] daily cap $${cap} reached at ${now.toISOString()}`);
+  }
+
+  /**
+   * User-defined schedules become ordinary manual tasks. A scheduled task is
+   * just "the same request, queued again by the clock", so it inherits the
+   * worker budget, tool bundle and audit trail without a new execution path.
+   */
+  private fireDueSchedules(now: Date): void {
+    for (const schedule of this.store.dueSchedules(now)) {
+      try {
+        const task = this.store.createManualTask({
+          instruction: schedule.instruction,
+          title: schedule.instruction.replace(/\s+/g, " ").slice(0, 60),
+        });
+        this.store.markScheduleFired(schedule.id, now);
+        console.log(`[schedule] fired ${schedule.id} -> ${task.id}`);
+      } catch (error) {
+        console.error(`[schedule] ${schedule.id}: ${error instanceof Error ? error.message : String(error)}`);
+        // Advance anyway so a broken schedule cannot spin the tick.
+        this.store.markScheduleFired(schedule.id, now);
+      }
+    }
+  }
+
+  /** Today's spend, compared with the user's ceiling. Zero means "no ceiling". */
+  private overDailyCap(now: Date): boolean {
+    const cap = this.store.getSettings().dailyCostCapUsd;
+    if (!cap || cap <= 0) return false;
+    const since = startOfLocalDay(now).toISOString();
+    const row = this.store.db.get<{ cost: number }>(
+      "SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM runs WHERE started_at >= ?",
+      since,
+    );
+    return Number(row?.cost ?? 0) >= cap;
   }
 
   private async fireDueTimers(now: Date): Promise<void> {    for (const timer of dueTimers(this.store, now)) {
@@ -302,7 +362,12 @@ export class Runtime {
 
   private async dispatch(now: Date): Promise<void> {
     const settings = this.store.getSettings();
+    if (settings.paused) return;
     if (!settings.demoMode && !this.store.hasApiKey(settings.provider)) return;
+    if (this.overDailyCap(now)) {
+      this.announceCostCap(now);
+      return;
+    }
 
     while (this.active.size < this.concurrency) {
       const task = claimNextTask(this.store, this.owner, {
@@ -433,13 +498,16 @@ export class Runtime {
         monitor,
         source,
         memory,
+        instruction: task.instruction,
         recent: this.store.recentDoneTitles(task.monitorId, task.id, 5),
         related: findRelatedTasks(this.store, task, 3),
         maxSummaryChars: monitor?.maxSummaryChars,
       }),
       maxSummaryChars: monitor?.maxSummaryChars,
       runId,
-      userMessage: taskUserMessage(task),
+      userMessage: task.instruction
+        ? taskInstructionMessage({ instruction: task.instruction, url: task.url })
+        : taskUserMessage(task),
       budget: budgetFromEnv(),
       allowedTools,
     };
@@ -887,6 +955,14 @@ export class Runtime {
         );
         return { text: result.content.map((block) => block.text).join("\n"), isError: Boolean(result.isError) };
       },
+      createTask: (input) => {
+        const task = this.store.createManualTask(input);
+        this.wake();
+        return task;
+      },
+      addSchedule: (input) => this.store.addSchedule(input),
+      listSchedules: () => this.store.listSchedules(),
+      removeSchedule: (id) => this.store.removeSchedule(id),
       moveProfileEntry: (fromDimension, line, toDimension, content) =>
         moveProfileEntry(
           this.store,

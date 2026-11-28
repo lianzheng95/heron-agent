@@ -13,6 +13,22 @@
 
 ---
 
+## v0.6.0 — 2026-11-28
+
+### 改了什么
+
+- **一次性任务**：`POST /api/tasks` 和对话工具 `create_task`，用用户自己的原话排一个任务，不需要 Monitor、不需要来源；worker 把它当"用户指令"而不是"待判断内容"，结果进结果列表。
+- **计划任务**：`POST /api/schedules` 与 `schedule_task`，按本地 `HH:MM` 在「一次 / 每天 / 工作日 / 每周」触发；触发后就是一条普通手动任务，因此继承同一套预算与审计。配套 `list_schedules`、`cancel_schedule` 与 `GET/PATCH/DELETE /api/schedules`。
+- **自动化控制**：全局暂停、静默时段（跨零点）、每日花费上限（每天只提醒一次）。暂停只停派发、不删任务；静默只压通知、结果照常积累。
+- **运行台新增面板**：暂停开关、静默时段、每日上限，以及计划任务的列表与增删。
+- 数据结构升到 schema 11：`tasks.instruction`、`schedules` 表；`/api/bootstrap` 带上 `schedules`。
+
+### 验证
+
+258 个测试（新增：时间计算、计划→任务→demo worker 全链路、暂停、成本上限、手动任务提示词边界），typecheck、build 通过，UI 冒烟在空实例与有数据实例上均通过。
+
+---
+
 ## v0.5.0 — 2026-11-28
 
 ### 改了什么

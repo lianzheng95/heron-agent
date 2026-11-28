@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -302,6 +302,25 @@ export class Db {
     if (version < 6) {
       this.addColumnIfMissing("tasks", "bookmarked_at", "TEXT");
       this.addColumnIfMissing("tasks", "bookmark_rank", "INTEGER NOT NULL DEFAULT 0");
+    }
+    if (version < 11) {
+      // One-off and scheduled work: a task can carry its own instruction, and a
+      // schedule holds an instruction plus when it should fire next.
+      this.addColumnIfMissing("tasks", "instruction", "TEXT");
+      this.handle.exec(
+        `CREATE TABLE IF NOT EXISTS schedules (
+           id           TEXT PRIMARY KEY,
+           instruction  TEXT NOT NULL,
+           time_of_day  TEXT NOT NULL,
+           frequency    TEXT NOT NULL,
+           weekday      INTEGER,
+           enabled      INTEGER NOT NULL DEFAULT 1,
+           next_at      TEXT NOT NULL,
+           last_run_at  TEXT,
+           created_at   TEXT NOT NULL
+         )`,
+      );
+      this.handle.exec("CREATE INDEX IF NOT EXISTS schedules_due ON schedules (enabled, next_at)");
     }
     if (version < 10) {
       this.addColumnIfMissing("chat_sessions", "pinned", "INTEGER NOT NULL DEFAULT 0");

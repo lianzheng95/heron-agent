@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import {
   appendMemory,
   approveOutboxMessage,
+  createSchedule,
   deleteMemoryEntry,
+  deleteSchedule,
   getExports,
   getMemory,
   getOutbox,
@@ -11,13 +13,16 @@ import {
   getSourceHealth,
   getSystem,
   getToolCalls,
+  listSchedules,
   rejectOutboxMessage,
   runBackup,
   runExport,
   saveMemory,
+  setScheduleEnabled,
+  updateControls,
   updateMemoryEntry,
 } from "./api";
-import type { ArchiveFile, Bootstrap, MemoryDoc, OutboxMessage, RunRecord, SourceHealth, SystemStatus, ToolCallRecord } from "./types";
+import type { ArchiveFile, Bootstrap, MemoryDoc, OutboxMessage, RunRecord, Schedule, ScheduleFrequency, SourceHealth, SystemStatus, ToolCallRecord } from "./types";
 
 type Tab = "overview" | "approvals" | "outbox" | "sources" | "memory" | "runs" | "tools";
 
@@ -110,6 +115,13 @@ export function OpsModal({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [notifyEnabled, setNotifyEnabled] = useState(() => localStorage.getItem("alwayson:notify") === "1");
+  const [schedules, setSchedules] = useState<Schedule[]>(bootstrap.state.schedules ?? []);
+  const [scheduleDraft, setScheduleDraft] = useState({ instruction: "", time: "09:00", frequency: "daily" as ScheduleFrequency });
+  const [controls, setControls] = useState({
+    quietStart: bootstrap.settings.quietStart ?? "",
+    quietEnd: bootstrap.settings.quietEnd ?? "",
+    dailyCostCapUsd: String(bootstrap.settings.dailyCostCapUsd ?? 0),
+  });
 
   const flash = (text: string, error = false) => {
     setNotice({ text, error });
@@ -125,6 +137,7 @@ export function OpsModal({
       const exported = await getExports();
       setArchives(exported.files);
       setArchiveMeta({ dir: exported.dir, hour: exported.hour });
+      setSchedules(await listSchedules());
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
     }
@@ -246,6 +259,67 @@ export function OpsModal({
     try {
       await saveMemory({ raw: profileDraft });
       flash("记忆已保存，下一次任务会带上新内容");
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveControls = async (patch: {
+    paused?: boolean;
+    quietStart?: string;
+    quietEnd?: string;
+    dailyCostCapUsd?: number;
+  }) => {
+    setBusy(true);
+    try {
+      await updateControls(patch);
+      await load();
+      refresh();
+      flash("已保存。");
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleSchedule = async (id: string, enabled: boolean) => {
+    try {
+      await setScheduleEnabled(id, enabled);
+      await load();
+      refresh();
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    }
+  };
+
+  const removeSchedule = async (id: string) => {
+    try {
+      await deleteSchedule(id);
+      await load();
+      refresh();
+      flash("已删除这个计划。");
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    }
+  };
+
+  const addSchedule = async () => {
+    const instruction = scheduleDraft.instruction.trim();
+    if (!instruction) return;
+    setBusy(true);
+    try {
+      const schedule = await createSchedule({
+        instruction,
+        timeOfDay: scheduleDraft.time,
+        frequency: scheduleDraft.frequency,
+      });
+      setScheduleDraft((current) => ({ ...current, instruction: "" }));
+      await load();
+      refresh();
+      flash(`已添加：下次 ${inFuture(schedule.nextAt)}。`);
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
     } finally {
@@ -386,6 +460,134 @@ export function OpsModal({
                     <button className="ghost-btn small" disabled={busy} onClick={() => void archive()}>立即导出昨天</button>
                     <button className="ghost-btn small" onClick={() => void toggleNotifications()}>
                       {notifyEnabled ? "关闭桌面通知" : "开启桌面通知"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="ops-row">
+                <div className="ops-panel">
+                  <h3>自动化控制</h3>
+                  <ul className="ops-list">
+                    <li>
+                      <span>总开关</span>
+                      <span className="ops-mono">{bootstrap.settings.paused ? "已暂停（不派发任何后台任务）" : "运行中"}</span>
+                    </li>
+                    <li>
+                      <span>静默时段</span>
+                      <span className="ops-actions">
+                        <input
+                          className="ops-input"
+                          type="time"
+                          value={controls.quietStart}
+                          onChange={(event) => setControls((current) => ({ ...current, quietStart: event.target.value }))}
+                        />
+                        <span className="ops-muted">→</span>
+                        <input
+                          className="ops-input"
+                          type="time"
+                          value={controls.quietEnd}
+                          onChange={(event) => setControls((current) => ({ ...current, quietEnd: event.target.value }))}
+                        />
+                      </span>
+                    </li>
+                    <li>
+                      <span>每日花费上限</span>
+                      <span className="ops-actions">
+                        <span className="ops-muted">$</span>
+                        <input
+                          className="ops-input"
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={controls.dailyCostCapUsd}
+                          onChange={(event) => setControls((current) => ({ ...current, dailyCostCapUsd: event.target.value }))}
+                        />
+                      </span>
+                    </li>
+                  </ul>
+                  <div className="ops-actions">
+                    <button
+                      className={bootstrap.settings.paused ? "primary-btn small" : "ghost-btn small"}
+                      disabled={busy}
+                      onClick={() => void saveControls({ paused: !bootstrap.settings.paused })}
+                    >
+                      {bootstrap.settings.paused ? "恢复后台任务" : "暂停后台任务"}
+                    </button>
+                    <button
+                      className="ghost-btn small"
+                      disabled={busy}
+                      onClick={() =>
+                        void saveControls({
+                          quietStart: controls.quietStart,
+                          quietEnd: controls.quietEnd,
+                          dailyCostCapUsd: Number(controls.dailyCostCapUsd) || 0,
+                        })
+                      }
+                    >
+                      保存静默与上限
+                    </button>
+                  </div>
+                  <p className="ops-muted ops-hint">
+                    暂停只停派发，不删任务；静默时段只压住通知，结果照常积累；上限为 0 表示不限制。
+                  </p>
+                </div>
+
+                <div className="ops-panel">
+                  <h3>计划任务</h3>
+                  {schedules.length ? (
+                    <ul className="ops-list">
+                      {schedules.map((schedule) => (
+                        <li key={schedule.id}>
+                          <span className="ops-ellipsis" title={schedule.instruction}>
+                            {schedule.instruction.slice(0, 40)}
+                          </span>
+                          <span className="ops-muted">
+                            {schedule.timeOfDay} · {schedule.frequency}
+                            {schedule.frequency === "weekly" ? ` · 周${(schedule.weekday ?? 1) + 1}` : ""}
+                          </span>
+                          <span className="ops-muted">{schedule.enabled ? `下次 ${inFuture(schedule.nextAt)}` : "已暂停"}</span>
+                          <span className="ops-actions">
+                            <button className="text-btn" onClick={() => void toggleSchedule(schedule.id, !schedule.enabled)}>
+                              {schedule.enabled ? "暂停" : "启用"}
+                            </button>
+                            <button className="text-btn danger" onClick={() => void removeSchedule(schedule.id)}>
+                              删除
+                            </button>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="ops-empty">还没有计划任务。在对话里说“每天早上 9 点总结昨天的结果”就会出现在这里。</p>
+                  )}
+                  <div className="ops-schedule-form">
+                    <input
+                      className="ops-input wide"
+                      placeholder="要做的事，例如：总结昨天的结果"
+                      value={scheduleDraft.instruction}
+                      onChange={(event) => setScheduleDraft((current) => ({ ...current, instruction: event.target.value }))}
+                    />
+                    <input
+                      className="ops-input"
+                      type="time"
+                      value={scheduleDraft.time}
+                      onChange={(event) => setScheduleDraft((current) => ({ ...current, time: event.target.value }))}
+                    />
+                    <select
+                      className="ops-input"
+                      value={scheduleDraft.frequency}
+                      onChange={(event) =>
+                        setScheduleDraft((current) => ({ ...current, frequency: event.target.value as ScheduleFrequency }))
+                      }
+                    >
+                      <option value="once">一次</option>
+                      <option value="daily">每天</option>
+                      <option value="weekdays">工作日</option>
+                      <option value="weekly">每周</option>
+                    </select>
+                    <button className="primary-btn small" disabled={busy || !scheduleDraft.instruction.trim()} onClick={() => void addSchedule()}>
+                      添加
                     </button>
                   </div>
                 </div>

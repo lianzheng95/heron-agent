@@ -1,7 +1,7 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { Model } from "@earendil-works/pi-ai";
-import type { AppState, Monitor, Source, SourceConfig, SourceType, Task } from "./types.js";
+import type { AppState, Monitor, Schedule, ScheduleFrequency, Source, SourceConfig, SourceType, Task } from "./types.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
 import { safeFetchText, stripHtml } from "./net.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
@@ -79,6 +79,16 @@ export interface ChatToolContext {
   ): { outcome: "written" | "duplicate" | "superseded"; matchedText?: string };
   /** Run a gateway tool in the control plane (same guards as background runs). */
   runGatewayTool?(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /** Queue one piece of work with its own instruction, without a Monitor. */
+  createTask?(input: { instruction: string; url?: string }): Task;
+  addSchedule?(input: {
+    instruction: string;
+    timeOfDay: string;
+    frequency: ScheduleFrequency;
+    weekday?: number;
+  }): Schedule;
+  listSchedules?(): Schedule[];
+  removeSchedule?(id: string): boolean;
   updateProfile(dimension: string, mode: "append" | "replace", content: string): string;
   listInbox?(query: { limit?: number; status?: "new" | "routed" | "ignored" }): {
     events: Array<{ id: string; sourceId: string; title: string; url: string; status: string; receivedAt: string }>;
@@ -162,6 +172,9 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "- 用户贴链接或问“这篇文章说什么”时，用 fetch_url 读正文再回答；不要凭 URL 猜内容。",
     "- 用户问本地笔记/文件时用 list_files 找到再 read_file；只能读允许目录，路径不确定就先列目录。",
     "- 要查最新的论文或资料用 arxiv_search / web_search；搜索服务没配就直说，不要编结果。",
+    "- 用户要的是**一次性**的事（读这篇、整理这份报告），用 create_task，不要为此建 Monitor。",
+    "- 用户要的是**按时间重复**的事（每天早上、每周一），用 schedule_task，时间是本地 HH:MM；这不是 Monitor，不需要来源。",
+    "- Monitor 只用于「持续盯一个新内容来源」。用户问计划任务/一次性任务时，用 list_schedules 或 list_tasks，别把两者混起来。",
     "- 用户问收件箱或未分派内容，用 list_inbox；要把某条分给关注任务，用 route_inbox_item。",
     "- 用户问真实成本、哪次运行最贵、有没有失败，用 usage_report；不要拿条数乘单价冒充账单。",
     "- 结果只出现在应用内结果列表和关注任务页，不会自动出现在对话里。",
@@ -681,6 +694,107 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         additionalProperties: false,
       },
       ctx,
+    ),
+    tool(
+      "create_task",
+      "Do something once, now",
+      [
+        "Queue one piece of work with the user's own instruction and run it in the background as a normal task.",
+        "Use this when the request is a single job (read this link, summarise this report) rather than a standing watch.",
+        "It needs no Monitor and no source; the result lands in the results list.",
+      ].join(" "),
+      {
+        type: "object",
+        properties: {
+          instruction: { type: "string", description: "What to do, in the user's own words" },
+          url: { type: "string", description: "Optional link the task is about" },
+        },
+        required: ["instruction"],
+        additionalProperties: false,
+      },
+      async (_id, params: any) => {
+        if (!ctx.createTask) return textResult("一次性任务当前不可用。", true);
+        const instruction = String(params?.instruction ?? "").trim();
+        if (!instruction) return textResult("需要 instruction", true);
+        try {
+          const task = ctx.createTask({ instruction, url: String(params?.url ?? "").trim() || undefined });
+          return textResult(`已排入队列：${task.title}。跑完会出现在结果列表里。`);
+        } catch (error) {
+          return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    ),
+    tool(
+      "schedule_task",
+      "Do something on a schedule",
+      [
+        "Create a recurring (or one-time) schedule that runs a task with this instruction.",
+        "time is local 24h HH:MM; frequency is once / daily / weekdays / weekly; weekday is 0=Sunday..6=Saturday for weekly.",
+        "Use this for 'every morning at 9', 'every Monday', 'tomorrow at 8' style requests.",
+      ].join(" "),
+      {
+        type: "object",
+        properties: {
+          instruction: { type: "string", description: "What to do each time" },
+          time: { type: "string", description: "Local time HH:MM, e.g. 09:00" },
+          frequency: { type: "string", enum: ["once", "daily", "weekdays", "weekly"] },
+          weekday: { type: "number", description: "0=Sunday..6=Saturday, only for weekly" },
+        },
+        required: ["instruction", "time", "frequency"],
+        additionalProperties: false,
+      },
+      async (_id, params: any) => {
+        if (!ctx.addSchedule) return textResult("计划任务当前不可用。", true);
+        try {
+          const schedule = ctx.addSchedule({
+            instruction: String(params?.instruction ?? ""),
+            timeOfDay: String(params?.time ?? ""),
+            frequency: String(params?.frequency ?? "daily") as ScheduleFrequency,
+            weekday: params?.weekday === undefined ? undefined : Number(params.weekday),
+          });
+          const next = new Date(schedule.nextAt);
+          return textResult(
+            `已创建计划：${schedule.instruction.slice(0, 40)}；${schedule.timeOfDay}，${schedule.frequency}；下次 ${next.toLocaleString("zh-CN")}。`,
+          );
+        } catch (error) {
+          return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    ),
+    tool(
+      "list_schedules",
+      "List schedules",
+      "List the user's schedules with their next firing time and whether they are enabled.",
+      { type: "object", properties: {}, additionalProperties: false },
+      async () => {
+        const schedules = ctx.listSchedules?.() ?? [];
+        if (!schedules.length) return textResult("现在没有任何计划任务。");
+        return textResult(
+          schedules
+            .map(
+              (schedule) =>
+                `${schedule.id} | ${schedule.instruction.slice(0, 50)} | ${schedule.timeOfDay} ${schedule.frequency} | ${schedule.enabled ? "启用" : "暂停"} | 下次 ${new Date(schedule.nextAt).toLocaleString("zh-CN")}`,
+            )
+            .join("\n"),
+        );
+      },
+    ),
+    tool(
+      "cancel_schedule",
+      "Delete a schedule",
+      "Delete one schedule by id (get the id from list_schedules). Past results are kept.",
+      {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      async (_id, params: any) => {
+        if (!ctx.removeSchedule) return textResult("计划任务当前不可用。", true);
+        const id = String(params?.id ?? "").trim();
+        if (!id) return textResult("需要 id", true);
+        return ctx.removeSchedule(id) ? textResult("已删除这个计划。") : textResult("找不到这个计划。", true);
+      },
     ),
     tool(
       "update_profile",

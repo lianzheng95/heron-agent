@@ -12,6 +12,8 @@ import type {
   OutboxMessage,
   RelatedTask,
   RunRecord,
+  Schedule,
+  ScheduleFrequency,
   SearchResults,
   SourceHealth,
   SystemStatus,
@@ -247,6 +249,57 @@ export async function setBookmark(id: string, value: boolean): Promise<Task> {
 
 export async function retryTask(id: string): Promise<void> {
   await request(`/api/tasks/${encodeURIComponent(id)}/retry`, { method: "POST" });
+}
+
+// ------------------------------------------------------- one-off and scheduled work
+
+/** Queue one piece of work with its own instruction, without a Monitor. */
+export async function createOneOffTask(input: { instruction: string; url?: string; title?: string }): Promise<Task> {
+  const body = await request<{ ok: boolean; task: Task }>("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.task;
+}
+
+export async function listSchedules(): Promise<Schedule[]> {
+  const body = await request<{ schedules: Schedule[] }>("/api/schedules");
+  return body.schedules;
+}
+
+export async function createSchedule(input: {
+  instruction: string;
+  timeOfDay: string;
+  frequency: ScheduleFrequency;
+  weekday?: number;
+}): Promise<Schedule> {
+  const body = await request<{ ok: boolean; schedule: Schedule }>("/api/schedules", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.schedule;
+}
+
+export async function setScheduleEnabled(id: string, enabled: boolean): Promise<Schedule> {
+  const body = await request<{ ok: boolean; schedule: Schedule }>(`/api/schedules/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+  return body.schedule;
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  await request(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Global pause, quiet hours and the daily spend ceiling. */
+export async function updateControls(patch: {
+  paused?: boolean;
+  quietStart?: string;
+  quietEnd?: string;
+  dailyCostCapUsd?: number;
+}): Promise<void> {
+  await request("/api/controls", { method: "POST", body: JSON.stringify(patch) });
 }
 
 export async function saveSettings(input: {

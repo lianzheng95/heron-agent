@@ -5054,3 +5054,35 @@ button.slash-hint {
     display: none;
   }
 }
+
+/* --------------------------------------------------- ops: schedules & controls */
+
+.ops-input {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  min-width: 0;
+}
+
+.ops-input.wide {
+  flex: 1 1 220px;
+}
+
+.ops-schedule-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ops-hint {
+  margin-top: 8px;
+  line-height: 1.6;
+}

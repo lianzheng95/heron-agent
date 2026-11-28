@@ -24,6 +24,8 @@ Everything is local: SQLite (WAL) as the single source of truth, the server boun
 | **Work** | Each item becomes one task and one worker process with a capability bundle, a step budget, a cost budget and a wall-clock limit. |
 | **Remember** | `PROFILE.md` (identity, goals, interests, output preferences, boundaries) is injected into every run; per-monitor `PROGRESS.md` carries continuity between items. Writes are versioned and reversible. |
 | **Deliver** | Results grouped by batch in the app, an outbox with aggregation, approval and retry, a daily digest, a weekly report, markdown/JSON export, and desktop notifications. |
+| **Do it now / on a clock** | Ask for a single job with `create_task` (no Monitor, no source), or say "every morning at 9" and a schedule fires the same instruction as an ordinary task. |
+| **Stay in bounds** | Global pause, quiet hours that hold delivery instead of work, and a daily spend ceiling that warns once and then stops dispatch. |
 | **Operate** | Ops console: queue, leases, timers, inbox, outbox, approvals, memory, run traces, tool-call audit, Prometheus metrics, `/api/ready`, backups and retention. |
 
 ## Quick start
@@ -139,7 +141,7 @@ data/users/<name>/
 ## Testing
 
 ```bash
-npm test            # 244 tests (node:test), compiled with tsc first
+npm test            # 258 tests (node:test), compiled with tsc first
 npm run typecheck   # web + server + tests
 npm run build       # production build
 npm run ui:smoke    # Playwright walk over every view; fails on console errors
@@ -149,12 +151,13 @@ The suite covers store and migrations, inbox routing and dedupe, timer semantics
 
 ## Status and roadmap
 
-`0.5.0` — usable daily for information work, and honest about what it is not:
+`0.6.0` — usable daily for information work **and** for the two things a personal agent needs beyond watching: one-off jobs and a clock. Honest about what it is not:
 
 - **Not yet packaged as a desktop app.** The "desktop" mode opens a browser app window; tray/autostart are Windows-only scripts. Electron packaging, sleep/wake handling and keychain integration are open work.
-- **Reminders and scheduled user-defined tasks are not wired yet.** Timers exist and are durable, but a fired follow-up does not create work.
-- **No global pause, quiet hours or daily cost ceiling.** Only per-run limits and per-monitor volume.
-- **One-off tasks** (run this link now, without creating a Monitor) are designed but not implemented.
+- **No page-change or folder watchers.** A source is a feed, a calendar or a webhook; "tell me when this page changes" still needs a feed.
+- **No file writes, shell, email send or calendar writes.** Read-only tools only, by design, until an approval flow exists for side effects.
+- **No PDF/Office parsing.** HTML pages and plain text only.
+- **Semantic search is still `LIKE`.** Multi-word and near-miss queries underperform on Chinese.
 
 The full, evidence-backed list lives in [`docs/audit/backlog.md`](docs/audit/backlog.md); what was already fixed is in [`docs/audit/rounds.md`](docs/audit/rounds.md).
 

@@ -5,6 +5,7 @@ import { nowIso, uid } from "./clock.js";
 import { MAX_PENDING_ITEMS, defaultVolumePolicy, normalizeVolumePolicy } from "./volume.js";
 import { defaultModel, defaultProvider, getProvider, hasProviderEnv, setProviderEnv } from "./providers.js";
 import { appendIntentLine } from "./intent-note.js";
+import { nextOccurrence, parseFrequency, parseTimeOfDay } from "./schedules.js";
 import type {
   AppConfig,
   AppSettings,
@@ -15,6 +16,8 @@ import type {
   Monitor,
   MonitorOutput,
   PendingItem,
+  Schedule,
+  ScheduleFrequency,
   Session,
   Source,
   SourceItem,
@@ -86,7 +89,16 @@ export function createDefaultState(): AppState {
     sessions: [],
     chatSessions: [],
     chat: [welcomeMessage()],
-    settings: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, demoMode: false },
+    schedules: [],
+    settings: {
+      provider: DEFAULT_PROVIDER,
+      model: DEFAULT_MODEL,
+      demoMode: false,
+      paused: false,
+      quietStart: "",
+      quietEnd: "",
+      dailyCostCapUsd: 0,
+    },
   };
 }
 
@@ -130,6 +142,7 @@ export interface TaskRow {
   url: string;
   abstract: string | null;
   published_at: string | null;
+  instruction: string | null;
   status: string;
   summary: string | null;
   error: string | null;
@@ -148,8 +161,33 @@ export interface TaskRow {
   finished_at: string | null;
 }
 
-interface ChatRow {
+interface ScheduleRow {
   id: string;
+  instruction: string;
+  time_of_day: string;
+  frequency: string;
+  weekday: number | null;
+  enabled: number;
+  next_at: string;
+  last_run_at: string | null;
+  created_at: string;
+}
+
+function scheduleFromRow(row: ScheduleRow): Schedule {
+  return {
+    id: row.id,
+    instruction: row.instruction,
+    timeOfDay: row.time_of_day,
+    frequency: row.frequency as ScheduleFrequency,
+    weekday: row.weekday ?? undefined,
+    enabled: Boolean(row.enabled),
+    nextAt: row.next_at,
+    lastRunAt: row.last_run_at ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
+interface ChatRow {  id: string;
   session_id: string | null;
   role: string;
   text: string;
@@ -218,6 +256,7 @@ export function taskFromRow(row: TaskRow): Task {
     url: row.url,
     abstract: row.abstract ?? undefined,
     publishedAt: row.published_at ?? undefined,
+    instruction: row.instruction ?? undefined,
     status: row.status as TaskStatus,
     summary: row.summary ?? undefined,
     error: row.error ?? undefined,
@@ -241,6 +280,7 @@ const TASK_PATCH_COLUMNS: Record<string, string> = {
   status: "status",
   sessionId: "session_id",
   summary: "summary",
+  instruction: "instruction",
   error: "error",
   cancelReason: "cancel_reason",
   priority: "priority",
@@ -332,6 +372,7 @@ export class Store {
           undefined,
       ),
       chat: this.listChat(CHAT_CAP),
+      schedules: this.listSchedules(),
       settings: this.getSettings(),
     };
   }
@@ -345,15 +386,29 @@ export class Store {
       provider: map.get("provider") ?? DEFAULT_PROVIDER,
       model: map.get("model") ?? DEFAULT_MODEL,
       demoMode: map.get("demoMode") === "1",
+      paused: map.get("paused") === "1",
+      quietStart: map.get("quietStart") ?? "",
+      quietEnd: map.get("quietEnd") ?? "",
+      dailyCostCapUsd: Number(map.get("dailyCostCapUsd") ?? 0) || 0,
     };
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
     const next = { ...this.getSettings(), ...patch };
+    const put = (key: string, value: string) =>
+      this.db.run(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        key,
+        value,
+      );
     this.db.transaction(() => {
-      this.db.run("INSERT INTO settings (key, value) VALUES ('provider', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", next.provider);
-      this.db.run("INSERT INTO settings (key, value) VALUES ('model', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", next.model);
-      this.db.run("INSERT INTO settings (key, value) VALUES ('demoMode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", next.demoMode ? "1" : "0");
+      put("provider", next.provider);
+      put("model", next.model);
+      put("demoMode", next.demoMode ? "1" : "0");
+      put("paused", next.paused ? "1" : "0");
+      put("quietStart", next.quietStart);
+      put("quietEnd", next.quietEnd);
+      put("dailyCostCapUsd", String(next.dailyCostCapUsd));
     });
     return next;
   }
@@ -834,6 +889,131 @@ export class Store {
     return rows.reverse().map(sessionFromRow);
   }
 
+  // ------------------------------------------------------------------ schedules
+
+  listSchedules(): Schedule[] {
+    const rows = this.db.all<ScheduleRow>("SELECT * FROM schedules ORDER BY next_at ASC");
+    return rows.map(scheduleFromRow);
+  }
+
+  getSchedule(id: string): Schedule | undefined {
+    const row = this.db.get<ScheduleRow>("SELECT * FROM schedules WHERE id = ?", id);
+    return row ? scheduleFromRow(row) : undefined;
+  }
+
+  /** Create a user-defined schedule and precompute its first firing instant. */
+  addSchedule(input: {
+    instruction: string;
+    timeOfDay: string;
+    frequency: ScheduleFrequency;
+    weekday?: number;
+    now?: Date;
+  }): Schedule {
+    const instruction = input.instruction.trim();
+    if (!instruction) throw new Error("计划内容不能为空");
+    const time = parseTimeOfDay(input.timeOfDay);
+    if (!time.ok) throw new Error(time.error);
+    const frequency = parseFrequency(input.frequency);
+    if (!frequency.ok) throw new Error(frequency.error);
+    const now = input.now ?? new Date();
+    const schedule: Schedule = {
+      id: uid("sch"),
+      instruction: instruction.slice(0, 2_000),
+      timeOfDay: time.value!,
+      frequency: frequency.value!,
+      weekday: frequency.value === "weekly" ? Math.max(0, Math.min(6, Number(input.weekday ?? 1))) : undefined,
+      enabled: true,
+      nextAt: nextOccurrence({ timeOfDay: time.value!, frequency: frequency.value!, weekday: input.weekday }, now).toISOString(),
+      createdAt: nowIso(now),
+    };
+    this.db.run(
+      `INSERT INTO schedules (id, instruction, time_of_day, frequency, weekday, enabled, next_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      schedule.id,
+      schedule.instruction,
+      schedule.timeOfDay,
+      schedule.frequency,
+      schedule.weekday ?? null,
+      schedule.nextAt,
+      schedule.createdAt,
+    );
+    return schedule;
+  }
+
+  /** Remove a schedule; what it already produced stays in the task history. */
+  removeSchedule(id: string): boolean {
+    return this.db.run("DELETE FROM schedules WHERE id = ?", id).changes === 1;
+  }
+
+  setScheduleEnabled(id: string, enabled: boolean, now = new Date()): Schedule | undefined {
+    const current = this.getSchedule(id);
+    if (!current) return undefined;
+    const nextAt = enabled
+      ? nextOccurrence({ timeOfDay: current.timeOfDay, frequency: current.frequency, weekday: current.weekday }, now).toISOString()
+      : current.nextAt;
+    this.db.run("UPDATE schedules SET enabled = ?, next_at = ? WHERE id = ?", enabled ? 1 : 0, nextAt, id);
+    return this.getSchedule(id);
+  }
+
+  /** Schedules whose next occurrence is due. */
+  dueSchedules(now = new Date()): Schedule[] {
+    return this.db
+      .all<ScheduleRow>("SELECT * FROM schedules WHERE enabled = 1 AND next_at <= ? ORDER BY next_at ASC", now.toISOString())
+      .map(scheduleFromRow);
+  }
+
+  markScheduleFired(id: string, now = new Date()): Schedule | undefined {
+    const current = this.getSchedule(id);
+    if (!current) return undefined;
+    if (current.frequency === "once") {
+      this.db.run(
+        "UPDATE schedules SET enabled = 0, last_run_at = ?, next_at = ? WHERE id = ?",
+        nowIso(now),
+        current.nextAt,
+        id,
+      );
+      return this.getSchedule(id);
+    }
+    const nextAt = nextOccurrence(
+      { timeOfDay: current.timeOfDay, frequency: current.frequency, weekday: current.weekday },
+      now,
+    ).toISOString();
+    this.db.run("UPDATE schedules SET last_run_at = ?, next_at = ? WHERE id = ?", nowIso(now), nextAt, id);
+    return this.getSchedule(id);
+  }
+
+  // ----------------------------------------------------------------- manual work
+
+  /**
+   * A synthetic source for work the user asked for directly. It never polls; it
+   * exists so one-off work can be a Task without inventing a Monitor.
+   */
+  ensureManualSource(): Source {
+    const existing = this.getSource("manual");
+    if (existing) return existing;
+    return this.addSource({ id: "manual", name: "手动任务", type: "manual", config: {} });
+  }
+
+  /** Queue one piece of work with its own instruction, outside any Monitor. */
+  createManualTask(input: { instruction: string; title?: string; url?: string; priority?: number }): Task {
+    const instruction = input.instruction.trim();
+    if (!instruction) throw new Error("任务内容不能为空");
+    const source = this.ensureManualSource();
+    const title = (input.title ?? instruction).replace(/\s+/g, " ").trim().slice(0, 80) || "手动任务";
+    const task = this.insertTask({
+      sourceId: source.id,
+      sourceName: source.name,
+      externalId: uid("manual"),
+      title,
+      url: input.url?.trim() ?? "",
+      abstract: instruction,
+      instruction,
+      priority: input.priority ?? 10,
+    });
+    if (!task) throw new Error("任务创建失败");
+    return task;
+  }
+
   /** Recompute a batch from its tasks; cheap, idempotent, and crash-safe. */
   refreshSession(id: string): Session | undefined {
     const counts = this.db.get<{
@@ -903,6 +1083,7 @@ export class Store {
     url: string;
     abstract?: string;
     publishedAt?: string;
+    instruction?: string;
     priority?: number;
     status?: TaskStatus;
     demo?: boolean;
@@ -919,6 +1100,7 @@ export class Store {
       url: input.url,
       abstract: input.abstract,
       publishedAt: input.publishedAt,
+      instruction: input.instruction,
       status: input.status ?? "queued",
       priority: input.priority ?? 0,
       attempts: 0,
@@ -928,8 +1110,8 @@ export class Store {
     const result = this.db.run(
       `INSERT OR IGNORE INTO tasks
         (id, monitor_id, session_id, source_id, source_name, event_id, external_id, title, url, abstract,
-         published_at, status, priority, attempts, demo, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         published_at, instruction, status, priority, attempts, demo, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       task.id,
       input.monitorId ?? null,
       input.sessionId ?? null,
@@ -941,6 +1123,7 @@ export class Store {
       input.url,
       input.abstract ?? null,
       input.publishedAt ?? null,
+      input.instruction ?? null,
       task.status,
       task.priority ?? 0,
       0,

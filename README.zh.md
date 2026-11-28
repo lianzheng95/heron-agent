@@ -23,6 +23,8 @@ Heron 不是"聊天框 + 定时任务"。它由两部分组成：**常驻的控�
 | **执行** | 每条内容变成一个任务、一个 worker 进程，带能力清单、步数预算、成本预算和墙钟上限。 |
 | **记忆** | `PROFILE.md`（身份、目标、关注、输出偏好、边界）注入每一次运行；每个 Monitor 的 `PROGRESS.md` 负责条目之间的连续性。写入有版本、可回滚。 |
 | **交付** | 结果按批次成组展示；outbox 负责聚合、审批与重试；每日摘要、每周报告、markdown/JSON 导出、桌面通知。 |
+| **随时做一次 / 按时做** | 用 `create_task` 直接排一次性任务（不需要 Monitor 和来源）；说"每天早上 9 点"就建一条计划，到点按同一套流程执行。 |
+| **有边界** | 全局暂停、静默时段（只压通知，不压工作）、每日花费上限（当天提醒一次后停止派发）。 |
 | **运维** | 运行台：队列、租约、定时器、Inbox、Outbox、待审批、记忆、运行 trace、工具调用审计、Prometheus 指标、`/api/ready`、备份与保留策略。 |
 
 ## 快速开始
@@ -138,7 +140,7 @@ data/users/<name>/
 ## 测试
 
 ```bash
-npm test            # 244 个测试（node:test），先 tsc 编译
+npm test            # 258 个测试（node:test），先 tsc 编译
 npm run typecheck   # web + server + tests
 npm run build       # 生产构建
 npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败
@@ -148,12 +150,13 @@ npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败
 
 ## 状态与路线
 
-`0.5.0`——信息流场景可以天天用，也诚实地标出它还不是什么：
+`0.6.0`——信息流场景可以天天用，也能做个人助理最需要的另外两件事：一次性任务和"按时"。也诚实地标出它还不是什么：
 
 - **还没有打包成桌面应用。** 目前的「桌面」只是浏览器应用窗口；托盘/自启是 Windows 脚本。Electron 打包、睡眠唤醒、钥匙串都还没做。
-- **提醒与用户自定义定时任务还没接上。** 定时器是持久化的，但触发的 follow-up 还不会产生任务。
-- **没有全局暂停、静默时段、每日成本上限。** 只有单次运行预算和每个 Monitor 的条数上限。
-- **一次性任务**（现在就把这个链接跑一下，不建 Monitor）已设计未实现。
+- **没有网页变化/文件夹监控。** 来源仍是 feed、日历或 webhook；"这页变了告诉我"目前需要它自带 feed。
+- **没有写文件、shell、发邮件、日历写入。** 副作用类能力在审批流程就绪前只做只读。
+- **读不了 PDF / Office。** 只处理 HTML 与纯文本。
+- **检索仍是 `LIKE`。** 多词、近义词、中文分词都还不行。
 
 带证据的完整清单在 [`docs/audit/backlog.md`](docs/audit/backlog.md)，已修的在 [`docs/audit/rounds.md`](docs/audit/rounds.md)。
 

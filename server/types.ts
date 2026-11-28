@@ -10,7 +10,9 @@ export type SourceType =
   | "ruliu"
   | "calendar"
   | "digest"
-  | "demo";
+  | "demo"
+  /** Synthetic source for work the user asked for directly, without a Monitor. */
+  | "manual";
 
 export interface SourceConfig {
   query?: string;
@@ -124,6 +126,11 @@ export interface Task {
   url: string;
   abstract?: string;
   publishedAt?: string;
+  /**
+   * What the user asked for, when there is no Monitor. A one-off task carries
+   * its own instruction; a scheduled task carries the instruction that fired it.
+   */
+  instruction?: string;
   status: TaskStatus;
   summary?: string;
   error?: string;
@@ -304,6 +311,34 @@ export interface AppSettings {
   provider: string;
   model: string;
   demoMode: boolean;
+  /** Master switch: a paused Heron claims no background work. */
+  paused: boolean;
+  /** Local quiet window, "HH:MM". Empty strings mean "no quiet hours". */
+  quietStart: string;
+  quietEnd: string;
+  /** 0 disables the ceiling. Checked against today's spend before dispatch. */
+  dailyCostCapUsd: number;
+}
+
+/**
+ * Something the user asked Heron to do on a schedule, outside any Monitor.
+ * `timeOfDay` is local wall-clock time; the next occurrence is precomputed in
+ * `nextAt` so the tick never has to reason about time zones.
+ */
+export type ScheduleFrequency = "once" | "daily" | "weekdays" | "weekly";
+
+export interface Schedule {
+  id: string;
+  instruction: string;
+  /** "HH:MM" in local time. */
+  timeOfDay: string;
+  frequency: ScheduleFrequency;
+  /** 0 = Sunday … 6 = Saturday; only for `weekly`. */
+  weekday?: number;
+  enabled: boolean;
+  nextAt: string;
+  lastRunAt?: string;
+  createdAt: string;
 }
 
 /** API-facing snapshot assembled from the database on every request. */
@@ -315,6 +350,7 @@ export interface AppState {
   sessions: Session[];
   chatSessions: ChatSession[];
   chat: ChatMessage[];
+  schedules: Schedule[];
   settings: AppSettings;
 }
 

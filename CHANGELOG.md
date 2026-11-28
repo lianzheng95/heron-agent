@@ -8,6 +8,27 @@ This file is the single authoritative release list. A longer Chinese write-up of
 each release (background, verification, screenshots) lives in
 [`docs/releases.zh.md`](docs/releases.zh.md).
 
+## 0.6.0 — 2026-11-28
+
+The release where Heron can be told *when* to work, not only *what* to watch.
+
+### Added
+
+- **One-off tasks.** `POST /api/tasks` and the chat tool `create_task` queue a job with the user's own instruction — no Monitor, no source. The worker receives the instruction as the authoritative request (not as scraped content), can use the same tools, and the result lands in the results list.
+- **Schedules.** `POST /api/schedules` and `schedule_task` run an instruction at a local `HH:MM` on `once` / `daily` / `weekdays` / `weekly`; a fired schedule becomes an ordinary manual task, so it inherits the worker budget and audit trail. `list_schedules`, `cancel_schedule`, and `GET/PATCH/DELETE /api/schedules` manage them.
+- **Automation controls.** Global pause (`paused`), quiet hours (`quietStart`/`quietEnd`, wrapping midnight) and a daily cost ceiling (`dailyCostCapUsd`) with a one-time warning per day. Pause stops dispatch without deleting work; quiet hours hold delivery, not work.
+- **Ops panel**: pause toggle, quiet-hours window, daily ceiling, and a schedule list with add / pause / delete.
+- `schedules` now appear in `/api/bootstrap` state; the schema moves to version 11 (`tasks.instruction`, `schedules` table).
+
+### Changed
+
+- `Task` can carry its own `instruction`; the worker prompt distinguishes "filter this item against a Monitor" from "do what the user asked".
+- The manual source type is push-only, so it never schedules polls.
+
+### Verified
+
+258 tests (new: scheduling maths, schedule → task → demo worker, pause, cost ceiling, manual-task prompt framing), typecheck, build, and the UI smoke run on both an empty and a populated instance.
+
 ## 0.5.0 — 2026-11-28
 
 The release that makes the project publishable.

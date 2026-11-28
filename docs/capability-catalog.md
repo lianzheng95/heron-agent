@@ -24,7 +24,7 @@
 | `notify_user` | worker | 任务没结束也能先发一条消息 | 进 outbox（本地通道、可审批），不绕过聚合与重试 |
 | `finish_task` | worker | 结束并交付 | 唯一能在预算耗尽后执行的工具 |
 
-对话侧另有管理类工具（`list_monitors`、`create_monitor`、`list_tasks`、`route_inbox_item`、`update_profile` 等），不经过网关，因为它们只读写本实例的状态。
+对话侧另有管理类工具（`list_monitors`、`create_monitor`、`list_tasks`、`route_inbox_item`、`update_profile` 等），不经过网关，因为它们只读写本实例的状态。v0.6.0 起还包括 `create_task`（一次性任务）、`schedule_task` / `list_schedules` / `cancel_schedule`（定时任务），以及 `POST /api/tasks`、`/api/schedules`、`/api/controls` 三个接口；对应的边界是：一次性/定时任务只会变成普通 Task，走同一套 worker 预算与工具白名单，不额外获得能力。
 
 Monitor 的 `tools` 白名单从上面这张表里选；未在 bundle 里的调用会被拒绝并写入 `tool_calls` 审计。
 

@@ -38,7 +38,7 @@ import { GATEWAY_TOOLS } from "./gateway.js";
 import { renderMetrics } from "./metrics.js";
 import { log } from "./logger.js";
 import type { WebhookFormat } from "./webhook.js";
-import type { EventStatus, Monitor, MonitorOutput, Source, SourceType, Task } from "./types.js";
+import type { AppSettings, EventStatus, Monitor, MonitorOutput, ScheduleFrequency, Source, SourceType, Task } from "./types.js";
 
 /**
  * Build the whole product API for one user. Every route closes over that user's
@@ -104,6 +104,10 @@ function publicSettings() {
     model: settings.model,
     models: providerModels(provider.id),
     providers: PROVIDERS.map((item) => ({ id: item.id, label: item.label, models: item.models })),
+    paused: settings.paused,
+    quietStart: settings.quietStart,
+    quietEnd: settings.quietEnd,
+    dailyCostCapUsd: settings.dailyCostCapUsd,
   };
 }
 
@@ -871,8 +875,74 @@ app.post("/api/tasks/:id/cancel", (req, res) => {  const task = store.getTask(re
   res.json({ ok: true, task: store.getTask(task.id) });
 });
 
-app.post("/api/tasks/:id/retry", (req, res) => {
-  const task: Task | undefined = store.getTask(req.params.id);
+// ------------------------------------------------------- one-off and scheduled work
+
+/** Queue one piece of work with its own instruction, without creating a Monitor. */
+app.post("/api/tasks", (req, res) => {
+  const instruction = typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
+  if (!instruction) return fail(res, 400, "bad_request", "需要 instruction");
+  if (instruction.length > 4_000) return fail(res, 400, "bad_request", "instruction 最多 4000 字");
+  const url = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+  try {
+    const task = store.createManualTask({
+      instruction,
+      url,
+      title: typeof req.body?.title === "string" ? req.body.title : undefined,
+    });
+    runtime.wake();
+    res.json({ ok: true, task });
+  } catch (error) {
+    fail(res, 400, "task_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/schedules", (_req, res) => {
+  res.json({ ok: true, schedules: store.listSchedules() });
+});
+
+app.post("/api/schedules", (req, res) => {
+  const instruction = typeof req.body?.instruction === "string" ? req.body.instruction : "";
+  try {
+    const schedule = store.addSchedule({
+      instruction,
+      timeOfDay: String(req.body?.timeOfDay ?? req.body?.time ?? ""),
+      frequency: String(req.body?.frequency ?? "daily") as ScheduleFrequency,
+      weekday: req.body?.weekday === undefined ? undefined : Number(req.body.weekday),
+    });
+    res.json({ ok: true, schedule });
+  } catch (error) {
+    fail(res, 400, "schedule_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.patch("/api/schedules/:id", (req, res) => {
+  if (typeof req.body?.enabled !== "boolean") return fail(res, 400, "bad_request", "需要 enabled");
+  const schedule = store.setScheduleEnabled(req.params.id, req.body.enabled);
+  if (!schedule) return fail(res, 404, "not_found", "没有这个计划");
+  res.json({ ok: true, schedule });
+});
+
+app.delete("/api/schedules/:id", (req, res) => {
+  if (!store.removeSchedule(req.params.id)) return fail(res, 404, "not_found", "没有这个计划");
+  res.json({ ok: true });
+});
+
+/** Global pause, quiet hours and the daily spend ceiling. */
+app.post("/api/controls", (req, res) => {
+  const patch: Partial<AppSettings> = {};
+  if (typeof req.body?.paused === "boolean") patch.paused = req.body.paused;
+  if (typeof req.body?.quietStart === "string") patch.quietStart = req.body.quietStart.trim();
+  if (typeof req.body?.quietEnd === "string") patch.quietEnd = req.body.quietEnd.trim();
+  if (req.body?.dailyCostCapUsd !== undefined) {
+    const cap = Number(req.body.dailyCostCapUsd);
+    if (!Number.isFinite(cap) || cap < 0) return fail(res, 400, "bad_request", "dailyCostCapUsd 必须是非负数");
+    patch.dailyCostCapUsd = Math.round(cap * 100) / 100;
+  }
+  const settings = store.updateSettings(patch);
+  res.json({ ok: true, settings: publicSettings(), paused: settings.paused });
+});
+
+app.post("/api/tasks/:id/retry", (req, res) => {  const task: Task | undefined = store.getTask(req.params.id);
   if (!task) {
     res.status(404).json({ ok: false, error: "task not found" });
     return;

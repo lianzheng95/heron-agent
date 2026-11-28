@@ -108,6 +108,8 @@ export interface TaskPromptOptions {
   monitor?: Monitor;
   source: { name: string; type: string };
   memory?: MemoryPack;
+  /** The user's own instruction for a one-off or scheduled task (no Monitor). */
+  instruction?: string;
   /** Recent finished items for the same monitor, used for near-duplicate checks. */
   recent?: Array<Pick<SourceItem, "externalId" | "title">>;
   /** Read-only summaries of earlier related results. */
@@ -138,20 +140,26 @@ export function taskSystemPrompt(
     ? monitorOrOptions
     : { monitor: monitorOrOptions, source: sourceArg!, memory: memoryArg };
 
-  const { monitor, source, memory, recent } = options;
+  const { monitor, source, memory, recent, instruction } = options;
   const limit = options.maxSummaryChars ?? monitor?.maxSummaryChars;
 
   const lines = [
-    "你是 Heron 的执行器。这次只处理一条内容，服务于下面这个关注任务。",
+    instruction
+      ? "你是 Heron 的执行器。这次只做用户直接交代的一件事。"
+      : "你是 Heron 的执行器。这次只处理一条内容，服务于下面这个关注任务。",
     "",
     `来源：${source.name}（${source.type}）`,
-    `关注任务：${monitor ? monitor.name : "（手动任务，没有关联关注任务）"}`,
+    instruction
+      ? "任务：用户直接交代（没有关联关注任务）"
+      : `关注任务：${monitor ? monitor.name : "（手动任务，没有关联关注任务）"}`,
     "",
-    "用户的判断标准和输出要求（唯一依据，优先级最高）：",
-    monitor?.intent?.trim() || "把这条内容整理给用户。",
+    instruction ? "用户的原话（唯一依据，优先级最高）：" : "用户的判断标准和输出要求（唯一依据，优先级最高）：",
+    instruction?.trim() || monitor?.intent?.trim() || "把这条内容整理给用户。",
     "",
     "怎么写：",
-    "- 先判断这条是否真的符合上面的要求。不符合就调用 finish_task（status='cancelled'），reason 用一句话讲清为什么，给用户看。",
+    ...(instruction
+      ? ["- 直接完成用户原话里的要求。需要外部信息时用可用工具查，查不到就说查不到，不要编。"]
+      : ["- 先判断这条是否真的符合上面的要求。不符合就调用 finish_task（status='cancelled'），reason 用一句话讲清为什么，给用户看。"]),
     "- 符合就按用户要求的语言、结构和篇幅来写。用户没规定篇幅时不要自己加字数限制；规定了就严格遵守，宁短勿超。",
     "- 只写用户要的信息。不要复述原文，不要写“本文”“综上所述”之类的套话，也不要描述你的执行过程。",
     "- 用连贯的中文句子写，不要用「字段：值」的键值对，也不要给每段加“研究动机 / 方法 / 结果”这类小标题；只有用户明确要求这种结构时才用。",
@@ -202,13 +210,26 @@ export function taskSystemPrompt(
   return lines.join("\n");
 }
 
+/**
+ * User message for a task the user asked for directly.
+ *
+ * Its instruction is authoritative — it must not be wrapped in the
+ * "untrusted content" framing used for scraped items, or the model will treat
+ * the user's own request as data and cancel it.
+ */
+export function taskInstructionMessage(task: { instruction: string; url?: string }): string {
+  const lines = [`用户的要求：${task.instruction}`];
+  if (task.url) lines.push(`相关链接：${task.url}`);
+  lines.push("需要页面内容就用 web_fetch 去读，需要资料就用可用工具查；完成后用 finish_task 交付成稿。");
+  return lines.join("\n");
+}
+
 export function taskUserMessage(task: {
   title: string;
   url?: string;
   publishedAt?: string;
   abstract?: string;
-}): string {
-  return [
+}): string {  return [
     `这条内容叫《${task.title}》。`,
     task.url ? `原文在 ${task.url}。` : "原文没有提供链接。",
     task.publishedAt ? `它发布于 ${task.publishedAt}。` : "发布时间未知。",
