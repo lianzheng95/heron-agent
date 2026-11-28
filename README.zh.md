@@ -10,7 +10,6 @@ Heron 不是"聊天框 + 定时任务"。它由两部分组成：**常驻的控�
 
 全部本地：SQLite（WAL）是唯一真相，服务只监听 `127.0.0.1`，没有遥测。
 
-![Heron 首页](screenshots/heron-home.png)
 
 ---
 

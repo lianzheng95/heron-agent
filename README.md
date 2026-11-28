@@ -11,7 +11,6 @@ Heron is not a chat window with a cron job attached. It is a **resident control 
 
 Everything is local: SQLite (WAL) as the single source of truth, the server bound to `127.0.0.1`, no telemetry.
 
-![Heron home screen](screenshots/heron-home.png)
 
 ---
 

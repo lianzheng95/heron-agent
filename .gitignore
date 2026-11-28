@@ -25,6 +25,8 @@ secrets/
 # local data
 data/
 data-*/
+# screenshots are generated locally by ui:smoke; the repository ships no binaries
+screenshots/
 *.db
 *.db-shm
 *.db-wal
