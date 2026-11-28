@@ -60,6 +60,24 @@ const TASK_FILTERS: Array<{ id: TaskStatus | "all"; label: string }> = [
   { id: "failed", label: "失败" },
 ];
 
+/**
+ * Every user-configurable push source has a callback URL, not only the generic
+ * "webhook" type. Keep this list aligned with `isPushSourceType()` in
+ * server/connectors.ts (digest/manual are internal and never listed here).
+ */
+const PUSH_SOURCE_OPTIONS: Array<{ id: Source["type"]; label: string }> = [
+  { id: "webhook", label: "Generic" },
+  { id: "feishu", label: "Feishu" },
+  { id: "slack", label: "Slack" },
+  { id: "email", label: "Email" },
+  { id: "wecom", label: "WeCom" },
+  { id: "dingtalk", label: "DingTalk" },
+  { id: "ruliu", label: "Ruliu" },
+];
+const PUSH_SOURCE_TYPES = new Set<Source["type"]>(PUSH_SOURCE_OPTIONS.map((option) => option.id));
+const pushSourceLabel = (type: Source["type"]): string =>
+  PUSH_SOURCE_OPTIONS.find((option) => option.id === type)?.label ?? type;
+
 /** Deterministic shortcuts: no model call, no tokens, always available. */
 const COMPOSER_HINT = "让我盯什么，或者直接问…";
 
@@ -685,7 +703,7 @@ function MonitorsModal({
   const [templateNotice, setTemplateNotice] = useState("");
   const [importNotice, setImportNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const webhookSources = bootstrap.state.sources.filter((source) => source.type === "webhook");
+  const webhookSources = bootstrap.state.sources.filter((source) => PUSH_SOURCE_TYPES.has(source.type));
   const previewVolume = monitorSources.some(
     (id) => bootstrap.state.sources.find((source) => source.id === id)?.type === "arxiv",
   )
@@ -965,7 +983,7 @@ function MonitorsModal({
                   <select
                     className="webhook-platform"
                     value={webhookPlatform}
-                    onChange={(event) => setWebhookPlatform(event.target.value as "webhook" | "feishu" | "slack")}
+                    onChange={(event) => setWebhookPlatform(event.target.value as WebhookPlatform)}
                     aria-label="Webhook 平台格式"
                   >
                     <option value="webhook">Generic</option>
@@ -995,7 +1013,7 @@ function MonitorsModal({
                       <div className="webhook-row" key={source.id}>
                         <div className="webhook-name">
                           {source.name}
-                          <span className="webhook-kind">{source.type}</span>
+                          <span className="webhook-kind">{pushSourceLabel(source.type)}</span>
                         </div>
                         <code className="webhook-url">{webhookUrl(source)}</code>
                         <button
@@ -1006,6 +1024,12 @@ function MonitorsModal({
                         </button>
                       </div>
                     ))}
+                  </div>
+                )}
+                {webhookSources.some((source) => source.type !== "webhook") && (
+                  <div className="form-hint">
+                    平台型来源（Feishu / Slack / WeCom / DingTalk / Ruliu / Email）同样使用上面的地址：填到对应开放平台的事件订阅里。
+                    地址默认是本机 127.0.0.1，外部服务访问需要配置 PUBLIC_BASE_URL 或隧道。
                   </div>
                 )}
               </div>

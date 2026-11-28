@@ -127,6 +127,32 @@ try {
   const webhookPlatforms = await page
     .locator(".webhook-platform option")
     .evaluateAll((options) => options.map((option) => option.value));
+
+  // Regression guard for P0-1: creating a platform webhook (Feishu) must show
+  // its callback URL. The webhook list used to filter on `type === "webhook"`,
+  // so Feishu/Slack/WeCom/Email sources were created but never displayed.
+  let webhookUrlVisible = false;
+  const webhookDetails = page.locator(".source-add").nth(2);
+  await page.locator(".webhook-platform").selectOption("feishu");
+  await webhookDetails.locator(".form-row input").first().fill("ui-smoke 飞书入口");
+  await webhookDetails.locator(".form-row button.primary-btn").click();
+  await page.waitForTimeout(900);
+  const feishuRow = page.locator(".webhook-row", { hasText: "ui-smoke 飞书入口" });
+  if ((await feishuRow.count()) === 0 && !(await page.locator(".webhook-platform").isVisible())) {
+    // A bootstrap refresh can re-render (and collapse) the <details> element.
+    await sourceAddSummaries.nth(2).click();
+    await page.waitForTimeout(300);
+  }
+  if ((await feishuRow.count()) > 0) {
+    const url = (await feishuRow.first().locator(".webhook-url").textContent()) ?? "";
+    webhookUrlVisible = url.includes("/api/hooks/");
+    await feishuRow.first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: "screenshots/ui-webhook-feishu-url.png" });
+  }
+  if (!webhookUrlVisible) {
+    console.error("ui-smoke: platform webhook (Feishu) callback URL is not visible after creation");
+  }
+
   await sourceAddSummaries.nth(0).click();
   await sourceAddSummaries.nth(2).click();
 
@@ -343,11 +369,12 @@ try {
   }
 
   const result = {
-    ok: consoleErrors.length === 0,
+    ok: consoleErrors.length === 0 && webhookUrlVisible,
     taskCount,
     monitorConfigCount,
     sourceRows,
     webhookPlatforms,
+    webhookUrlVisible,
     configEditorTested,
     configError,
     exportName,
@@ -363,7 +390,7 @@ try {
     consoleErrors,
   };
   console.log(JSON.stringify(result, null, 2));
-  if (consoleErrors.length > 0) process.exitCode = 1;
+  if (!result.ok) process.exitCode = 1;
 } finally {
   await browser.close();
 }

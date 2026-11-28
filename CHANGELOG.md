@@ -20,6 +20,11 @@ This file is the single authoritative release list.
 - **Full tool permissions by default.** A task created without an explicit tool list (every new Monitor, every one-off task, every scheduled task) now receives the whole gateway tool set instead of the three read-only network tools. The old default made half the product look broken: a Monitor could not read local files, search arXiv, remember something or notify the user unless the tools were hand-picked. Narrowing the bundle per Monitor still works and is still enforced (out-of-bundle calls are refused and audited).
 - The Monitor editor starts with every tool checked, so what the UI shows is what the worker gets.
 
+### Fixed
+
+- **Source polling goes through the SSRF guard.** RSS and ICS sources used a bare `fetch`, so a source URL could read loopback, LAN or cloud-metadata endpoints and feed the response into the inbox and the model context. Polling now uses the same guarded fetch as `web_fetch` and webhook delivery (protocol allowlist, resolved-IP checks, per-hop redirect validation).
+- **Platform webhook sources show their callback URL.** The source list filtered on `type === "webhook"`, so Feishu / Slack / WeCom / DingTalk / Ruliu / Email sources were created but their endpoint was never displayed. The smoke run now asserts a Feishu endpoint is visible after creation.
+
 ### Verified
 
 261 tests, typecheck, build and the UI smoke run are green.

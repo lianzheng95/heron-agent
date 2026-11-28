@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
+import { safeFetchText } from "./net.js";
 import type { Source, SourceItem } from "./types.js";
 
 const parser = new XMLParser({
@@ -8,8 +9,6 @@ const parser = new XMLParser({
   trimValues: true,
   parseTagValue: false,
 });
-
-const FETCH_TIMEOUT_MS = 25_000;
 
 export function stripHtml(input: string): string {
   return input
@@ -31,16 +30,14 @@ function asArray<T>(value: T | T[] | undefined): T[] {
   return Array.isArray(value) ? value : [value];
 }
 
+/**
+ * Source URLs are user data, so polling goes through the same SSRF guard as
+ * webhook delivery: no loopback/link-local/private/metadata targets and every
+ * redirect hop is revalidated.
+ */
 async function fetchText(url: string): Promise<string> {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    headers: {
-      "user-agent": "Heron/0.0.1 (+local research assistant)",
-      accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*",
-    },
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-  return response.text();
+  const { text } = await safeFetchText(url);
+  return text;
 }
 
 function arxivIdFromUrl(url: string): string | undefined {
