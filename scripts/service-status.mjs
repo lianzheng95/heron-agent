@@ -14,7 +14,7 @@ async function main() {
   } catch (error) {
     console.error(`service:  ${url}`);
     console.error(`status:   down (${error instanceof Error ? error.message : String(error)})`);
-    console.error("start it with:  npm run service:install   (or run scripts\\run-server.cmd)");
+    console.error("start it with:  npm run service:install   (or npm run daemon)");
     process.exitCode = 1;
   }
 }

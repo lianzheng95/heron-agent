@@ -158,7 +158,7 @@ The suite covers store and migrations, inbox routing and dedupe, timer semantics
 - **No PDF/Office parsing.** HTML pages and plain text only.
 - **Semantic search is still `LIKE`.** Multi-word and near-miss queries underperform on Chinese.
 
-The full, evidence-backed list lives in [`docs/audit/backlog.md`](docs/audit/backlog.md); what was already fixed is in [`docs/audit/rounds.md`](docs/audit/rounds.md).
+The implementation follows the current code, not a roadmap: what is listed above is what is missing today.
 
 ## Contributing
 
@@ -171,7 +171,7 @@ Issues and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md
 
 ## Changelog
 
-Per-release changes: [`CHANGELOG.md`](CHANGELOG.md) (authoritative) · detailed Chinese notes: [`docs/releases.zh.md`](docs/releases.zh.md).
+Per-release changes: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

@@ -4,9 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 project uses [semantic versioning](https://semver.org/). While the major version is
 0, minor versions may include breaking changes; they are called out explicitly.
 
-This file is the single authoritative release list. A longer Chinese write-up of
-each release (background, verification, screenshots) lives in
-[`docs/releases.zh.md`](docs/releases.zh.md).
+This file is the single authoritative release list.
 
 ## 0.6.0 — 2026-11-28
 

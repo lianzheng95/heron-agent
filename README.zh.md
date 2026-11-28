@@ -157,7 +157,7 @@ npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败
 - **读不了 PDF / Office。** 只处理 HTML 与纯文本。
 - **检索仍是 `LIKE`。** 多词、近义词、中文分词都还不行。
 
-带证据的完整清单在 [`docs/audit/backlog.md`](docs/audit/backlog.md)，已修的在 [`docs/audit/rounds.md`](docs/audit/rounds.md)。
+以上是当前代码的真实状态，不是路线图承诺。
 
 ## 参与贡献
 
@@ -170,7 +170,7 @@ npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败
 
 ## 变更记录
 
-每个版本的改动：[`CHANGELOG.md`](CHANGELOG.md)（权威清单）· 中文详细发布记录：[`docs/releases.zh.md`](docs/releases.zh.md)。
+每个版本的改动：[`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 许可证
 

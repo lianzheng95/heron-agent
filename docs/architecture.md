@@ -1,6 +1,6 @@
-# Always-On Personal Agent — 架构设计
+# Heron — 架构设计
 
-> 状态：Draft v0.5 · 2026-11-25；v0.0.2 已实现本文 §12 中 `events` / `timers` / `tasks` / `runs` / `outbox` / `memory_files` 的等价结构；v0.0.3 补齐 permissions（Tool Gateway + `tool_calls` 审计）与 outbox 审批/webhook 通道。见 [`v0.0.2-architecture-upgrade.md`](./v0.0.2-architecture-upgrade.md) 与 [`v0.0.3-release-notes.md`](./v0.0.3-release-notes.md)。
+> 状态：与 v0.6.0 代码一致。工具与边界的当前实现见 [`capability-catalog.md`](./capability-catalog.md)。
 > 核心模型：**控制面常驻，任务面由时间唤起；独立 worker + CapabilityBundle；Source 只定义来源与工具；Chat 创建 Monitor；Event Box 关联历史任务；L0 用户画像。**
 
 ---
