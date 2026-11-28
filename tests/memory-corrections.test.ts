@@ -124,6 +124,7 @@ test("the history file is capped so the disk does not grow forever", () => {
     assert.equal(revisions.length, 20, "keeps the last 20 revisions");
     const files = fs.readdirSync(path.join(dir, "memory", "history")).filter((name) => name.endsWith(".md"));
     assert.equal(files.length, 20);
+    assert.equal(new Set(revisions.map((revision) => revision.name)).size, 20, "every revision name is unique");
   } finally {
     close(store, dir);
   }

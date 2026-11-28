@@ -98,7 +98,17 @@ function backupProfile(store: Store): void {
     const dir = historyDir(store);
     fs.mkdirSync(dir, { recursive: true });
     const stamp = nowIso().replace(/[:.]/g, "-");
-    fs.writeFileSync(path.join(dir, `PROFILE-${stamp}.md`), current, "utf8");
+    // Several writes can land in the same millisecond (a burst of corrections,
+    // or a fast Linux runner). A timestamp alone would overwrite the previous
+    // revision, so the sequence keeps every snapshot and keeps the name order
+    // chronological.
+    let sequence = 0;
+    let name = `PROFILE-${stamp}-00.md`;
+    while (fs.existsSync(path.join(dir, name))) {
+      sequence += 1;
+      name = `PROFILE-${stamp}-${String(sequence).padStart(2, "0")}.md`;
+    }
+    fs.writeFileSync(path.join(dir, name), current, "utf8");
     const revisions = fs
       .readdirSync(dir)
       .filter((name) => name.startsWith("PROFILE-") && name.endsWith(".md"))
