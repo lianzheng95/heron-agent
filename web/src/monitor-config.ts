@@ -34,7 +34,17 @@ export type ParseMonitorConfigResult =
 
 const ALLOWED_KEYS = new Set(["id", "name", "enabled", "sourceIds", "intent", "createdAt", "volume", "maxSummaryChars", "tools", "output", "group"]);
 const VOLUME_KEYS = new Set(["mode", "minIntervalMinutes", "topK", "maxTasksPerDay"]);
-const TOOL_NAMES = new Set(["web_fetch", "citations_lookup", "github_search_code"]);
+const TOOL_NAMES = new Set([
+  "web_fetch",
+  "citations_lookup",
+  "github_search_code",
+  "arxiv_search",
+  "web_search",
+  "read_file",
+  "list_files",
+  "remember",
+  "notify_user",
+]);
 const OUTPUT_KEYS = new Set(["channel", "notify", "webhookUrl"]);
 
 export function monitorConfigDocument(monitor: Monitor): MonitorConfigDocument {

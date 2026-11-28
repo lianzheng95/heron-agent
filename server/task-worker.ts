@@ -222,14 +222,113 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
     },
   );
 
+  const arxivTool = gatewayTool(
+    "arxiv_search",
+    "Search arXiv",
+    "Search arXiv by topic and return the newest matching papers with title, link, date, authors and abstract. Use it when the item mentions a method or topic you need context on.",
+    {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search terms, e.g. 'agent memory'" },
+        limit: { type: "number", description: "Max results, default 5" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  );
+
+  const searchTool = gatewayTool(
+    "web_search",
+    "Search the web",
+    "Search the public web (Tavily or Brave, configured in the control plane). Returns titles, links and snippets.",
+    {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query" },
+        limit: { type: "number", description: "Max results, default 5" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  );
+
+  const readTool = gatewayTool(
+    "read_file",
+    "Read a local file",
+    "Read a text file from the user's allowed folder (notes, markdown, csv, json). Paths are relative to that folder; anything outside it is refused.",
+    {
+      type: "object",
+      properties: { path: { type: "string", description: "Relative path, e.g. notes/project.md" } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  );
+
+  const listTool = gatewayTool(
+    "list_files",
+    "List the allowed folder",
+    "List files and directories under the user's allowed folder to find what exists before reading it.",
+    {
+      type: "object",
+      properties: { path: { type: "string", description: "Relative directory, default '.'" } },
+      additionalProperties: false,
+    },
+  );
+
+  const rememberTool = gatewayTool(
+    "remember",
+    "Remember one durable fact",
+    [
+      "Record one stable, cross-session fact about the user into their profile.",
+      "Only for durable things (who they are, long-term projects, lasting preferences, hard boundaries) — never task-scoped details.",
+      "One sentence, max 300 characters.",
+    ].join(" "),
+    {
+      type: "object",
+      properties: {
+        dimension: { type: "string", enum: ["identity", "goals", "interests", "output", "boundaries"] },
+        content: { type: "string", description: "One sentence, max 300 chars" },
+      },
+      required: ["dimension", "content"],
+      additionalProperties: false,
+    },
+  );
+
+  const notifyTool = gatewayTool(
+    "notify_user",
+    "Tell the user now",
+    [
+      "Send one short message to the user immediately, without finishing the task.",
+      "Use it only when something is time-sensitive or needs a decision before you can continue.",
+      "The final summary still goes through finish_task; do not duplicate the same content twice.",
+    ].join(" "),
+    {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short headline, max 120 chars" },
+        body: { type: "string", description: "One or two sentences" },
+      },
+      required: ["title", "body"],
+      additionalProperties: false,
+    },
+  );
+
   /**
    * Budget enforcement lives at the tool boundary: once the run is over
    * budget, every tool except finish_task refuses to run, which forces the
    * model to deliver whatever it already has instead of looping.
    */
-  const capability = [citationsTool, githubTool, webTool].filter((item) =>
-    payload.allowedTools.includes(item.name),
-  );
+  const capability = [
+    citationsTool,
+    githubTool,
+    webTool,
+    arxivTool,
+    searchTool,
+    readTool,
+    listTool,
+    rememberTool,
+    notifyTool,
+  ].filter((item) => payload.allowedTools.includes(item.name));
   const budgeted = guardTools([finishTool, ...capability], budget) as AgentTool<any>[];
 
   const agent = new Agent({

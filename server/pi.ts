@@ -3,11 +3,12 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AppState, Monitor, Source, SourceConfig, SourceType, Task } from "./types.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
-import { CHINESE_STYLE_RULES } from "./style.js";
+import { safeFetchText, stripHtml } from "./net.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
 import { getProvider, providerModels } from "./providers.js";
 import { formatVolumePolicy } from "./volume.js";
 import { createWebhookSecret, webhookEndpoint } from "./webhook.js";
+import { CHINESE_STYLE_RULES } from "./style.js";
 
 export function getModels() {
   return builtinModels();
@@ -68,6 +69,16 @@ export interface ChatToolContext {
   findProfileDuplicate?(content: string): { dimension: string; line: number; text: string } | undefined;
   moveProfileEntry?(fromDimension: string, line: number, toDimension: string, content: string): string;
   dedupeProfile?(dimension: string, content: string): number;
+  /**
+   * Append with supersede semantics: a correction of an existing fact replaces
+   * it instead of being rejected as a duplicate.
+   */
+  appendProfile?(
+    dimension: string,
+    content: string,
+  ): { outcome: "written" | "duplicate" | "superseded"; matchedText?: string };
+  /** Run a gateway tool in the control plane (same guards as background runs). */
+  runGatewayTool?(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
   updateProfile(dimension: string, mode: "append" | "replace", content: string): string;
   listInbox?(query: { limit?: number; status?: "new" | "routed" | "ignored" }): {
     events: Array<{ id: string; sourceId: string; title: string; url: string; status: string; receivedAt: string }>;
@@ -104,7 +115,27 @@ function summarizeState(state: AppState): string {
   return `Sources:\n${sources || "(none)"}\n\nMonitors:\n${monitors || "(none)"}`;
 }
 
-export function chatSystemPrompt(state: AppState): string {
+export interface ChatPromptExtras {
+  /** Rendered long-term profile (already trimmed to its budget). */
+  profile?: string;
+  /** Recent turns of this conversation, oldest first, already clipped. */
+  recent?: Array<{ role: "user" | "assistant"; text: string; at?: string }>;
+  /** Local time the turn starts; the model cannot resolve "上周" without it. */
+  now?: Date;
+}
+
+function formatChatNow(now: Date): string {
+  const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} ${weekdays[now.getDay()]}`;
+}
+
+export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {}): string {
+  const now = extras.now ?? new Date();
+  const recent = (extras.recent ?? []).filter((item) => item.text.trim());
+  const memoryBlock = extras.profile?.trim()
+    ? [`关于他的长期记忆（PROFILE.md，跨会话有效）：`, extras.profile.trim()].join("\n")
+    : "关于他的长期记忆：还没有记录。只有他明确说出稳定的事实时，才用 update_profile 记一条。";
   return [
     "你是 AlwaysOn，一个长期住在用户电脑里的助理：替他关注几个信息源，挑出值得看的，把结果讲清楚。",
     "你同时负责对话，并管理他的关注任务（Monitor）。",
@@ -128,6 +159,9 @@ export function chatSystemPrompt(state: AppState): string {
     "- 用户没说清楚的地方，先按最省钱的默认值做，再补一句“要改告诉我”。",
     "- 来源由约 45 秒一次的轮询驱动；continuous 指“拉到新内容就分析”，不是说不轮询。",
     "- 来源直接建：用户给链接或检索条件时用 source 参数顺带建好，不要让他先配置来源。",
+    "- 用户贴链接或问“这篇文章说什么”时，用 fetch_url 读正文再回答；不要凭 URL 猜内容。",
+    "- 用户问本地笔记/文件时用 list_files 找到再 read_file；只能读允许目录，路径不确定就先列目录。",
+    "- 要查最新的论文或资料用 arxiv_search / web_search；搜索服务没配就直说，不要编结果。",
     "- 用户问收件箱或未分派内容，用 list_inbox；要把某条分给关注任务，用 route_inbox_item。",
     "- 用户问真实成本、哪次运行最贵、有没有失败，用 usage_report；不要拿条数乘单价冒充账单。",
     "- 结果只出现在应用内结果列表和关注任务页，不会自动出现在对话里。",
@@ -149,9 +183,32 @@ export function chatSystemPrompt(state: AppState): string {
     "中文写法：",
     ...CHINESE_STYLE_RULES,
     "",
+    `现在是 ${formatChatNow(now)}。他说“今天 / 上周 / 最近”时按这个时间算；不确定具体日期就直接问。`,
+    "",
+    memoryBlock,
+    "",
+    "优先级：他的边界与约束 > 输出偏好 > 当前关注任务的 intent。冲突时按这个顺序，并在回复里说清你按哪条做了。",
+    recent.length
+      ? ["", "这段对话最近几轮（从旧到新，只是让你接上上下文，不要复述、不要引用原话）：", ...recent.map((item) => `- ${item.role === "user" ? "他" : "你"}：${item.text}`)].join("\n")
+      : "",
+    "",
     "当前状态：",
     summarizeState(state),
   ].join("\n");
+}
+
+function gatewayChatTool(
+  name: string,
+  label: string,
+  description: string,
+  parameters: object,
+  ctx: ChatToolContext,
+): AgentTool<any> {
+  return tool(name, label, description, parameters, async (_id, params: any) => {
+    if (!ctx.runGatewayTool) return textResult("这个工具当前不可用。", true);
+    const result = await ctx.runGatewayTool(name, (params ?? {}) as Record<string, unknown>);
+    return textResult(result.text, result.isError);
+  });
 }
 
 export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
@@ -539,6 +596,93 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
       },
     ),
     tool(
+      "fetch_url",
+      "Read a web page",
+      [
+        "Fetch one http(s) URL and return its readable text (scripts and tags stripped, max 8k chars).",
+        "Use it whenever the user pastes a link or asks about something only the live page can answer.",
+        "Private/loopback/invalid URLs are refused by the same guard the background workers use.",
+      ].join(" "),
+      {
+        type: "object",
+        properties: { url: { type: "string", description: "Absolute http(s) URL" } },
+        required: ["url"],
+        additionalProperties: false,
+      },
+      async (_id, params: any) => {
+        const url = String(params?.url ?? "").trim();
+        if (!/^https?:\/\//i.test(url)) return textResult("需要完整 http(s) 链接。", true);
+        // Same gateway the workers use: one implementation, one SSRF guard and
+        // one audit row for every page the agent reads, chat included.
+        if (ctx.runGatewayTool) {
+          const result = await ctx.runGatewayTool("web_fetch", { url });
+          if (result.isError) return textResult(`抓取失败：${result.text}`, true);
+          return textResult(result.text);
+        }
+        try {
+          const page = await safeFetchText(url);
+          const text = stripHtml(page.text).replace(/\n{3,}/g, "\n\n").trim();
+          if (!text) return textResult("页面没有可读正文（可能是纯图片或需要登录）。", true);
+          return textResult(`${url}\n\n${text.slice(0, 8_000)}`);
+        } catch (error) {
+          return textResult(`抓取失败：${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    ),
+    gatewayChatTool(
+      "read_file",
+      "Read a local file",
+      "Read a text file from the user's allowed folder. Relative paths only; anything outside the folder is refused.",
+      {
+        type: "object",
+        properties: { path: { type: "string", description: "Relative path, e.g. notes/project.md" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "list_files",
+      "List the allowed folder",
+      "List files and directories under the user's allowed folder before reading one.",
+      {
+        type: "object",
+        properties: { path: { type: "string", description: "Relative directory, default '.'" } },
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "arxiv_search",
+      "Search arXiv",
+      "Search arXiv by topic and return the newest matching papers with title, link, date and abstract.",
+      {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search terms" },
+          limit: { type: "number", description: "Max results, default 5" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "web_search",
+      "Search the web",
+      "Search the public web (needs TAVILY_API_KEY or BRAVE_API_KEY in .env). Returns titles, links and snippets.",
+      {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          limit: { type: "number", description: "Max results, default 5" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    tool(
       "update_profile",
       "Update profile",
       [
@@ -567,8 +711,31 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         const mode = params?.mode === "replace" ? "replace" : params?.mode === "append" ? "append" : "";
         const content = String(params?.content ?? "").trim();
         if (!dimension || !mode || !content) return textResult("需要 dimension / mode / content。", true);
-        if (content.length > 2_000) return textResult("一次不要写超过 2000 字。", true);
+        if (content.length > 300) {
+          return textResult("一条记忆最多 300 字。拆成两三条，或者把它留在当前任务的 intent 里。", true);
+        }
         try {
+          if (mode === "replace") {
+            ctx.updateProfile(dimension, "replace", content);
+            return textResult(`已重写「${dimension}」。`);
+          }
+          if (ctx.appendProfile) {
+            const result = ctx.appendProfile(dimension, content);
+            if (result.outcome === "superseded") {
+              return textResult(`已用新说法替换旧的记录（原记录：${result.matchedText ?? ""}）。`);
+            }
+            if (result.outcome === "duplicate") {
+              const duplicate = ctx.findProfileDuplicate?.(content);
+              if (duplicate && duplicate.dimension !== dimension) {
+                ctx.moveProfileEntry?.(duplicate.dimension, duplicate.line, dimension, content);
+                return textResult(`已把它从「${duplicate.dimension}」移到「${dimension}」，画像里不再重复。`);
+              }
+              return textResult(
+                `画像里已经有一条很接近的记录（${duplicate?.dimension ?? dimension}：${duplicate?.text ?? content}），这次没有重复写入。要改那条，就用 replace 或直接说“改成…”。`,
+              );
+            }
+            return textResult(`已写入「${dimension}」。`);
+          }
           const duplicate = ctx.findProfileDuplicate?.(content);
           if (duplicate) {
             if (duplicate.dimension !== dimension) {
@@ -576,7 +743,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
               return textResult(`已把它从「${duplicate.dimension}」移到「${dimension}」，画像里不再重复。`);
             }
             return textResult(
-              `画像里已经有一条很接近的记录（${duplicate.dimension}：${duplicate.text}），这次没有${mode === "replace" ? "覆盖" : "重复写入"}。`,
+              `画像里已经有一条很接近的记录（${duplicate.dimension}：${duplicate.text}），这次没有重复写入。`,
             );
           }
           ctx.updateProfile(dimension, mode, content);
@@ -786,13 +953,13 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
   ];
 }
 
-export function createChatAgent(ctx: ChatToolContext) {
+export function createChatAgent(ctx: ChatToolContext, extras: ChatPromptExtras = {}) {
   const models = getModels();
   const state = ctx.getState();
   const model = resolveModel(models, state.settings.provider, state.settings.model);
   const agent = new Agent({
     initialState: {
-      systemPrompt: chatSystemPrompt(state),
+      systemPrompt: chatSystemPrompt(state, extras),
       model,
       tools: chatTools(ctx),
       thinkingLevel: model.reasoning ? "low" : "off",

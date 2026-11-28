@@ -6,10 +6,13 @@
   --surface-3: #f0ece4;
   --ink: #191817;
   --ink-2: #5f5a52;
-  --ink-3: #8f887d;
+  /* Tertiary text carries real information (labels, timestamps); 3.2:1 was
+     below AA. This lands at ~4.6:1 on --canvas. */
+  --ink-3: #6f685f;
   --line: #e6e1d8;
   --line-strong: #d6cfc3;
-  --accent: #c96442;
+  /* White on the old #c96442 was 3.9:1 at 12–13px. */
+  --accent: #b4532f;
   --accent-ink: #ffffff;
   --accent-soft: #f4e4dc;
   --success: #3f7a5a;
@@ -18,6 +21,7 @@
   --info: #4a6fa5;
   --shadow-soft: 0 1px 2px rgba(25, 24, 23, 0.04);
   --shadow-float: 0 18px 50px -18px rgba(25, 24, 23, 0.25);
+  --radius: 12px;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 18px;
@@ -34,9 +38,9 @@
     --surface-3: #2a2622;
     --ink: #f4f0e9;
     --ink-2: #b8b1a6;
-    --ink-3: #857e73;
-    --line: #2e2a25;
-    --line-strong: #3d3831;
+    --ink-3: #a29a8e;
+    --line: #332e28;
+    --line-strong: #443e36;
     --accent: #e08a6b;
     --accent-ink: #1b1917;
     --accent-soft: #3a2620;
@@ -87,6 +91,19 @@ a {
 
 ::selection {
   background: var(--accent-soft);
+}
+
+/*
+ * Keyboard focus was previously whatever the browser drew (a 1px black
+ * rectangle, invisible on the dark canvas). One token-driven ring everywhere.
+ */
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 2px;
+}
+
+:where(.rail-item, .rail-monitor, .filter-chip, .ghost-btn, .text-btn, .icon-btn):focus-visible {
+  outline-offset: 1px;
 }
 
 ::-webkit-scrollbar {
@@ -1158,6 +1175,205 @@ a {
   position: relative;
 }
 
+/* ------------------------------------------------------------ empty home */
+
+/*
+ * The new-conversation screen is the product's front door: the composer sits
+ * near the vertical centre (like a new-tab prompt) instead of hugging the
+ * bottom, and the space above it carries who/where/what is running.
+ */
+.composer-wrap.is-home {
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-54%);
+  background: none;
+  padding: 0 24px;
+}
+
+.home-hero {
+  width: min(640px, 100%);
+  margin: 0 auto 22px;
+  text-align: center;
+  animation: rise 240ms ease-out both;
+}
+
+.home-orb {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 28%, #e9a184 0%, var(--accent) 45%, #8f3f29 100%);
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--accent) 8%, transparent),
+    0 10px 28px -12px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.home-wordmark {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.home-lede {
+  margin: 8px auto 0;
+  max-width: 34em;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.home-context {
+  width: min(820px, 100%);
+  margin: 12px auto 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+
+.ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-chip svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.ctx-chip.muted {
+  color: var(--ink-3);
+}
+
+.ctx-chip.is-live {
+  border-color: color-mix(in srgb, var(--success) 34%, var(--line));
+  color: var(--success);
+}
+
+.ctx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.home-starters {
+  width: min(820px, 100%);
+  margin: 16px auto 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.home-starter {
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 7px 13px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  transition: 160ms ease;
+}
+
+.home-starter:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.home-recent {
+  width: min(820px, 100%);
+  margin: 18px auto 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.home-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  color: var(--ink-3);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.home-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+}
+
+.home-recent-row:hover {
+  background: var(--surface);
+}
+
+.home-recent-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.home-recent-dot.done {
+  background: var(--success);
+}
+
+.home-recent-dot.cancelled {
+  background: var(--warning);
+}
+
+.home-recent-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.home-recent-meta {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
 .chat-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -1485,6 +1701,23 @@ a {
 
 .composer textarea::placeholder {
   color: var(--ink-3);
+}
+
+/* The home composer is the page's focal point, so it gets more air. */
+.composer-wrap.is-home .composer {
+  padding: 12px 12px 12px 18px;
+  border-radius: 20px;
+}
+
+.composer-wrap.is-home .composer textarea {
+  min-height: 52px;
+  padding: 10px 0;
+  font-size: 15px;
+}
+
+.composer-wrap.is-home .composer-hint {
+  text-align: center;
+  margin-top: 10px;
 }
 
 .send-btn {
@@ -4665,3 +4898,159 @@ button.slash-hint {
 }
 
 .mention-menu, .slash-hints { pointer-events: auto; }
+
+/* ------------------------------------------------------- responsive pass */
+
+/*
+ * 375/768 were never designed: the monitor header kept four nowrap buttons
+ * (the h1 collapsed to one glyph per line and the toolbar ran 32px off-screen)
+ * and the topbar's fixed 240px search squeezed the brand out of its own bar.
+ */
+@media (max-width: 900px) {
+  .view-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 10px;
+  }
+
+  .view-head > div:first-child,
+  .view-head h1 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .view-head .view-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .topbar-search {
+    width: min(220px, 34vw);
+  }
+
+  .statusbar {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    height: auto;
+    min-height: 30px;
+    padding-block: 4px;
+  }
+
+  .composer-wrap.is-home {
+    transform: translateY(-50%);
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    padding-inline: 12px;
+  }
+
+  .topbar-search {
+    width: 116px;
+  }
+
+  .home-starters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-context {
+    justify-content: flex-start;
+  }
+
+  .home-hero {
+    margin-bottom: 16px;
+  }
+
+  .home-wordmark {
+    font-size: 22px;
+  }
+
+  .composer-wrap,
+  .composer-wrap.is-home {
+    padding-inline: 14px;
+  }
+
+  .chat-inner {
+    width: calc(100% - 28px);
+  }
+}
+@media (max-width: 760px) {
+  /* Phone widths: the rail becomes an icon strip instead of vertical text. */
+  .rail {
+    flex: 0 0 52px;
+    width: 52px;
+    padding: 10px 6px;
+    gap: 4px;
+  }
+
+  .rail-name,
+  .rail-sub,
+  .rail-time,
+  .rail-label,
+  .rail-count,
+  .rail-badge,
+  .rail-pin,
+  .rail-add,
+  .rail-group-name,
+  .rail-group-action,
+  .rail-empty {
+    display: none;
+  }
+
+  .rail-heading {
+    justify-content: center;
+    padding: 6px 0 2px;
+  }
+
+  .rail-item,
+  .rail-monitor,
+  .rail-chat-row {
+    justify-content: center;
+    padding: 8px 0;
+  }
+
+  .rail-icon {
+    font-size: 14px;
+  }
+
+  .rail-foot {
+    padding: 6px 0;
+  }
+}
+@media (max-width: 760px) {
+  /* Keep the "+" reachable; hide only the section words. */
+  .rail-heading {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rail-toggle span,
+  .rail-caret {
+    display: none;
+  }
+
+  .rail-toggle {
+    justify-content: center;
+  }
+
+  .rail-add {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    padding: 2px 0;
+  }
+
+  .composer-hint {
+    display: none;
+  }
+
+  .composer-wrap.is-home .composer {
+    padding: 10px 10px 10px 14px;
+  }
+}
+@media (max-width: 760px) {
+  .rail-heading-text {
+    display: none;
+  }
+}

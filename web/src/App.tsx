@@ -61,7 +61,7 @@ const TASK_FILTERS: Array<{ id: TaskStatus | "all"; label: string }> = [
 ];
 
 /** Deterministic shortcuts: no model call, no tokens, always available. */
-const COMPOSER_HINT = "发送或创建任务，/ 调用指令，@ 文件或会话";
+const COMPOSER_HINT = "让我盯什么，或者直接问…";
 
 const SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "/status", description: "系统状态：队列、待审批、成本、来源健康" },
@@ -102,6 +102,8 @@ function timeLabel(iso?: string) {
   return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
 
+const relativeTime = timeLabel;
+
 function shortText(text: string, max = 120) {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
@@ -113,7 +115,7 @@ function formatTokens(count: number): string {
   return String(count);
 }
 
-function Icon({ name }: { name: "play" | "stop" | "settings" | "sources" | "send" | "plus" | "close" | "link" | "refresh" | "pulse" | "digest" }) {
+function Icon({ name }: { name: "play" | "stop" | "settings" | "sources" | "send" | "plus" | "close" | "link" | "refresh" | "pulse" | "digest" | "folder" }) {
   const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   switch (name) {
     case "play":
@@ -124,6 +126,8 @@ function Icon({ name }: { name: "play" | "stop" | "settings" | "sources" | "send
       return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.5a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.35.36.66.64.91.3.26.68.4 1.07.4H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.69z" /></svg>;
     case "sources":
       return <svg viewBox="0 0 24 24" {...common}><path d="M4 6h16M4 12h16M4 18h10" /><circle cx="19" cy="18" r="2" /></svg>;
+    case "folder":
+      return <svg viewBox="0 0 24 24" {...common}><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h3.6c.4 0 .8.16 1.06.44l1.1 1.12c.28.28.66.44 1.06.44h6.18A1.5 1.5 0 0 1 20 9.5v8A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z" /></svg>;
     case "send":
       return <svg viewBox="0 0 24 24" {...common}><path d="M4 12l16-7-4.5 14-3.5-5.5z" /><path d="M12 13.5L20 5" /></svg>;
     case "plus":
@@ -331,6 +335,29 @@ function MessageBubble({ message, contextStats }: { message: ChatMessage; contex
   );
 }
 
+/**
+ * What the empty conversation shows: where the data lives, which model is
+ * answering, what is running, and what came in since the user last looked.
+ * A blank panel with a tiny label is what makes an always-on agent feel dead.
+ */
+export interface HomeContext {
+  user: string;
+  workspace: string;
+  providerLabel: string;
+  model: string;
+  runningTasks: number;
+  activeMonitors: number;
+  sources: number;
+  recent: Array<{ id: string; title: string; status: string; monitor?: string; at: string }>;
+  onOpenResults: () => void;
+}
+
+const HOME_STARTERS = [
+  "盯 arXiv 上的新论文，讲清动机、方法和结果",
+  "总结一下最近的关注任务结果",
+  "现在有哪些任务在跑？用一句话说",
+];
+
 function ChatPanel({
   messages,
   streaming,
@@ -338,6 +365,7 @@ function ChatPanel({
   contextStats,
   mentions,
   suggestion,
+  home,
   onSend,
   onSlash,
 }: {
@@ -347,6 +375,7 @@ function ChatPanel({
   contextStats: { monitors: number; sources: number };
   mentions: Array<{ kind: string; label: string }>;
   suggestion: string;
+  home: HomeContext;
   onSend: (text: string) => void;
   onSlash: (command: string) => void;
 }) {
@@ -436,11 +465,12 @@ function ChatPanel({
     inputRef.current?.focus();
   };
 
+  const isEmpty = messages.length === 0;
   return (
-    <section className="chat-panel">
+    <section className={`chat-panel ${isEmpty ? "is-empty" : ""}`}>
       <div className="chat-scroll" ref={listRef} onScroll={handleScroll}>
         <div className="chat-inner">
-          <div className="chat-day">你的 always-on workspace</div>
+          {!isEmpty && <div className="chat-day">你的 always-on workspace</div>}
           {messages.map((message) => (
             <MessageBubble key={message.id} message={message} contextStats={contextStats} />
           ))}
@@ -452,22 +482,31 @@ function ChatPanel({
           回到底部
         </button>
       )}
-      <div className="composer-wrap">
-        <div className="composer-stats" aria-label="对话统计">
-          <span>第 {stats.turns} 轮</span>
-          <span className="stat-sep" aria-hidden>·</span>
-          <span>工具 {stats.toolCalls} 次</span>
-          <span className="stat-sep" aria-hidden>·</span>
-          <span title={`输入 ${stats.inputTokens} / 输出 ${stats.outputTokens}`}>
-            {formatTokens(stats.tokens)} tokens
-          </span>
-          {stats.costUsd > 0 && (
-            <>
-              <span className="stat-sep" aria-hidden>·</span>
-              <span>≈${stats.costUsd.toFixed(4)}</span>
-            </>
-          )}
-        </div>
+      <div className={`composer-wrap ${isEmpty ? "is-home" : ""}`}>
+        {isEmpty && (
+          <div className="home-hero">
+            <div className="home-orb" aria-hidden />
+            <h1 className="home-wordmark">AlwaysOn</h1>
+            <p className="home-lede">一直在，只关于你。盯着你关心的来源，挑出值得看的，把结果讲清楚。</p>
+          </div>
+        )}
+        {!isEmpty && (
+          <div className="composer-stats" aria-label="对话统计">
+            <span>第 {stats.turns} 轮</span>
+            <span className="stat-sep" aria-hidden>·</span>
+            <span>工具 {stats.toolCalls} 次</span>
+            <span className="stat-sep" aria-hidden>·</span>
+            <span title={`输入 ${stats.inputTokens} / 输出 ${stats.outputTokens}`}>
+              {formatTokens(stats.tokens)} tokens
+            </span>
+            {stats.costUsd > 0 && (
+              <>
+                <span className="stat-sep" aria-hidden>·</span>
+                <span>≈${stats.costUsd.toFixed(4)}</span>
+              </>
+            )}
+          </div>
+        )}
         {pendingApprovals > 0 && (
           <div className="chat-pending">
             <span>
@@ -565,9 +604,54 @@ function ChatPanel({
             <Icon name="send" />
           </button>
         </div>
+        {isEmpty && (
+          <>
+            <div className="home-context" aria-label="工作区与运行状态">
+              <span className="ctx-chip" title={home.workspace}>
+                <Icon name="folder" />
+                {home.user}
+              </span>
+              <span className="ctx-chip">
+                {home.providerLabel} · {home.model}
+              </span>
+              <span className={`ctx-chip ${home.runningTasks > 0 ? "is-live" : ""}`}>
+                <span className="ctx-dot" aria-hidden />
+                {home.runningTasks > 0 ? `${home.runningTasks} 个任务运行中` : "此刻空闲"}
+              </span>
+              <span className="ctx-chip muted">{home.sources} 个来源</span>
+            </div>
+            <div className="home-starters" aria-label="试试这些">
+              {HOME_STARTERS.map((starter) => (
+                <button key={starter} className="home-starter" onClick={() => onSend(starter)} disabled={streaming}>
+                  {starter}
+                </button>
+              ))}
+            </div>
+            {home.recent.length > 0 && (
+              <section className="home-recent" aria-label="最近结果">
+                <div className="home-recent-head">
+                  <span>最近结果</span>
+                  <button className="text-btn" onClick={home.onOpenResults}>
+                    全部 →
+                  </button>
+                </div>
+                {home.recent.map((item) => (
+                  <button key={item.id} className="home-recent-row" onClick={home.onOpenResults}>
+                    <span className={`home-recent-dot ${item.status}`} aria-hidden />
+                    <span className="home-recent-title">{item.title}</span>
+                    <span className="home-recent-meta">
+                      {item.monitor ? `${item.monitor} · ` : ""}
+                      {relativeTime(item.at)}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            )}
+          </>
+        )}
         <div className="composer-hint">
           {suggestion && !input ? <>Tab 接受建议 · </> : null}
-          Enter 发送 · Shift+Enter 换行 · / 调用指令 · @ 文件或会话
+          Enter 发送 · Shift+Enter 换行 · / 调用指令 · @ 引用会话/任务/来源
         </div>
       </div>
     </section>
@@ -1128,6 +1212,7 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatSessionId, setChatSessionId] = useState<string | undefined>(undefined);
   const chatSessionRef = useRef<string | undefined>(undefined);
+  const pendingNewChatRef = useRef(false);
   const [streaming, setStreaming] = useState(false);
   const [modal, setModal] = useState<"monitors" | "settings" | "ops" | "digest" | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
@@ -1439,6 +1524,16 @@ function App() {
   };
 
   const send = async (text: string) => {
+    if (pendingNewChatRef.current) {
+      pendingNewChatRef.current = false;
+      try {
+        const session = await createChatSession();
+        chatSessionRef.current = session.id;
+        setChatSessionId(session.id);
+      } catch {
+        // The server falls back to the latest session if creation fails.
+      }
+    }
     const userMessage: ChatMessage = { id: uid("msg"), role: "user", text, createdAt: new Date().toISOString() };
     const assistantId = uid("msg");
     setMessages((current) => [
@@ -1534,17 +1629,14 @@ function App() {
     }
   };
 
-  const newChat = async () => {
-    try {
-      const session = await createChatSession();
-      chatSessionRef.current = session.id;
-      setChatSessionId(session.id);
-      setMessages([]);
-      setView("chat");
-      void refresh();
-    } catch {
-      // next poll reconciles
-    }
+  const newChat = () => {
+    // Do not create a server session yet: an empty conversation is created on
+    // the first message, so clicking "+" repeatedly cannot litter the sidebar.
+    chatSessionRef.current = undefined;
+    setChatSessionId(undefined);
+    pendingNewChatRef.current = true;
+    setMessages([]);
+    setView("chat");
   };
 
   const tasks = bootstrap?.state.tasks ?? [];
@@ -1638,6 +1730,7 @@ function App() {
             setView("inbox");
           }}
           onNewMonitor={() => setModal("monitors")}
+          onOpenDigest={() => setModal("digest")}
           onOpenOps={() => setView("ops")}
           onOpenSettings={() => setView("settings")}
         />
@@ -1675,6 +1768,30 @@ function App() {
                   ...bootstrap.state.sources.map((source) => ({ kind: "来源", label: source.name })),
                 ]}
                 suggestion={nextTurnSuggestion(messages, bootstrap.state.monitors.length)}
+                home={{
+                  user: user ?? "local",
+                  workspace: bootstrap.system?.db.path ?? "",
+                  providerLabel: bootstrap.settings.providerLabel,
+                  model: bootstrap.settings.model,
+                  runningTasks: tasks.filter((task) => task.status === "running").length,
+                  activeMonitors: bootstrap.state.monitors.filter((monitor) => monitor.enabled).length,
+                  sources: bootstrap.state.sources.length,
+                  recent: [...tasks]
+                    .filter((task) => task.status === "done" || task.status === "cancelled")
+                    .sort((left, right) => (right.finishedAt ?? right.createdAt).localeCompare(left.finishedAt ?? left.createdAt))
+                    .slice(0, 3)
+                    .map((task) => ({
+                      id: task.id,
+                      title: task.title,
+                      status: task.status,
+                      monitor: bootstrap.state.monitors.find((monitor) => monitor.id === task.monitorId)?.name,
+                      at: task.finishedAt ?? task.createdAt,
+                    })),
+                  onOpenResults: () => {
+                    setResultStatus("all");
+                    setView("results");
+                  },
+                }}
                 onSend={send}
                 onSlash={(command) => void runSlash(command)}
               />

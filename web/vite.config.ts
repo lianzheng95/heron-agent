@@ -9,10 +9,13 @@ export default defineConfig({
   root,
   plugins: [react()],
   server: {
-    port: 5173,
+    // Overridable so a QA instance can run beside a developer's own server
+    // without fighting over 5173/8787.
+    port: Number(process.env.WEB_PORT || 5173),
     host: "127.0.0.1",
+    strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:8787",
+      "/api": process.env.API_PROXY || "http://127.0.0.1:8787",
     },
   },
   build: {

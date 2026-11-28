@@ -19,6 +19,7 @@ export function reconcileTasks(
   store: Store,
   now = new Date(),
   maxAttempts = MAX_ATTEMPTS,
+  options: { alive?: (row: TaskRow) => boolean } = {},
 ): { requeued: number; failed: number } {
   const stale = store.db.all<TaskRow>(
     "SELECT * FROM tasks WHERE status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
@@ -27,6 +28,17 @@ export function reconcileTasks(
   let requeued = 0;
   let failed = 0;
   for (const row of stale) {
+    // A laptop that slept, or an event loop blocked long enough to miss a
+    // heartbeat, must not make us requeue work whose child is still running:
+    // that would analyse the same item twice and send the notification twice.
+    if (options.alive?.(row)) {
+      store.db.run(
+        "UPDATE tasks SET lease_expires_at = ? WHERE id = ? AND status = 'running'",
+        leaseIso(now, DEFAULT_LEASE_MS),
+        row.id,
+      );
+      continue;
+    }
     const attempts = row.attempts ?? 0;
     if (attempts >= maxAttempts) {
       store.db.run(
@@ -61,16 +73,24 @@ export function claimNextTask(
   const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
   const perMonitorLimit = options.perMonitorLimit ?? 1;
 
+  // Filtering in SQL (instead of `continue`-ing past ineligible rows inside a
+  // LIMIT window) is what stops one monitor's backlog from starving every
+  // other monitor: a runnable task at row 51 used to be invisible forever.
   const queued = store.db.all<TaskRow>(
-    "SELECT * FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC LIMIT 50",
+    `SELECT t.* FROM tasks t
+       LEFT JOIN monitors m ON m.id = t.monitor_id
+      WHERE t.status = 'queued'
+        AND (t.monitor_id IS NULL OR m.enabled = 1)
+        AND (t.monitor_id IS NULL OR (
+              SELECT COUNT(*) FROM tasks r
+               WHERE r.monitor_id = t.monitor_id AND r.status = 'running'
+            ) < ?)
+      ORDER BY t.priority DESC, t.created_at ASC
+      LIMIT 50`,
+    perMonitorLimit,
   );
 
   for (const row of queued) {
-    if (row.monitor_id) {
-      const monitor = store.getMonitor(row.monitor_id);
-      if (!monitor?.enabled) continue;
-      if (store.countRunningForMonitor(row.monitor_id) >= perMonitorLimit) continue;
-    }
     const runId = uid("run");
     const claimed = store.db.run(
       `UPDATE tasks

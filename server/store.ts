@@ -324,7 +324,13 @@ export class Store {
       monitors: this.listMonitors(),
       tasks: this.listTasks(TASK_CAP),
       sessions: this.listSessions(40),
-      chatSessions: this.listChatSessions(),
+      // Empty conversations are scaffolding, not history: clicking "new chat"
+      // twice must not fill the sidebar with identical "新对话" rows.
+      chatSessions: this.listChatSessions().filter(
+        (session) =>
+          this.db.get<{ one: number }>("SELECT 1 AS one FROM chat_messages WHERE session_id = ? LIMIT 1", session.id) !==
+          undefined,
+      ),
       chat: this.listChat(CHAT_CAP),
       settings: this.getSettings(),
     };

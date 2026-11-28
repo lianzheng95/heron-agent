@@ -7,6 +7,29 @@
 
 ---
 
+## 0. 已实现的工具（v0.4.0，事实为准）
+
+下面的表格是本文件其余部分（v1 规划，使用 `web.fetch` 这类点号命名）的**当前实现对照**。代码里叫 snake_case；后台 worker 与对话共用同一套网关和执行边界。
+
+| 工具 id | 谁能用 | 作用 | 边界 |
+|---|---|---|---|
+| `web_fetch` | worker + 对话 | 读一个公网 http(s) 页面 | SSRF（逐跳重定向）、8k 截断、去标签 |
+| `citations_lookup` | worker | Semantic Scholar 查引用/venue/年份 | 仅 arXiv id |
+| `github_search_code` | worker | 搜 GitHub 代码 | 需 `GITHUB_TOKEN`，10 条上限 |
+| `arxiv_search` | worker + 对话 | 按主题查最新论文（不必建 Monitor） | 官方 export API，20 条上限 |
+| `web_search` | worker + 对话 | 公网搜索 | 需 `TAVILY_API_KEY` 或 `BRAVE_API_KEY`；未配置时明确报错，不编结果 |
+| `read_file` | worker + 对话 | 读允许目录里的文本文件 | `realpath` + 根目录校验、拒绝绝对路径/穿越/符号链接逃逸、只读文本扩展名、256KB 上限、二进制探测 |
+| `list_files` | worker + 对话 | 列出允许目录 | 同上；单层 60 项上限 |
+| `remember` | worker | 把稳定事实写入画像 | 五维枚举、300 字上限；与对话共用「改写替换 / 去重」逻辑 |
+| `notify_user` | worker | 任务没结束也能先发一条消息 | 进 outbox（本地通道、可审批），不绕过聚合与重试 |
+| `finish_task` | worker | 结束并交付 | 唯一能在预算耗尽后执行的工具 |
+
+对话侧另有管理类工具（`list_monitors`、`create_monitor`、`list_tasks`、`route_inbox_item`、`update_profile` 等），不经过网关，因为它们只读写本实例的状态。
+
+Monitor 的 `tools` 白名单从上面这张表里选；未在 bundle 里的调用会被拒绝并写入 `tool_calls` 审计。
+
+---
+
 ## 1. 设计口径
 
 - **Source**：持续观测目标 + 连接配置。

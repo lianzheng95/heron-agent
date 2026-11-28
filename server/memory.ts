@@ -24,8 +24,24 @@ export const PROFILE_DIMENSIONS = [
 export type ProfileDimension = (typeof PROFILE_DIMENSIONS)[number]["id"];
 
 const PROFILE_FILE = "PROFILE.md";
-const LIMITS = { profile: 4_000, progress: 1_200 } as const;
+const LIMITS = { profile: 2_400, progress: 1_200 } as const;
 const MAX_PROGRESS_LINES = 12;
+/** One durable fact is one sentence. Long entries are rejected, never silently cut. */
+export const MAX_ENTRY_CHARS = 300;
+/** How many previous profile revisions stay on disk for undo. */
+export const PROFILE_HISTORY_KEEP = 20;
+/**
+ * Per-dimension share of the profile budget. `boundaries` and `output` are what
+ * change behaviour, so they keep their quota; a long `interests` list cannot
+ * push the user's red lines out of the prompt.
+ */
+const DIMENSION_QUOTA: Record<ProfileDimension, number> = {
+  identity: 520,
+  goals: 620,
+  interests: 620,
+  output: 320,
+  boundaries: 320,
+};
 
 export const PROFILE_TEMPLATE = [
   "# PROFILE.md — 长期画像",
@@ -65,6 +81,79 @@ export function readMemoryFile(store: Store, file: string): string {
 function writeFile(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content, "utf8");
+}
+
+function historyDir(store: Store): string {
+  return path.join(memoryRoot(store), "history");
+}
+
+/**
+ * Every profile mutation keeps the previous revision. A model-driven `replace`
+ * or a mis-clicked save must be undoable without restoring a whole database.
+ */
+function backupProfile(store: Store): void {
+  const current = readMemoryFile(store, profilePath(store));
+  if (!current.trim()) return;
+  try {
+    const dir = historyDir(store);
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = nowIso().replace(/[:.]/g, "-");
+    fs.writeFileSync(path.join(dir, `PROFILE-${stamp}.md`), current, "utf8");
+    const revisions = fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith("PROFILE-") && name.endsWith(".md"))
+      .sort();
+    for (const stale of revisions.slice(0, Math.max(0, revisions.length - PROFILE_HISTORY_KEEP))) {
+      fs.rmSync(path.join(dir, stale), { force: true });
+    }
+  } catch {
+    // A backup failure must not block the write the user asked for.
+  }
+}
+
+function commitProfile(store: Store, next: string): string {
+  backupProfile(store);
+  writeFile(profilePath(store), next);
+  return next;
+}
+
+export interface ProfileRevision {
+  name: string;
+  at: string;
+  bytes: number;
+}
+
+/** Newest-first list of undo points, for the memory panel. */
+export function listProfileRevisions(store: Store): ProfileRevision[] {
+  const dir = historyDir(store);
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir).filter((name) => name.startsWith("PROFILE-") && name.endsWith(".md"));
+  } catch {
+    return [];
+  }
+  return names
+    .sort()
+    .reverse()
+    .map((name) => {
+      let bytes = 0;
+      let at = "";
+      try {
+        const stat = fs.statSync(path.join(dir, name));
+        bytes = stat.size;
+        at = stat.mtime.toISOString();
+      } catch {
+        // keep the row visible even if the stat raced a prune
+      }
+      return { name, at, bytes };
+    });
+}
+
+export function restoreProfileRevision(store: Store, name: string): string {
+  if (!/^PROFILE-[\w.-]+\.md$/.test(name)) throw new Error("快照名不合法");
+  const text = readMemoryFile(store, path.join(historyDir(store), name));
+  if (!text.trim()) throw new Error("快照不存在或为空");
+  return commitProfile(store, text);
 }
 
 export function ensureMemoryFiles(store: Store): void {
@@ -133,6 +222,25 @@ function isSimilarText(left: string, right: string): boolean {
   return jaccard(bigrams(left), bigrams(right)) >= 0.58;
 }
 
+/**
+ * A correction usually *contains* the old fact ("每周五发日报" → "不要每周五发日报"),
+ * which is why the plain substring test swallowed it as a duplicate. Negation or
+ * replacement wording against a similar entry means supersede, not skip.
+ */
+const CORRECTION_PATTERN = /(不要|不用|不再|不必|别|禁止|取消|停止|改成|改为|改用|换成|以后)/;
+const CORRECTION_STRIP = /(不要|不用|不再|不必|别|禁止|取消|停止|改成|改为|改用|换成)/g;
+
+export function isProfileCorrection(previous: string, next: string): boolean {
+  const left = normalizeProfileText(previous);
+  const right = normalizeProfileText(next);
+  if (!left || !right || left === right) return false;
+  if (isSimilarText(left, right)) return CORRECTION_PATTERN.test(next);
+  // "不要每周五发日报" vs "每周五发日报": the negated form is not a substring of
+  // the old text, so also compare the fact after removing the negator.
+  const stripped = right.replace(CORRECTION_STRIP, "");
+  return stripped.length >= 4 && isSimilarText(left, stripped);
+}
+
 export function findSimilarProfileEntry(store: Store, content: string): ProfileEntry | undefined {
   const target = normalizeProfileText(content);
   if (target.length < 6) return undefined;
@@ -169,22 +277,46 @@ function dimensionRange(lines: string[], dimension: ProfileDimension): { start: 
   return { start, end };
 }
 
+export interface ProfileAppendResult {
+  profile: string;
+  outcome: "written" | "duplicate" | "superseded";
+  /** The entry the new fact replaced or duplicated, when there was one. */
+  matched?: ProfileEntry;
+}
+
 /**
  * Append one durable fact to a dimension. Appending is the safe default: it
- * never rewrites what the user wrote by hand.
+ * never rewrites what the user wrote by hand — except when the new fact is a
+ * correction of an existing one, in which case the old line is replaced.
  */
-export function appendProfileEntry(store: Store, dimension: ProfileDimension, content: string): string {
-  const clean = content.replace(/\s+/g, " ").trim().slice(0, 300);
+export function appendProfileEntryDetailed(
+  store: Store,
+  dimension: ProfileDimension,
+  content: string,
+): ProfileAppendResult {
+  const clean = content.replace(/\s+/g, " ").trim().slice(0, MAX_ENTRY_CHARS);
   if (!clean) throw new Error("记忆内容不能为空");
-  if (findSimilarProfileEntry(store, clean)) return readProfile(store);
+  const matched = findSimilarProfileEntry(store, clean);
+  if (matched) {
+    if (!isProfileCorrection(matched.text, clean)) {
+      return { profile: readProfile(store), outcome: "duplicate", matched };
+    }
+    const lines = readProfile(store).split("\n");
+    lines[matched.line] = `- ${clean}`;
+    const next = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+    return { profile: commitProfile(store, next), outcome: "superseded", matched };
+  }
   const lines = readProfile(store).split("\n");
   const { start, end } = dimensionRange(lines, dimension);
   let insertAt = end;
   while (insertAt > start + 1 && lines[insertAt - 1].trim() === "") insertAt -= 1;
   lines.splice(insertAt, 0, `- ${clean}`);
   const next = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
-  writeFile(profilePath(store), next);
-  return next;
+  return { profile: commitProfile(store, next), outcome: "written" };
+}
+
+export function appendProfileEntry(store: Store, dimension: ProfileDimension, content: string): string {
+  return appendProfileEntryDetailed(store, dimension, content).profile;
 }
 
 /** Replace a whole dimension with one entry; only when the user asks to rewrite. */
@@ -201,8 +333,7 @@ export function replaceProfileSection(store: Store, dimension: ProfileDimension,
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd() + "\n";
-  writeFile(profilePath(store), next);
-  return next;
+  return commitProfile(store, next);
 }
 
 /** Move one entry to another dimension (used when the user says "put this under X"). */
@@ -227,8 +358,7 @@ export function updateProfileEntry(store: Store, dimension: ProfileDimension, li
   }
   lines[line] = `- ${clean}`;
   const next = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
-  writeFile(profilePath(store), next);
-  return next;
+  return commitProfile(store, next);
 }
 
 export function deleteProfileEntry(store: Store, dimension: ProfileDimension, line: number): string {
@@ -239,8 +369,7 @@ export function deleteProfileEntry(store: Store, dimension: ProfileDimension, li
   }
   lines.splice(line, 1);
   const next = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
-  writeFile(profilePath(store), next);
-  return next;
+  return commitProfile(store, next);
 }
 
 /** Replace the whole document, validating that the five sections survive. */
@@ -254,8 +383,7 @@ export function writeProfile(store: Store, raw: string): string {
     }
   }
   const next = `${lines.join("\n").trimEnd()}\n`;
-  writeFile(profilePath(store), next);
-  return next;
+  return commitProfile(store, next);
 }
 
 export function readProfileEntries(store: Store): ProfileEntry[] {
@@ -265,6 +393,47 @@ export function readProfileEntries(store: Store): ProfileEntry[] {
 /** Back-compat shim for callers that only need the documents for display. */
 export function readMemoryDocs(store: Store): { profile: string } {
   return { profile: readProfile(store) };
+}
+
+/**
+ * Render the profile for a prompt without the "cut the tail" failure mode.
+ *
+ * Entries are appended chronologically, so clipping the document from the end
+ * deleted the newest facts; clipping from the front deleted the headings and
+ * made the rest unreadable. Here each dimension keeps its own quota and drops
+ * its *oldest* entries — the only eviction order that preserves what the user
+ * said most recently.
+ */
+export function renderProfileForPrompt(raw: string): string {
+  const byDimension = new Map<ProfileDimension, string[]>();
+  for (const entry of parseProfileEntries(raw)) {
+    const list = byDimension.get(entry.dimension) ?? [];
+    list.push(entry.text);
+    byDimension.set(entry.dimension, list);
+  }
+  const sections: string[] = [];
+  for (const dimension of PROFILE_DIMENSIONS) {
+    const entries = byDimension.get(dimension.id) ?? [];
+    if (!entries.length) continue;
+    const quota = DIMENSION_QUOTA[dimension.id];
+    const kept: string[] = [];
+    let used = 0;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const cost = Array.from(entries[index]).length + 2;
+      if (used + cost > quota && kept.length > 0) break;
+      kept.unshift(entries[index]);
+      used += cost;
+    }
+    const omitted = entries.length - kept.length;
+    sections.push(
+      [
+        `## ${dimension.title}`,
+        ...(omitted > 0 ? [`- （更早的 ${omitted} 条已省略）`] : []),
+        ...kept.map((text) => `- ${text}`),
+      ].join("\n"),
+    );
+  }
+  return sections.join("\n\n");
 }
 
 /**
@@ -281,7 +450,7 @@ export function memoryPack(
 
   const profile = readProfile(store);
   if (parseProfileEntries(profile).length > 0) {
-    sections.push(`[PROFILE.md]\n${clip(profile, LIMITS.profile)}`);
+    sections.push(`[PROFILE.md]\n${clip(renderProfileForPrompt(profile), LIMITS.profile)}`);
     files.push(PROFILE_FILE);
   }
 
@@ -294,9 +463,10 @@ export function memoryPack(
   }
 
   let text = sections.join("\n\n");
-  const budgetChars = Math.max(400, (options.budgetTokens ?? 1_200) * 4);
+  // CJK runs roughly one token per 1.5–2 characters, not four.
+  const budgetChars = Math.max(400, (options.budgetTokens ?? 1_200) * 2);
   text = clip(text, budgetChars);
-  return { text, tokens: Math.ceil(Array.from(text).length / 4), files };
+  return { text, tokens: Math.ceil(Array.from(text).length / 2), files };
 }
 
 /** Append a one-line progress note so the next run knows where the last one left off. */

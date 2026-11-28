@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { nowIso, uid } from "./clock.js";
+import { safePostJson } from "./net.js";
 import { DEFAULT_MONITOR_OUTPUT } from "./store.js";
 import type { Store } from "./store.js";
 import type { OutboxRecord, Task } from "./types.js";
@@ -10,6 +11,12 @@ export const AGGREGATE_WINDOW_MS = Math.max(0, Number(process.env.OUTBOX_AGGREGA
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 60_000;
 const WEBHOOK_TIMEOUT_MS = 10_000;
+/**
+ * A row is claimed by stamping `next_attempt_at` as a short lease while its
+ * status is `sending`. If the process dies mid-delivery the stamp expires and
+ * the message returns to the queue instead of being lost forever.
+ */
+const STALE_SEND_MS = Math.max(30_000, Number(process.env.OUTBOX_SEND_LEASE_MS || 120_000));
 
 export interface OutboxMessage {
   channel: string;
@@ -55,7 +62,7 @@ export interface NotifierOptions {
  */
 export function createNotifier(options: NotifierOptions): Notifier {
   const local = createLocalFileNotifier(options.dir);
-  const doFetch = options.fetchImpl ?? fetch;
+  const doFetch = options.fetchImpl;
   return {
     async send(message) {
       if (message.channel !== "webhook") {
@@ -63,13 +70,24 @@ export function createNotifier(options: NotifierOptions): Notifier {
         return;
       }
       if (!message.target) throw new Error("webhook channel without a target URL");
-      const response = await doFetch(message.target, {
-        method: "POST",
-        headers: { "content-type": "application/json", "user-agent": "AlwaysOn/0.0.3" },
-        body: JSON.stringify({ text: `${message.title}\n${message.body}`, title: message.title, body: message.body }),
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-      });
-      if (!response.ok) throw new Error(`webhook HTTP ${response.status}`);
+      const payload = {
+        text: `${message.title}\n${message.body}`,
+        title: message.title,
+        body: message.body,
+      };
+      if (doFetch) {
+        // Injected transport (tests): the caller owns the trust boundary.
+        const response = await doFetch(message.target, {
+          method: "POST",
+          headers: { "content-type": "application/json", "user-agent": "AlwaysOn/0.0.3" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+        });
+        if (!response.ok) throw new Error(`webhook HTTP ${response.status}`);
+        return;
+      }
+      // Real deliveries go through the SSRF guard, hop by hop.
+      await safePostJson(message.target, payload);
     },
   };
 }
@@ -110,6 +128,49 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
     sentAt: row.sent_at ?? undefined,
     nextAttemptAt: row.next_attempt_at ?? undefined,
   };
+}
+
+/**
+ * Send a message *now*, without waiting for the task to finish.
+ *
+ * Background runs used to be able to talk to the user only through the final
+ * result. A run that notices something time-sensitive mid-way ("this source is
+ * returning 500s") had no way to say so. This writes a draft that the next
+ * drain delivers; it never bypasses approval or the aggregation window.
+ */
+export function notifyNow(
+  store: Store,
+  input: { title: string; body: string; taskId?: string; monitorId?: string; channel?: string; target?: string; requiresApproval?: boolean },
+  now = new Date(),
+): OutboxRecord {
+  const record: OutboxRecord = {
+    id: uid("out"),
+    taskId: input.taskId,
+    monitorId: input.monitorId,
+    channel: input.channel ?? "local",
+    target: input.target,
+    title: input.title.slice(0, 120),
+    body: input.body.slice(0, 4_000),
+    status: input.requiresApproval ? "pending_approval" : "draft",
+    requiresApproval: Boolean(input.requiresApproval),
+    attempts: 0,
+    createdAt: now.toISOString(),
+  };
+  store.db.run(
+    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, title, body, status, requires_approval, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    record.id,
+    record.taskId ?? null,
+    record.monitorId ?? null,
+    record.channel,
+    record.target ?? null,
+    record.title,
+    record.body,
+    record.status,
+    record.requiresApproval ? 1 : 0,
+    record.createdAt,
+  );
+  return record;
 }
 
 /**
@@ -205,6 +266,25 @@ export function rejectOutbox(store: Store, id: string): OutboxRecord | undefined
   return outboxFromRow(store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id)!);
 }
 
+/**
+ * A crash during delivery used to leave the row in `sending` forever: not
+ * picked up by the drain query, not retried, not failed — the one message the
+ * agent existed to produce simply vanished. Boot (and every drain) reclaims
+ * rows whose send lease expired.
+ */
+export function recoverStaleSending(store: Store, now = new Date()): number {
+  const result = store.db.run(
+    `UPDATE outbox
+        SET status = 'draft',
+            error = COALESCE(error, 'delivery interrupted; retrying'),
+            next_attempt_at = ?
+      WHERE status = 'sending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)`,
+    now.toISOString(),
+    now.toISOString(),
+  );
+  return result.changes;
+}
+
 /** Flush drafts that have finished aggregating (and are due for a retry). */
 export async function drainOutbox(
   store: Store,
@@ -214,6 +294,7 @@ export async function drainOutbox(
   const now = options.now ?? new Date();
   const windowMs = options.windowMs ?? AGGREGATE_WINDOW_MS;
   const cutoff = new Date(now.getTime() - windowMs).toISOString();
+  recoverStaleSending(store, now);
   const rows = store.db.all<OutboxRow>(
     `SELECT * FROM outbox
       WHERE status = 'draft' AND created_at <= ?
@@ -226,7 +307,12 @@ export async function drainOutbox(
   let sent = 0;
   let failed = 0;
   for (const row of rows) {
-    store.db.run("UPDATE outbox SET status = 'sending' WHERE id = ?", row.id);
+    const claim = store.db.run(
+      "UPDATE outbox SET status = 'sending', next_attempt_at = ? WHERE id = ? AND status = 'draft'",
+      new Date(now.getTime() + STALE_SEND_MS).toISOString(),
+      row.id,
+    );
+    if (claim.changes !== 1) continue;
     try {
       await notifier.send({
         channel: row.channel,
@@ -234,14 +320,18 @@ export async function drainOutbox(
         title: row.title,
         body: row.body,
       });
-      store.db.run("UPDATE outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?", nowIso(now), row.id);
+      store.db.run(
+        "UPDATE outbox SET status = 'sent', sent_at = ?, error = NULL, next_attempt_at = NULL WHERE id = ?",
+        nowIso(now),
+        row.id,
+      );
       sent += 1;
     } catch (error) {
       const attempts = (row.attempts ?? 0) + 1;
       const message = error instanceof Error ? error.message : String(error);
       if (attempts >= MAX_ATTEMPTS) {
         store.db.run(
-          "UPDATE outbox SET status = 'failed', attempts = ?, error = ? WHERE id = ?",
+          "UPDATE outbox SET status = 'failed', attempts = ?, error = ?, next_attempt_at = NULL WHERE id = ?",
           attempts,
           message,
           row.id,

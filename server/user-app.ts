@@ -34,7 +34,7 @@ import {
 import type { ProfileDimension } from "./memory.js";
 import { budgetFromEnv } from "./budget.js";
 import { MAX_ATTEMPTS } from "./queue.js";
-import { DEFAULT_TOOLS } from "./gateway.js";
+import { GATEWAY_TOOLS } from "./gateway.js";
 import { renderMetrics } from "./metrics.js";
 import { log } from "./logger.js";
 import type { WebhookFormat } from "./webhook.js";
@@ -58,7 +58,7 @@ function parseTools(input: unknown): { ok: true; tools?: string[] } | { ok: fals
   if (!Array.isArray(input) || !input.every((item) => typeof item === "string")) {
     return { ok: false, error: "tools 必须是字符串数组" };
   }
-  const unknown = input.filter((name) => !(DEFAULT_TOOLS as readonly string[]).includes(name));
+  const unknown = input.filter((name) => !(GATEWAY_TOOLS as readonly string[]).includes(name));
   if (unknown.length) return { ok: false, error: `未知工具：${unknown.join(", ")}` };
   return { ok: true, tools: [...new Set(input as string[])] };
 }
@@ -82,6 +82,16 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
     return { ok: true, output: { channel, notify, webhookUrl } };
   }
   return { ok: true, output: { channel: "local", notify } };
+}
+
+/**
+ * `Number(req.query.x)` yields NaN for `?x=abc`, and NaN used to reach SQL
+ * `LIMIT/OFFSET` and date math, turning a typo into a 500. Clamp instead.
+ */
+function intParam(raw: unknown, fallback: number, min: number, max: number): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
 function publicSettings() {
@@ -121,7 +131,7 @@ app.get("/api/system", (_req, res) => {
 
 /** Recent runs, newest first, including where their debug trace lives. */
 app.get("/api/runs", (req, res) => {
-  const limit = Math.max(1, Math.min(100, Number(req.query.limit || 20)));
+  const limit = intParam(req.query.limit, 20, 1, 100);
   const rows = store.db.all<{
     id: string;
     task_id: string;
@@ -193,7 +203,7 @@ app.get("/api/metrics", (_req, res) => {
 });
 
 app.get("/api/tool-calls", (req, res) => {
-  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
+  const limit = intParam(req.query.limit, 50, 1, 200);
   res.json({ ok: true, toolCalls: store.listToolCalls(limit) });
 });
 
@@ -296,7 +306,7 @@ app.get("/api/export", (req, res) => {
   const format = req.query.format === "json" ? "json" : "md";
   const monitorId = typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
   if (monitorId && !store.getMonitor(monitorId)) return fail(res, 404, "not_found", "关注任务不存在");
-  const days = Number(req.query.days || 30);
+  const days = intParam(req.query.days, 30, 1, 365);
   const bookmarkedOnly = String(req.query.bookmarked ?? "") === "1";
   const result = buildExport(store, { monitorId, days, bookmarkedOnly });
   const stamp = result.dateStamp;
@@ -309,12 +319,15 @@ app.get("/api/export", (req, res) => {
   res.type("text/markdown; charset=utf-8").send(result.markdown);
 });
 
-app.get("/api/events", (req, res) => {  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+app.get("/api/events", (req, res) => {
+  const limit = intParam(req.query.limit, 50, 1, 200);
+  const offset = intParam(req.query.offset, 0, 0, 10_000);
   const status = ["new", "routed", "ignored"].includes(String(req.query.status)) ? (req.query.status as EventStatus) : undefined;
   const sourceId = typeof req.query.sourceId === "string" && req.query.sourceId.trim() ? req.query.sourceId.trim() : undefined;
+  const monitorId =
+    typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
   const q = typeof req.query.q === "string" ? req.query.q : undefined;
-  const page = queryEvents(store, { limit, offset, status, sourceId, q });
+  const page = queryEvents(store, { limit, offset, status, sourceId, monitorId, q });
   res.json({ ok: true, events: page.events, total: page.total, offset, limit });
 });
 
@@ -337,7 +350,7 @@ app.post("/api/events/route", (req, res) => {
 });
 
 app.get("/api/outbox", (req, res) => {
-  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 20)));
+  const limit = intParam(req.query.limit, 20, 1, 200);
   const status = typeof req.query.status === "string" ? (req.query.status as never) : undefined;
   res.json({ ok: true, outbox: listOutbox(store, limit, status), stats: outboxStats(store) });
 });
@@ -439,7 +452,7 @@ app.get("/api/connectors", (_req, res) => {
 
 app.get("/api/search", (req, res) => {
   const query = typeof req.query.q === "string" ? req.query.q : "";
-  const limit = Math.max(1, Math.min(30, Number(req.query.limit || 15)));
+  const limit = intParam(req.query.limit, 15, 1, 30);
   res.json({ ok: true, results: searchAll(store, query, limit) });
 });
 
@@ -854,12 +867,8 @@ app.post("/api/tasks/:id/cancel", (req, res) => {  const task = store.getTask(re
     res.status(400).json({ ok: false, error: "task is already terminal" });
     return;
   }
-  const updated = store.updateTask(task.id, {
-    status: "cancelled",
-    cancelReason: "user_cancelled",
-    finishedAt: nowIso(),
-  });
-  res.json({ ok: true, task: updated });
+  runtime.cancelTask(task.id);
+  res.json({ ok: true, task: store.getTask(task.id) });
 });
 
 app.post("/api/tasks/:id/retry", (req, res) => {

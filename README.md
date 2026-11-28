@@ -2,7 +2,25 @@
 
 > 本地优先的桌面 Personal Agent：控制面常驻、持续观测来源；Chat 创建 Monitor；任务面由时间唤起，每条 Task Item 一个独立 worker。
 
-**当前状态：v0.3.0 — 本地用户名登录（登录即注册）+ 每用户独立数据目录；沿用 v0.2 的单栏对话、连续分析、五维用户画像、运行 trace 与收件箱/分派/真实成本；`npm test` 212 个测试全绿。版本记录见 [`ReleaseNote.md`](ReleaseNote.md)。**
+**当前状态：v0.4.0 — 首页重做（居中的对话框 + 工作区/模型/运行状态）、对话真正注入长期画像与历史、记忆改写与可回滚、控制面崩溃/休眠恢复加固、`fetch_url` 让对话能读任意网页；`npm test` 243 个测试全绿，`ui-smoke` 覆盖全部视图且无 console error。版本记录见 [`ReleaseNote.md`](ReleaseNote.md)。**
+
+## v0.4.0 做了什么（首页 / 记忆 / 韧性）
+
+| 改动 | 说明 |
+|---|---|
+| **首页重做** | 空对话不再是一个标签加 650px 空白：品牌、一句话说明、居中的对话框、工作区/模型/运行状态 chips、三个起始提示，以及「最近结果」——打开就知道这段时间发生了什么。有消息后对话框回到习惯的底部。 |
+| **画像进入对话** | `chatSystemPrompt` 现在注入本地时间、`PROFILE.md` 渲染结果和最近 12 轮对话，并写明优先级（边界 > 输出偏好 > 任务 intent）。agent 每轮从数据库重建，重启不再失忆，建完任务后提示也不再自相矛盾。 |
+| **改写而不是丢弃** | 「不要每周五发日报」过去会被 `includes` 判定为已有条目的重复而静默丢弃；现在识别否定/改写，替换旧条目并说明替换了哪条。每次写入保留 20 份 `memory/history/` 快照，可回滚。 |
+| **画像预算按维度分配** | 以前从尾部裁剪会先删掉最新的事实；现在每个维度独立配额、从最旧的开始淘汰，`边界与约束` 不会被一长串「关注领域」挤出去。 |
+| **休眠不再重复执行** | `reconcileTasks` 会先确认租约属于本进程且子进程还活着，再决定续租还是重排；笔记本睡眠不再导致同一条内容跑两次、通知两次。 |
+| **投递不再丢消息** | outbox 的 `draft → sending` 改成原子抢占，并用 `next_attempt_at` 做发送租约：进程在发送途中被杀，重启后消息回到队列，而不是永远卡在 `sending`。 |
+| **队列不再被单个任务饿死** | 可运行性判断改成 SQL（monitor 启用、未达并发上限），不再在前 50 行里 `continue` 跳过，一个任务积压不会饿死其他任务。 |
+| **取消真的停** | 取消任务会杀掉子进程，不再继续烧 token、继续调工具。 |
+| **对话能读网页** | 新增 `fetch_url` 工具（与后台 worker 同一套 SSRF 防护、8k 截断、去标签），贴链接就能直接问。 |
+| **工具补齐（9 → 9+4）** | 后台 worker 新增 `arxiv_search`（按主题查论文，不必建 Monitor）、`web_search`（Tavily/Brave，未配置时明确报错）、`read_file` / `list_files`（只读允许目录，realpath 校验、拒绝穿越与符号链接逃逸）、`remember`（无人值守时也能把稳定事实写进画像）、`notify_user`（任务没结束也能先发一条消息）；对话侧同步获得 `read_file` / `list_files` / `arxiv_search` / `web_search`。 |
+| **找回丢失的入口** | 全部结果 / 收件箱 / 今日摘要此前没有 UI 路径（视图存在、props 传了却没人渲染），现在回到侧栏；「新建对话」不再每点一次就产生一个空会话。 |
+| **设计基线** | 定义 `--radius`（此前 `var(--radius)` 解析为空，卡片是直角）、全局 `:focus-visible`、正文次级色提到 AA（`--ink-3` 3.2:1 → 4.6:1）、主按钮白字 3.9:1 → 4.8:1、375px 下标题不再一字一行。 |
+| **审计留痕** | 审计与设计记录：[`docs/audit/rounds.md`](docs/audit/rounds.md)、[`docs/audit/design-log.md`](docs/audit/design-log.md)、剩余项 [`docs/audit/backlog.md`](docs/audit/backlog.md)。 |
 
 ## v0.3.0 做了什么（本地多用户）
 
@@ -116,7 +134,7 @@ data/
 - **独立 worker**：每个 Task Item 一个 child process，跑完退出；崩溃/超时只影响该任务，租约到期后自动重排；每次运行落 `data/traces/<runId>.json`。
 - **模型工具**：`finish_task`（worker 内）+ `citations_lookup` / `github_search_code` / `web_fetch`（经 Tool Gateway 在控制面执行，按 Monitor 的 `tools` 授权，`GITHUB_TOKEN` 不下发 worker）。
 - **观测面**：运行台（Ops）+ `/api/system` / `/api/events` / `/api/outbox` / `/api/tool-calls` / `/api/metrics` / `/api/ready`；结构化日志、请求 id、SIGINT/SIGTERM 优雅退出。
-- **测试**：212 个测试，覆盖存储/迁移、inbox 路由去重与日上限、定时器语义、租约与崩溃恢复、预算与工具守卫、**Tool Gateway 能力边界与 SSRF**、审批/webhook 通道、五维画像、outbox 聚合重试、保留策略与备份、Origin 守卫、metrics、Monitor config、Pi loop、Chat 工具、session 分组、端到端 HTTP、**本地多用户目录隔离与用户名安全校验**。
+- **测试**：243 个测试，覆盖存储/迁移、inbox 路由去重与日上限、定时器语义、租约与崩溃恢复、预算与工具守卫、**Tool Gateway 能力边界与 SSRF**、审批/webhook 通道、五维画像、outbox 聚合重试、保留策略与备份、Origin 守卫、metrics、Monitor config、Pi loop、Chat 工具、session 分组、端到端 HTTP、**本地多用户目录隔离与用户名安全校验**。
 
 ## 未实现（下一步）
 
@@ -130,7 +148,7 @@ data/
 ## 验证
 
 ```bash
-npm test          # 编译 server+tests 到 dist-test/，再跑 212 个测试
+npm test          # 编译 server+tests 到 dist-test/，再跑 243 个测试
 npm run typecheck # web + server + tests 三份 tsconfig
 npm run build     # 生产构建：dist/server + dist/web
 npm run ui:smoke  # Playwright 截图冒烟（需一个已启动的 demo 服务；APP_URL 可覆盖）

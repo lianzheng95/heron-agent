@@ -48,6 +48,7 @@ export function Sidebar({
   onNewMonitor,
   onNewChat,
   onOpenOps,
+  onOpenDigest,
   onOpenSettings,
 }: {
   view: WorkspaceView;
@@ -71,6 +72,7 @@ export function Sidebar({
   onBulkIntent: (ids: string[], text: string) => Promise<void>;
   onNewMonitor: () => void;
   onOpenOps: () => void;
+  onOpenDigest: () => void;
   onOpenSettings: () => void;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadJson(COLLAPSE_KEY));
@@ -118,7 +120,7 @@ export function Sidebar({
         aria-expanded={!collapsed[key]}
       >
         <span className="rail-caret" aria-hidden />
-        {label}
+        <span className="rail-heading-text">{label}</span>
         {badge}
       </button>
       {action}
@@ -166,6 +168,33 @@ export function Sidebar({
         </div>
         
       </nav>
+
+      {/* Views that used to be reachable only by code paths nobody called. */}
+      <div className="rail-section">
+        <button
+          className={`rail-item ${view === "results" ? "active" : ""}`}
+          onClick={() => onSelectResults("all")}
+          title="所有关注任务产生的结果"
+        >
+          <span className="rail-icon" aria-hidden>≡</span>
+          <span className="rail-label">
+            <span className="rail-name">全部结果</span>
+            <span className="rail-sub">{resultCounts.all} 条</span>
+          </span>
+        </button>
+        <button
+          className={`rail-item ${view === "inbox" ? "active" : ""}`}
+          onClick={() => onSelectInbox()}
+          title="来源收到、还没分派的内容"
+        >
+          <span className="rail-icon" aria-hidden>▤</span>
+          <span className="rail-label">
+            <span className="rail-name">收件箱</span>
+            <span className="rail-sub">{inboxCount} 条</span>
+          </span>
+          {inboxCount > 0 && <span className="rail-badge">{inboxCount}</span>}
+        </button>
+      </div>
 
       <div className="rail-section">
         {sectionHead(
@@ -301,6 +330,10 @@ export function Sidebar({
       </div>
 
       <div className="rail-foot">
+        <button className="rail-item rail-quiet" onClick={onOpenDigest}>
+          <span className="rail-icon" aria-hidden>☰</span>
+          <span className="rail-label">今日摘要</span>
+        </button>
         <button className={`rail-item rail-quiet ${view === "ops" ? "active" : ""}`} onClick={onOpenOps}>
           <span className="rail-icon" aria-hidden>▤</span>
           <span className="rail-label">运行台</span>

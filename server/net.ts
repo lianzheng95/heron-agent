@@ -73,8 +73,7 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
   return url;
 }
 
-export async function safeFetchText(raw: string): Promise<{ text: string; finalUrl: string; status: number }> {
-  let url = await assertPublicUrl(raw);
+export async function safeFetchText(raw: string): Promise<{ text: string; finalUrl: string; status: number }> {  let url = await assertPublicUrl(raw);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const response = await fetch(url, {
       redirect: "manual",
@@ -112,8 +111,36 @@ export async function safeFetchText(raw: string): Promise<{ text: string; finalU
   throw new SafeFetchError("重定向次数过多");
 }
 
-const HTML_ENTITIES: Record<string, string> = {
-  "&nbsp;": " ",
+/**
+ * POST JSON to a user-supplied URL (Slack / Feishu / DingTalk incoming webhooks).
+ *
+ * The same SSRF rules as `safeFetchText` apply, and redirects are followed
+ * manually with every hop revalidated: a monitor's delivery URL is user data and
+ * can be pointed at the local network by a prompt injection.
+ */
+export async function safePostJson(raw: string, body: unknown): Promise<void> {
+  let url = await assertPublicUrl(raw);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: { "content-type": "application/json", "user-agent": "AlwaysOn/0.0.3" },
+      body: JSON.stringify(body),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) throw new SafeFetchError(`重定向缺少 Location（HTTP ${response.status}）`);
+      url = await assertPublicUrl(new URL(location, url).toString());
+      continue;
+    }
+    if (!response.ok) throw new SafeFetchError(`webhook HTTP ${response.status}`);
+    return;
+  }
+  throw new SafeFetchError("重定向次数过多");
+}
+
+const HTML_ENTITIES: Record<string, string> = {  "&nbsp;": " ",
   "&amp;": "&",
   "&lt;": "<",
   "&gt;": ">",

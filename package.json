@@ -1,6 +1,6 @@
 {
   "name": "always-on-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "AlwaysOn v0.1.40 — a local-first always-on personal agent prototype",

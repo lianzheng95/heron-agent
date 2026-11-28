@@ -28,13 +28,26 @@ import {
   DEFAULT_LEASE_MS,
   extendLease,
   finishRun,
+  MAX_ATTEMPTS,
   queueStats,
   reconcileTasks,
   runningLeases,
   scheduleRetryAfterRejection,
   startRun,
 } from "./queue.js";
-import { appendMonitorProgress, appendProfileEntry, dedupeProfile, ensureMemoryFiles, findSimilarProfileEntry, memoryPack, moveProfileEntry, readProfile, replaceProfileSection } from "./memory.js";
+import {
+  appendMonitorProgress,
+  appendProfileEntry,
+  appendProfileEntryDetailed,
+  dedupeProfile,
+  ensureMemoryFiles,
+  findSimilarProfileEntry,
+  memoryPack,
+  moveProfileEntry,
+  readProfile,
+  renderProfileForPrompt,
+  replaceProfileSection,
+} from "./memory.js";
 import type { ProfileDimension } from "./memory.js";
 import { findRelatedTasks } from "./related.js";
 import { buildDigest } from "./digest.js";
@@ -42,10 +55,10 @@ import { archiveDir, dueArchiveDate, exportDay, listArchives, pruneArchives } fr
 import { pushDigestEvent } from "./digest-push.js";
 import { pushWeeklyEvent } from "./weekly-push.js";
 import { approveOutbox, createNotifier, drainOutbox, listOutbox, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
-import { DEFAULT_TOOLS, executeTool } from "./gateway.js";
+import { DEFAULT_TOOLS, executeTool, GATEWAY_TOOLS } from "./gateway.js";
 import { workerEnv } from "./worker-env.js";
 import { SCHEMA_VERSION } from "./db.js";
-import type { ChatMessage, ChatToolTrace, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult } from "./types.js";
+import type { ChatMessage, ChatToolTrace, RunRecord, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult } from "./types.js";
 
 const WORKER_TICK_MS = Math.max(50, Number(process.env.WORKER_TICK_MS || 2_500));
 const POLL_INTERVAL_MS = Math.max(500, Number(process.env.POLL_INTERVAL_MS || 45_000));
@@ -56,8 +69,10 @@ const DEMO_RUN_MS = Math.max(0, Number(process.env.DEMO_RUN_MS || 1_200));
 const LEASE_TTL_MS = Math.max(10_000, Number(process.env.LEASE_TTL_MS || DEFAULT_LEASE_MS));
 const MAX_THINKING_CHARS = 20_000;
 const MAX_TRACE_CHARS = 1_600;
+/** Profile text injected into the chat prompt; the task prompt has its own budget. */
+const MAX_PROFILE_PROMPT_CHARS = 2_400;
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 type Emit = (event: Record<string, unknown>) => void;
 
@@ -137,6 +152,7 @@ export class Runtime {
 
   private tickTimer?: NodeJS.Timeout;
   private ticking = false;
+  private stopping = false;
   private startedAt = 0;
   private lastPruneAt = 0;
   private lastBackupDate = "";
@@ -165,6 +181,7 @@ export class Runtime {
 
   start(): void {
     if (this.tickTimer) return;
+    this.stopping = false;
     this.startedAt = Date.now();
     ensureMemoryFiles(this.store);
     this.recover();
@@ -173,10 +190,38 @@ export class Runtime {
   }
 
   stop(): void {
+    this.stopping = true;
     if (this.tickTimer) clearInterval(this.tickTimer);
     this.tickTimer = undefined;
     for (const child of this.active.values()) child?.kill();
     this.active.clear();
+  }
+
+  /** Is this task running in this process right now? */
+  private isAlive(row: { id: string; lease_owner: string | null }): boolean {
+    return row.lease_owner === this.owner && this.active.has(row.id);
+  }
+
+  /**
+   * Cancel is a product action, not just a database write: the child must stop
+   * spending tokens and must not keep calling tools after the user said stop.
+   */
+  cancelTask(taskId: string, reason = "user_cancelled"): boolean {
+    const task = this.store.updateTask(taskId, {
+      status: "cancelled",
+      cancelReason: reason,
+      finishedAt: new Date().toISOString(),
+    });
+    const child = this.active.get(taskId);
+    if (child) {
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
+    }
+    if (task?.sessionId) this.store.refreshSession(task.sessionId);
+    return Boolean(task);
   }
 
   /** HTTP handlers call this after a Monitor change; it pulls sources forward. */
@@ -188,7 +233,9 @@ export class Runtime {
 
   /** Boot recovery: requeue orphaned runs, then let the tick schedule timers. */
   private recover(): void {
-    const { requeued, failed } = reconcileTasks(this.store);
+    const { requeued, failed } = reconcileTasks(this.store, new Date(), MAX_ATTEMPTS, {
+      alive: (row) => this.isAlive(row),
+    });
     if (requeued || failed) {
       console.log(`[recovery] requeued ${requeued} task(s), failed ${failed} after lease expiry`);
     }
@@ -200,7 +247,7 @@ export class Runtime {
     this.ticking = true;
     const now = new Date();
     try {
-      reconcileTasks(this.store, now);
+      reconcileTasks(this.store, now, MAX_ATTEMPTS, { alive: (row) => this.isAlive(row) });
       ensureSourceTimers(this.store, now, this.pollMs);
       await this.fireDueTimers(now);
       flushPendingMonitors(this.store, now);
@@ -265,24 +312,31 @@ export class Runtime {
       });
       if (!task) return;
       this.active.set(task.id, undefined);
-      void this.runTask(task, settings.demoMode);
+      void this.runTask(task, settings.demoMode).catch((error) => {
+        console.error(`[dispatch] ${task.id}: ${error instanceof Error ? error.message : String(error)}`);
+        this.active.delete(task.id);
+      });
     }
   }
 
   private async runTask(task: Task, demoMode: boolean): Promise<void> {
     const settings = this.store.getSettings();
-    const run = startRun(this.store, task, { provider: settings.provider, model: settings.model });
+    let run: RunRecord | undefined;
     const heartbeat = setInterval(() => {
       if (!extendLease(this.store, task.id, this.owner, LEASE_TTL_MS)) clearInterval(heartbeat);
     }, Math.max(1_000, Math.floor(LEASE_TTL_MS / 3)));
     heartbeat.unref?.();
 
     try {
+      // Inside the try: a failing insert (disk full, SQLITE_BUSY, closed DB during
+      // shutdown) used to leak the active slot, wedge the scheduler for good and
+      // reject an unawaited promise.
+      run = startRun(this.store, task, { provider: settings.provider, model: settings.model });
       const result = demoMode ? await this.runDemoTask(task) : await this.runWorker(task, run.id);
       const current = this.store.getTask(task.id);
       if (current?.status === "cancelled") {
         // The user cancelled while the worker was running: keep the cancellation.
-        finishRun(this.store, run.id, { status: "failed", error: "cancelled by user" });
+        if (run) finishRun(this.store, run.id, { status: "failed", error: "cancelled by user" });
         if (current.sessionId) this.store.refreshSession(current.sessionId);
         return;
       }
@@ -316,8 +370,16 @@ export class Runtime {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      completeTask(this.store, task.id, { status: "failed", error: message });
-      finishRun(this.store, run.id, { status: "failed", error: message });
+      // During shutdown the database may already be closed; throwing here would
+      // surface as an unhandled rejection and a non-zero exit for a clean stop.
+      if (!this.stopping) {
+        try {
+          completeTask(this.store, task.id, { status: "failed", error: message });
+          if (run) finishRun(this.store, run.id, { status: "failed", error: message });
+        } catch {
+          // best effort: nothing useful left to persist
+        }
+      }
     } finally {
       clearInterval(heartbeat);
       this.active.delete(task.id);
@@ -607,7 +669,7 @@ export class Runtime {
         return;
       }
 
-      const agent = this.getChatAgent(session.id);
+      const agent = this.getChatAgent(session.id, message);
       let assistantText = "";
       let assistantThinking = "";
       let assistantError = "";
@@ -745,15 +807,31 @@ export class Runtime {
     }
   }
 
-  private getChatAgent(sessionId: string): Agent {
+  /**
+   * A chat agent is rebuilt every turn from persisted state.
+   *
+   * The previous version cached the Agent (and the system prompt frozen at
+   * creation) per session, so after a restart the model had no memory of the
+   * conversation and after creating a monitor its prompt still said "(none)".
+   * Rebuilding is cheap; stale context is not.
+   */
+  private getChatAgent(sessionId: string, incoming?: string): Agent {
     const settings = this.store.getSettings();
-    if (this.chatModel !== settings.model || this.chatProvider !== settings.provider) {
-      this.chatAgents.clear();
-      this.chatModel = settings.model;
-      this.chatProvider = settings.provider;
-    }
-    const existing = this.chatAgents.get(sessionId);
-    if (existing) return existing;
+    this.chatModel = settings.model;
+    this.chatProvider = settings.provider;
+    const recent = this.store
+      .listChat(12, sessionId)
+      .filter((message) => message.role !== "system")
+      .map((message) => ({
+        role: message.role as "user" | "assistant",
+        text: clipText(message.text.replace(/\s+/g, " ").trim(), 240),
+        at: message.createdAt,
+      }));
+    const extras = {
+      profile: clipText(renderProfileForPrompt(readProfile(this.store)), MAX_PROFILE_PROMPT_CHARS),
+      recent,
+      now: new Date(),
+    };
     const { agent } = createChatAgent({
       getState: () => this.store.state,
       save: () => this.store.saveConfig(),
@@ -794,6 +872,21 @@ export class Runtime {
         return entry ? { dimension: entry.dimension, line: entry.line, text: entry.text } : undefined;
       },
       dedupeProfile: (dimension, content) => dedupeProfile(this.store, dimension as ProfileDimension, content),
+      appendProfile: (dimension, content) => {
+        const result = appendProfileEntryDetailed(this.store, dimension as ProfileDimension, content);
+        return { outcome: result.outcome, matchedText: result.matched?.text };
+      },
+      // Chat runs in the control plane, so it can reuse the exact same gateway
+      // (and therefore the same SSRF, size and audit boundaries) as a worker.
+      runGatewayTool: async (name, args) => {
+        const result = await executeTool(
+          this.store,
+          { allowedTools: [...GATEWAY_TOOLS] },
+          name,
+          args,
+        );
+        return { text: result.content.map((block) => block.text).join("\n"), isError: Boolean(result.isError) };
+      },
       moveProfileEntry: (fromDimension, line, toDimension, content) =>
         moveProfileEntry(
           this.store,
@@ -875,7 +968,14 @@ export class Runtime {
       },
       buildDigest: (date) => buildDigest(this.store, { date }).markdown,
       getTask: (id) => this.store.getTask(id),
-    });
+      },
+      extras,
+    );
+    // One live agent per session is enough; the transcript lives in the database.
+    if (!this.chatAgents.has(sessionId) && this.chatAgents.size >= 8) {
+      const oldest = this.chatAgents.keys().next().value;
+      if (oldest) this.chatAgents.delete(oldest);
+    }
     this.chatAgents.set(sessionId, agent);
     return agent;
   }

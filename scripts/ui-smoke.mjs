@@ -26,6 +26,14 @@ fs.mkdirSync("screenshots", { recursive: true });
 
 try {
   await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 20_000 });
+  // Since v0.3 the app opens on a local login screen. Sign in with the QA user
+  // (login = registration) so the smoke run exercises the real shell.
+  const loginInput = page.locator(".login-card input");
+  if ((await loginInput.count()) > 0) {
+    await loginInput.fill(process.env.UI_USER || "LZ_Jaja");
+    await page.locator(".login-card button").first().click();
+    await page.waitForSelector(".app-shell", { timeout: 15_000 });
+  }
   await page.waitForSelector(".app-shell", { timeout: 15_000 });
   await page.waitForTimeout(1200);
   await page.screenshot({ path: "screenshots/ui-home.png" });
@@ -134,7 +142,7 @@ try {
   await page.locator(".modal-head .icon-btn").click();
   await page.waitForSelector(".monitors-modal", { state: "detached" });
 
-  await page.locator('.topbar-actions button[aria-label="今日摘要"]').click();
+  await page.locator(".rail-foot .rail-item", { hasText: "今日摘要" }).click();
   await page.waitForSelector(".digest-modal");
   await page.waitForTimeout(700);
   const prevDay = page.locator(".digest-day-nav button", { hasText: "前一天" });
@@ -157,8 +165,8 @@ try {
   await page.locator(".digest-modal .modal-foot .primary-btn").click();
   await page.waitForTimeout(300);
 
-  await page.locator('.topbar-actions button[aria-label="运行台"]').click();
-  await page.waitForSelector(".ops-modal");
+  await page.locator(".rail-foot .rail-item", { hasText: "运行台" }).click();
+  await page.waitForSelector(".ops-embedded");
   await page.waitForTimeout(400);
   await page.screenshot({ path: "screenshots/ui-ops.png" });
   await page.getByRole("tab", { name: /待审批/ }).click();
@@ -167,10 +175,10 @@ try {
   await page.getByRole("tab", { name: "来源" }).click();
   await page.waitForTimeout(500);
   await page.screenshot({ path: "screenshots/ui-source-health.png" });
-  await page.locator(".ops-modal .modal-head .icon-btn").click();
-  await page.waitForSelector(".ops-modal", { state: "detached" });
+  await page.locator(".ops-embedded .modal-head .icon-btn").click();
+  await page.waitForSelector(".ops-embedded", { state: "detached" });
 
-  await page.locator(".rail-item", { hasText: "收到的内容" }).click();
+  await page.locator(".rail-item", { hasText: "收件箱" }).click();
   await page.waitForSelector(".inbox-body");
   const routedChip = page.locator(".inbox-chips .filter-chip", { hasText: "已分派" });
   if ((await routedChip.count()) > 0) {
@@ -221,18 +229,26 @@ try {
     await page.screenshot({ path: "screenshots/ui-chat-result-link.png" });
   }
 
-  await page.locator(".rail-item", { hasText: "收藏夹" }).click();
-  await page.waitForSelector(".saved-view");
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: "screenshots/ui-saved.png" });
-  const savedCluster = page.locator(".saved-view .thread-toolbar .ghost-btn", { hasText: "按主题合并" });
-  if ((await savedCluster.count()) > 0) {
-    await savedCluster.first().click();
+  // Saved is only reachable (and only meaningful) when something was bookmarked
+  // by the step above; with an empty account the row does not exist.
+  const savedEntry = page.locator(".rail-item", { hasText: "收藏" });
+  if ((await savedEntry.count()) > 0) {
+    await savedEntry.first().click();
+    await page.waitForSelector(".saved-view");
     await page.waitForTimeout(400);
-    await page.screenshot({ path: "screenshots/ui-saved-cluster.png" });
+    await page.screenshot({ path: "screenshots/ui-saved.png" });
+    const savedCluster = page.locator(".saved-view .thread-toolbar .ghost-btn", { hasText: "按主题合并" });
+    if ((await savedCluster.count()) > 0) {
+      await savedCluster.first().click();
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: "screenshots/ui-saved-cluster.png" });
+    }
   }
 
-  await page.locator(".rail-item", { hasText: "对话" }).click();
+  // "对话" is a collapsible section header, not a nav row: open the newest
+  // conversation instead, or fall back to the home composer.
+  const firstChatRow = page.locator(".rail-chat-row .rail-chat").first();
+  if ((await firstChatRow.count()) > 0) await firstChatRow.click();
   await page.waitForSelector(".chat-panel");
 
   await page.locator(".rail-monitor").first().click();
@@ -274,12 +290,12 @@ try {
     }
   }
 
-  await page.locator('.topbar-actions button[aria-label="设置"]').click();
-  await page.waitForSelector(".settings-modal");
+  await page.locator(".rail-foot .rail-item", { hasText: "设置" }).click();
+  await page.waitForSelector(".settings-embedded");
   await page.waitForTimeout(250);
   await page.screenshot({ path: "screenshots/ui-settings.png" });
-  await page.locator(".modal-head .icon-btn").click();
-  await page.waitForSelector(".settings-modal", { state: "detached" });
+  await page.locator(".settings-embedded .modal-head .icon-btn").click();
+  await page.waitForSelector(".settings-embedded", { state: "detached" });
 
   const demoMode = (await page.locator(".banner.demo").count()) > 0;
   const runChat = demoMode && process.env.UI_SKIP_CHAT !== "1";

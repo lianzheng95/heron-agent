@@ -23,6 +23,9 @@ data-*/
 logs/
 .desktop-profile/
 
+# reference checkouts (610MB, not part of the product)
+vendor/
+
 # editors / OS
 .DS_Store
 Thumbs.db

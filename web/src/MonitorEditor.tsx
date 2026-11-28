@@ -5,6 +5,12 @@ const TOOLS: Array<{ id: string; label: string; hint: string }> = [
   { id: "web_fetch", label: "打开网页", hint: "读取原文页面补充细节" },
   { id: "citations_lookup", label: "查引用数", hint: "通过 Semantic Scholar 查论文引用" },
   { id: "github_search_code", label: "搜 GitHub 代码", hint: "找论文对应的开源项目（需配置 token）" },
+  { id: "arxiv_search", label: "搜 arXiv", hint: "按主题补查最新论文，不需要新建来源" },
+  { id: "web_search", label: "上网搜索", hint: "需要 Tavily 或 Brave 的 key" },
+  { id: "read_file", label: "读本地文件", hint: "读取允许目录里的 md / txt / csv" },
+  { id: "list_files", label: "列出本地目录", hint: "先看允许目录里有什么" },
+  { id: "remember", label: "记入画像", hint: "把稳定的事实写进长期记忆" },
+  { id: "notify_user", label: "立即通知", hint: "任务没结束也能先发一条消息" },
 ];
 
 type Preset = "continuous" | "every" | "custom";

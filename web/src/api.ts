@@ -61,6 +61,42 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Download a file through fetch instead of an `<a href>`.
+ *
+ * Every API request carries identity in the `x-user` header; a plain link
+ * navigation cannot, so export/config downloads used to fail with 401 while the
+ * rest of the page looked signed in.
+ */
+export async function downloadFile(url: string, fallbackName = "alwayson-export.txt"): Promise<void> {
+  const response = await fetch(url, { headers: userHeaders() });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const parsed = (await response.json()) as { error?: unknown };
+      if (typeof parsed?.error === "string") message = parsed.error;
+    } catch {
+      // keep the status message
+    }
+    throw new ApiError(message, response.status);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+  const name = match ? decodeURIComponent(match[1]) : fallbackName;
+  const href = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = name;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    URL.revokeObjectURL(href);
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,

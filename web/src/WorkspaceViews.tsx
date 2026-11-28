@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { cancelTask, getEvents, getRelatedTasks, reorderBookmarks, retryTask, routeEvents, setBookmark, updateMonitor } from "./api";
+import { cancelTask, downloadFile, getEvents, getRelatedTasks, reorderBookmarks, retryTask, routeEvents, setBookmark, updateMonitor } from "./api";
 import { Markdown } from "./Markdown";
 import { formatVolumePolicy } from "./monitor-config";
 import { appendIntentNote, clusterTasks, filterTasks, focusTasks, groupTasksByDay, savedClusters, savedTasks, sortSaved, unreadTasks } from "./thread-model";
@@ -787,6 +787,7 @@ export function MonitorWorkspace({
   const groups = useMemo(() => sessionGroups(filtered, sessions), [filtered, sessions]);
   const [related, setRelated] = useState<Record<string, RelatedTask[]>>({});
   const [openId, setOpenId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState("");
 
   const toggleRelated = async (taskId: string) => {
     if (openId === taskId) {
@@ -811,24 +812,31 @@ export function MonitorWorkspace({
 
         </div>
         <div className="view-actions">
-          <a
+          <button
             className="ghost-btn small"
-            href={`/api/export?format=md&monitorId=${encodeURIComponent(monitor.id)}`}
-            download
+            onClick={() => {
+              void downloadFile(`/api/export?format=md&monitorId=${encodeURIComponent(monitor.id)}`, `${monitor.name}.md`).catch(
+                (error: Error) => setDownloadError(error.message),
+              );
+            }}
           >
             导出 Markdown
-          </a>
-          <a
+          </button>
+          <button
             className="ghost-btn small"
-            href={`/api/export?format=json&monitorId=${encodeURIComponent(monitor.id)}`}
-            download
+            onClick={() => {
+              void downloadFile(`/api/export?format=json&monitorId=${encodeURIComponent(monitor.id)}`, `${monitor.name}.json`).catch(
+                (error: Error) => setDownloadError(error.message),
+              );
+            }}
           >
             JSON
-          </a>
+          </button>
           <button className="ghost-btn small" onClick={onToggle}>{monitor.enabled ? "暂停" : "继续"}</button>
           <button className="ghost-btn small" onClick={onOpenSettings}>设置</button>
         </div>
       </header>
+      {downloadError && <div className="banner error">导出失败：{downloadError}</div>}
 
       <section className="task-overview">
         <div className="task-overview-row">

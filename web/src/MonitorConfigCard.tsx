@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Monitor, Source } from "./types";
-import { deleteMonitor, cloneMonitor, getIntentHistory, replaceMonitor, restoreIntent, updateMonitor } from "./api";
+import { deleteMonitor, cloneMonitor, downloadFile, getIntentHistory, replaceMonitor, restoreIntent, updateMonitor } from "./api";
 import type { IntentHistoryEntry } from "./types";
 import { formatCostEstimate, formatMonitorConfig, formatVolumePolicy, monitorConfigDocument, parseMonitorConfig } from "./monitor-config";
 import { JsonView } from "./JsonView";
@@ -187,14 +187,17 @@ export function MonitorConfigCard({
             </button>
           )}
           {mode === "view" && (
-            <a
+            <button
               className="text-btn"
-              href={`/api/monitors/${encodeURIComponent(monitor.id)}/config`}
-              download
+              onClick={() => {
+                void downloadFile(`/api/monitors/${encodeURIComponent(monitor.id)}/config`, `${monitor.name}.json`).catch(
+                  (error: Error) => window.alert(`导出失败：${error.message}`),
+                );
+              }}
               title="导出为 JSON 配置，别人导入即可复用"
             >
               分享
-            </a>
+            </button>
           )}
           <button className="text-btn danger" onClick={remove} disabled={busy}>
             删除
