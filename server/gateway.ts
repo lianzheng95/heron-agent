@@ -25,8 +25,22 @@ export const GATEWAY_TOOLS = [
 ] as const;
 export type GatewayToolName = (typeof GATEWAY_TOOLS)[number];
 
-/** Read-only, network-only tools a worker may request by default. */
+/** Read-only, network-only subset. Kept for callers that want a narrow bundle. */
 export const DEFAULT_TOOLS = ["web_fetch", "citations_lookup", "github_search_code"] as const;
+
+/**
+ * The bundle a task gets when it does not restrict itself.
+ *
+ * A Monitor that never picked tools used to receive only `DEFAULT_TOOLS`, which
+ * made half the product look broken ("why can't it read my notes?"). The user
+ * asked for full permissions by default; a Monitor can still narrow this list.
+ */
+export const ALL_TOOLS: readonly string[] = GATEWAY_TOOLS;
+
+/** The bundle for a task: its Monitor's list, or the full set when unset. */
+export function resolveAllowedTools(monitor?: { tools?: string[] }): string[] {
+  return monitor?.tools?.length ? [...monitor.tools] : [...ALL_TOOLS];
+}
 
 export interface ToolContext {
   taskId?: string;

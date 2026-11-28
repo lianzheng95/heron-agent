@@ -49,3 +49,7 @@ Thumbs.db
 coverage/
 playwright-report/
 test-results/
+
+# transient audit workspaces (parallel agent output, never published)
+audit/
+*.out.txt

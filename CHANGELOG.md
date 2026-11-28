@@ -6,6 +6,24 @@ project uses [semantic versioning](https://semver.org/). While the major version
 
 This file is the single authoritative release list.
 
+## Unreleased
+
+### Fixed
+
+- **Platform webhook sources were invisible in the UI.** Creating a Feishu / Slack / Email / WeCom / DingTalk / Ruliu source returned a callback endpoint, but the webhook list only rendered `type === "webhook"`, so the URL and token could not be copied and the channel could not be connected. The list now covers every user-configurable push source, shows the platform label and (for platform sources) a hint about `PUBLIC_BASE_URL`/tunnels. `scripts/ui-smoke.mjs` now creates a Feishu source and fails if its callback URL is not visible.
+- **Source polling bypassed the SSRF guard.** RSS / ICS / arXiv polling used a bare `fetch`, so a source URL could read loopback, LAN or cloud-metadata endpoints even though the docs promised the same guard as webhook delivery. Polling now goes through `safeFetchText()` (protocol, literal host, resolved address and every redirect hop are checked) and a regression test covers loopback/private/metadata/non-HTTP targets.
+
+## 0.6.1 — 2026-11-29
+
+### Changed
+
+- **Full tool permissions by default.** A task created without an explicit tool list (every new Monitor, every one-off task, every scheduled task) now receives the whole gateway tool set instead of the three read-only network tools. The old default made half the product look broken: a Monitor could not read local files, search arXiv, remember something or notify the user unless the tools were hand-picked. Narrowing the bundle per Monitor still works and is still enforced (out-of-bundle calls are refused and audited).
+- The Monitor editor starts with every tool checked, so what the UI shows is what the worker gets.
+
+### Verified
+
+261 tests, typecheck, build and the UI smoke run are green.
+
 ## 0.6.0 — 2026-11-28
 
 The release where Heron can be told *when* to work, not only *what* to watch.

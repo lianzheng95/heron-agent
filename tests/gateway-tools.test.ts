@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "../server/store.js";
-import { executeTool, GATEWAY_TOOLS } from "../server/gateway.js";
+import { ALL_TOOLS, executeTool, GATEWAY_TOOLS, resolveAllowedTools } from "../server/gateway.js";
 import { listOutbox } from "../server/outbox.js";
 import { readProfile } from "../server/memory.js";
 
@@ -165,8 +165,7 @@ test("web_search explains how to configure a provider instead of failing silentl
   }
 });
 
-test("a tool outside the capability bundle is denied and audited", async () => {
-  const previousRoot = process.env.FILES_ROOT;
+test("a tool outside the capability bundle is denied and audited", async () => {  const previousRoot = process.env.FILES_ROOT;
   const { store, dir } = fixture();
   try {
     const result = await executeTool(store, { allowedTools: ["web_fetch"], taskId: "task_2" }, "read_file", {
@@ -179,4 +178,14 @@ test("a tool outside the capability bundle is denied and audited", async () => {
   } finally {
     close(store, dir, previousRoot);
   }
+});
+
+test("a task without an explicit bundle gets every gateway tool", () => {
+  // "Full permissions by default" is a product decision: a Monitor that never
+  // narrowed its list must not silently lose half the capabilities.
+  assert.deepEqual(resolveAllowedTools(undefined), [...GATEWAY_TOOLS]);
+  assert.deepEqual(resolveAllowedTools({}), [...GATEWAY_TOOLS]);
+  assert.deepEqual(resolveAllowedTools({ tools: [] }), [...GATEWAY_TOOLS]);
+  assert.deepEqual(resolveAllowedTools({ tools: ["web_fetch"] }), ["web_fetch"]);
+  assert.deepEqual([...ALL_TOOLS], [...GATEWAY_TOOLS]);
 });

@@ -90,7 +90,7 @@ worker 和对话共用同一个网关，因此共享同一套防护与审计：
 
 `web_fetch`、`citations_lookup`、`github_search_code`、`arxiv_search`、`web_search`（Tavily 或 Brave，额度用完自动换另一个）、`read_file`、`list_files`（限定在 `FILES_ROOT`）、`remember`（无人值守时写长期记忆）、`notify_user`（任务没结束也能先发消息），以及 worker 内的 `finish_task`。
 
-Monitor 的 `tools` 就是它的能力清单。清单之外的调用会被拒绝**并记账**为 `denied`。默认清单是只读、仅网络的三个：`web_fetch`、`citations_lookup`、`github_search_code`。
+Monitor 的 `tools` 就是它的能力清单。清单之外的调用会被拒绝**并记账**为 `denied`。没有主动收窄的 Monitor、以及所有一次性/定时任务，默认拿到**完整工具集**——不会因为一个没人改过的默认值而悄悄缺能力。
 
 ## 安全模型
 
@@ -139,7 +139,7 @@ data/users/<name>/
 ## 测试
 
 ```bash
-npm test            # 258 个测试（node:test），先 tsc 编译
+npm test            # 261 个测试（node:test），先 tsc 编译
 npm run typecheck   # web + server + tests
 npm run build       # 生产构建
 npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败

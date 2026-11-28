@@ -55,7 +55,7 @@ import { archiveDir, dueArchiveDate, exportDay, listArchives, pruneArchives } fr
 import { pushDigestEvent } from "./digest-push.js";
 import { pushWeeklyEvent } from "./weekly-push.js";
 import { approveOutbox, createNotifier, drainOutbox, listOutbox, notifyNow, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
-import { DEFAULT_TOOLS, executeTool, GATEWAY_TOOLS } from "./gateway.js";
+import { executeTool, GATEWAY_TOOLS, resolveAllowedTools } from "./gateway.js";
 import { inQuietHours, startOfLocalDay } from "./schedules.js";
 import { workerEnv } from "./worker-env.js";
 import { SCHEMA_VERSION } from "./db.js";
@@ -73,7 +73,7 @@ const MAX_TRACE_CHARS = 1_600;
 /** Profile text injected into the chat prompt; the task prompt has its own budget. */
 const MAX_PROFILE_PROMPT_CHARS = 2_400;
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.6.1";
 
 type Emit = (event: Record<string, unknown>) => void;
 
@@ -486,7 +486,7 @@ export class Runtime {
       monitorId: task.monitorId,
       budgetTokens: Number(process.env.MEMORY_BUDGET_TOKENS || 1_200),
     });
-    const allowedTools = monitor?.tools?.length ? monitor.tools : [...DEFAULT_TOOLS];
+    const allowedTools = resolveAllowedTools(monitor);
     const payload: WorkerPayload = {
       task,
       monitor,
@@ -577,7 +577,7 @@ export class Runtime {
    */
   private async handleToolRequest(child: ChildProcess, task: Task, request: ToolRequest): Promise<void> {
     const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
-    const allowedTools = monitor?.tools?.length ? monitor.tools : [...DEFAULT_TOOLS];
+    const allowedTools = resolveAllowedTools(monitor);
     let response: ToolResponse;
     try {
       const execution = await executeTool(

@@ -91,7 +91,7 @@ Workers and chat share one gateway, so they share the same guards and audit trai
 
 `web_fetch`, `citations_lookup`, `github_search_code`, `arxiv_search`, `web_search` (Tavily or Brave, with automatic provider fallback), `read_file`, `list_files` (sandboxed to `FILES_ROOT`), `remember` (durable profile write from an unattended run), `notify_user` (message the user before the task ends), plus `finish_task` inside the worker.
 
-A Monitor's `tools` list is its capability bundle. Tools outside it are refused **and recorded** as `denied`. The default bundle is read-only and network-only: `web_fetch`, `citations_lookup`, `github_search_code`.
+A Monitor's `tools` list is its capability bundle. Tools outside it are refused **and recorded** as `denied`. A Monitor that never narrows the list — and every one-off or scheduled task — gets the full set, so the agent is not silently crippled by a default it never asked for.
 
 ## Security model
 
@@ -140,7 +140,7 @@ data/users/<name>/
 ## Testing
 
 ```bash
-npm test            # 258 tests (node:test), compiled with tsc first
+npm test            # 261 tests (node:test), compiled with tsc first
 npm run typecheck   # web + server + tests
 npm run build       # production build
 npm run ui:smoke    # Playwright walk over every view; fails on console errors
