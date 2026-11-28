@@ -1,0 +1,54 @@
+{
+  "name": "always-on-agent",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "AlwaysOn v0.1.40 — a local-first always-on personal agent prototype",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c yellow,cyan \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "tsc -p tsconfig.server.json && vite build --config web/vite.config.ts",
+    "start": "node dist/server/index.js",
+    "daemon": "tsc -p tsconfig.server.json && node scripts/daemon.mjs",
+    "daemon:stop": "node scripts/daemon-stop.mjs",
+    "service:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-service.ps1",
+    "service:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-service.ps1 -Uninstall",
+    "service:status": "node scripts/service-status.mjs",
+    "autostart:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-autostart.ps1",
+    "autostart:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-autostart.ps1 -Uninstall",
+    "tray": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tray.ps1",
+    "desktop": "npm run build && node scripts/desktop.mjs",
+    "desktop:tray": "npm run build && node scripts/desktop.mjs --tray",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test --test-isolation=none \"dist-test/tests/*.test.js\"",
+    "soak": "node scripts/soak-test.mjs",
+    "ui:smoke": "node scripts/ui-smoke.mjs",
+    "ui:scroll": "node scripts/ui-scroll-check.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "^1.6.0",
+    "@earendil-works/pi-ai": "^1.6.0",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "fast-xml-parser": "^5.2.5",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.7.2",
+    "@types/react": "^19.1.9",
+    "@types/react-dom": "^19.1.7",
+    "@vitejs/plugin-react": "^5.0.4",
+    "concurrently": "^9.2.1",
+    "playwright-core": "^1.65.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.7"
+  }
+}

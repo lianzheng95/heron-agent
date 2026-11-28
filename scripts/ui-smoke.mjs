@@ -1,0 +1,334 @@
+import fs from "node:fs";
+import { chromium } from "playwright-core";
+
+const candidates = [
+  process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+].filter(Boolean);
+
+const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+if (!executablePath) {
+  console.error("No Chrome/Edge executable found. Set CHROME_PATH.");
+  process.exit(2);
+}
+
+const baseUrl = process.env.APP_URL || "http://127.0.0.1:8787";
+const browser = await chromium.launch({ executablePath, headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+const consoleErrors = [];
+page.on("console", (message) => {
+  if (message.type() === "error") consoleErrors.push(message.text());
+});
+
+fs.mkdirSync("screenshots", { recursive: true });
+
+try {
+  await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 20_000 });
+  await page.waitForSelector(".app-shell", { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: "screenshots/ui-home.png" });
+
+  const groupEdit = page.locator(".rail-group-action", { hasText: "✎" }).first();
+  if ((await groupEdit.count()) > 0) {
+    await groupEdit.click();
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: "screenshots/ui-group-intent.png" });
+    const cancelGroupIntent = page.locator(".rail-group-intent .text-btn", { hasText: "取消" });
+    if ((await cancelGroupIntent.count()) > 0) {
+      await cancelGroupIntent.click();
+      await page.waitForTimeout(200);
+    }
+  }
+
+  const globalSearch = page.locator(".topbar-search");
+  if ((await globalSearch.count()) > 0) {
+    await globalSearch.fill("agent");
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: "screenshots/ui-search.png" });
+    await globalSearch.fill("");
+    await page.waitForTimeout(300);
+  }
+
+  const taskCount = await page.locator(".task-card").count();
+  const headerText = await page.locator(".topbar").innerText();
+  const statusText = await page.locator(".statusbar").innerText();
+
+  await page.locator(".rail-toggle").first().click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: "screenshots/ui-rail-collapsed.png" });
+  await page.locator(".rail-toggle").first().click();
+  await page.waitForTimeout(200);
+
+  await page.locator('.rail-add[aria-label="新建关注任务"]').click();
+  await page.waitForSelector(".monitors-modal");
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: "screenshots/ui-monitors.png" });
+
+  const historyButton = page.locator(".intent-history .text-btn").last();
+  if ((await historyButton.count()) > 0) {
+    await historyButton.click();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: "screenshots/ui-monitor-history.png" });
+    const diffToggle = page.locator(".intent-diff-toggle").first();
+    if ((await diffToggle.count()) > 0) {
+      await diffToggle.click();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: "screenshots/ui-monitor-diff.png" });
+    }
+    await historyButton.click();
+    await page.waitForTimeout(200);
+  }
+
+  const templateGrid = page.locator(".template-grid");
+  if ((await templateGrid.count()) > 0) {
+    await templateGrid.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: "screenshots/ui-templates.png" });
+    await page.locator(".monitor-list").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+  }
+  const importCard = page.locator(".import-card");
+  if ((await importCard.count()) > 0) {
+    await importCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: "screenshots/ui-import.png" });
+    await page.locator(".monitor-list").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+  }
+
+  const sourceRows = await page.locator(".source-row").count();
+  const sourceAddSummaries = page.locator(".source-add summary");
+  await sourceAddSummaries.nth(0).click();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: "screenshots/ui-source-add.png" });
+  await sourceAddSummaries.nth(1).click();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: "screenshots/ui-calendar.png" });
+  await sourceAddSummaries.nth(1).click();
+  await sourceAddSummaries.nth(2).click();
+  await page.locator(".webhook-platform").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: "screenshots/ui-webhook.png" });
+  const webhookPlatforms = await page
+    .locator(".webhook-platform option")
+    .evaluateAll((options) => options.map((option) => option.value));
+  await sourceAddSummaries.nth(0).click();
+  await sourceAddSummaries.nth(2).click();
+
+  const monitorConfigCount = await page.locator(".monitor-list .monitor-config").count();
+  let configEditorTested = false;
+  let configError = "";
+  const editButtons = page.locator(".monitor-card .monitor-actions .text-btn").first();
+  if (monitorConfigCount >= 0 && (await page.locator(".monitor-card").count()) > 0) {
+    await editButtons.click();
+    await page.waitForSelector(".monitor-editor");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: "screenshots/ui-monitor-edit.png" });
+    await page.locator(".monitor-editor .secondary-btn").click();
+    await page.waitForSelector(".monitor-editor", { state: "detached" });
+    configEditorTested = true;
+  }
+
+  await page.locator(".modal-head .icon-btn").click();
+  await page.waitForSelector(".monitors-modal", { state: "detached" });
+
+  await page.locator('.topbar-actions button[aria-label="今日摘要"]').click();
+  await page.waitForSelector(".digest-modal");
+  await page.waitForTimeout(700);
+  const prevDay = page.locator(".digest-day-nav button", { hasText: "前一天" });
+  if ((await prevDay.count()) > 0) {
+    await prevDay.first().click();
+    await page.waitForTimeout(600);
+  }
+  await page.screenshot({ path: "screenshots/ui-digest.png" });
+  const weeklyTab = page.locator(".digest-modes .filter-chip", { hasText: "周报" });
+  if ((await weeklyTab.count()) > 0) {
+    await weeklyTab.first().click();
+    await page.waitForTimeout(700);
+    const latestWeek = page.locator(".digest-day-nav .text-btn", { hasText: "最近" });
+    if ((await latestWeek.count()) > 0) {
+      await latestWeek.first().click();
+      await page.waitForTimeout(600);
+    }
+    await page.screenshot({ path: "screenshots/ui-weekly.png" });
+  }
+  await page.locator(".digest-modal .modal-foot .primary-btn").click();
+  await page.waitForTimeout(300);
+
+  await page.locator('.topbar-actions button[aria-label="运行台"]').click();
+  await page.waitForSelector(".ops-modal");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "screenshots/ui-ops.png" });
+  await page.getByRole("tab", { name: /待审批/ }).click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "screenshots/ui-ops-approvals.png" });
+  await page.getByRole("tab", { name: "来源" }).click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: "screenshots/ui-source-health.png" });
+  await page.locator(".ops-modal .modal-head .icon-btn").click();
+  await page.waitForSelector(".ops-modal", { state: "detached" });
+
+  await page.locator(".rail-item", { hasText: "收到的内容" }).click();
+  await page.waitForSelector(".inbox-body");
+  const routedChip = page.locator(".inbox-chips .filter-chip", { hasText: "已分派" });
+  if ((await routedChip.count()) > 0) {
+    await routedChip.first().click();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: "screenshots/ui-inbox-filter.png" });
+    await page.locator(".inbox-chips .filter-chip", { hasText: "全部" }).click();
+    await page.waitForTimeout(300);
+  }
+  const firstCheck = page.locator(".inbox-row .inbox-check").first();
+  await firstCheck.check();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: "screenshots/ui-inbox-bulk.png" });
+  await firstCheck.uncheck();
+  await page.locator(".inbox-open").first().click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "screenshots/ui-inbox.png" });
+
+  await page.locator(".rail-item", { hasText: "全部结果" }).click();
+  await page.waitForSelector(".results-view");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "screenshots/ui-results.png" });
+  const clusterToggle = page.locator(".results-view .thread-toolbar .ghost-btn", { hasText: "按主题合并" });
+  if ((await clusterToggle.count()) > 0) {
+    await clusterToggle.first().click();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: "screenshots/ui-results-cluster.png" });
+  }
+  const star = page.locator(".results-view .bookmark-btn").first();
+  if ((await star.count()) > 0) {
+    const alreadyBookmarked = await star.first().evaluate((element) => element.classList.contains("on"));
+    if (!alreadyBookmarked) {
+      await star.click();
+      await page.waitForTimeout(500);
+    }
+    const bookmarkedFilter = page.locator(".results-view .thread-toolbar .ghost-btn", { hasText: "只看收藏" });
+    if ((await bookmarkedFilter.count()) > 0) {
+      await bookmarkedFilter.first().click();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: "screenshots/ui-results-bookmarked.png" });
+      await bookmarkedFilter.first().click();
+    }
+  }
+  const askButton = page.locator(".results-view .ask-btn").first();
+  if ((await askButton.count()) > 0) {
+    await askButton.click();
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: "screenshots/ui-chat-result-link.png" });
+  }
+
+  await page.locator(".rail-item", { hasText: "收藏夹" }).click();
+  await page.waitForSelector(".saved-view");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "screenshots/ui-saved.png" });
+  const savedCluster = page.locator(".saved-view .thread-toolbar .ghost-btn", { hasText: "按主题合并" });
+  if ((await savedCluster.count()) > 0) {
+    await savedCluster.first().click();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: "screenshots/ui-saved-cluster.png" });
+  }
+
+  await page.locator(".rail-item", { hasText: "对话" }).click();
+  await page.waitForSelector(".chat-panel");
+
+  await page.locator(".rail-monitor").first().click();
+  await page.waitForSelector(".workspace-view .view-head");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "screenshots/ui-monitor.png" });
+
+  let exportName = "";
+  const exportLink = page.locator(".view-actions a").first();
+  if ((await exportLink.count()) > 0) {
+    const [download] = await Promise.all([page.waitForEvent("download"), exportLink.click()]);
+    exportName = download.suggestedFilename();
+  }
+
+  const incidentMonitor = page.locator(".rail-monitor", { hasText: "事故" });
+  if ((await incidentMonitor.count()) > 0) {
+    await incidentMonitor.first().click();
+    await page.waitForTimeout(400);
+    const search = page.locator(".thread-search");
+    if ((await search.count()) > 0) {
+      await search.fill("checkout");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: "screenshots/ui-monitor-search.png" });
+      await search.fill("");
+      await page.waitForTimeout(200);
+    }
+    const relatedButton = page.locator(".thread-actions .text-btn").first();
+    if ((await relatedButton.count()) > 0) {
+      await relatedButton.click();
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: "screenshots/ui-monitor-related.png" });
+    }
+    const unreadToggle = page.locator(".view-actions .ghost-btn", { hasText: "只看未读" });
+    if ((await unreadToggle.count()) > 0) {
+      await unreadToggle.first().click();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: "screenshots/ui-monitor-unread.png" });
+      await unreadToggle.first().click();
+    }
+  }
+
+  await page.locator('.topbar-actions button[aria-label="设置"]').click();
+  await page.waitForSelector(".settings-modal");
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: "screenshots/ui-settings.png" });
+  await page.locator(".modal-head .icon-btn").click();
+  await page.waitForSelector(".settings-modal", { state: "detached" });
+
+  const demoMode = (await page.locator(".banner.demo").count()) > 0;
+  const runChat = demoMode && process.env.UI_SKIP_CHAT !== "1";
+  let chatReply = "";
+  let thinkingBlocks = 0;
+  let toolCalls = 0;
+  let toolDone = 0;
+  let runningToolCalls = 0;
+  if (runChat) {
+    await page.locator(".composer textarea").fill(process.env.UI_CHAT_MESSAGE || "帮我监控 arXiv 的 agent 论文");
+    await page.locator(".send-btn").click();
+    const running = await page
+      .waitForSelector(".message-agent .tool-call-running", { timeout: 6000 })
+      .catch(() => null);
+    if (running) {
+      runningToolCalls = await page.locator(".message-agent .tool-call-running").count();
+      await page.screenshot({ path: "screenshots/ui-chat-tool-running.png" });
+    }
+    await page.waitForSelector(".composer.is-busy", { state: "detached", timeout: 15000 });
+    await page.waitForTimeout(500);
+    chatReply = await page.locator(".message-agent").last().innerText();
+    thinkingBlocks = await page.locator(".message-agent .thinking-block").count();
+    toolCalls = await page.locator(".message-agent .tool-call").count();
+    toolDone = await page.locator(".message-agent .tool-call-done").count();
+    await page.screenshot({ path: "screenshots/ui-chat-after.png" });
+  }
+
+  const result = {
+    ok: consoleErrors.length === 0,
+    taskCount,
+    monitorConfigCount,
+    sourceRows,
+    webhookPlatforms,
+    configEditorTested,
+    configError,
+    exportName,
+    demoMode,
+    chatTested: runChat,
+    thinkingBlocks,
+    toolCalls,
+    toolDone,
+    runningToolCalls,
+    header: headerText.replace(/\n/g, " | "),
+    status: statusText.replace(/\n/g, " | "),
+    chatReply: chatReply.slice(0, 160),
+    consoleErrors,
+  };
+  console.log(JSON.stringify(result, null, 2));
+  if (consoleErrors.length > 0) process.exitCode = 1;
+} finally {
+  await browser.close();
+}

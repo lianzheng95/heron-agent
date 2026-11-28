@@ -1,0 +1,128 @@
+import type { RunBudgetLimits } from "./types.js";
+
+/**
+ * Per-run hard limits. An always-on agent that cannot bound a single run is a
+ * billing accident waiting for a tool loop; the worker checks these before
+ * every tool call and the parent enforces a wall-clock deadline.
+ */
+const PRICES_PER_MILLION: Record<string, { input: number; output: number }> = {
+  "deepseek-flash": { input: 0.28, output: 0.42 },
+  "claude-opus-5-5": { input: 15, output: 75 },
+  "claude-sonnet-5-5": { input: 3, output: 15 },
+  "claude-haiku-5-5": { input: 1, output: 5 },
+};
+
+const FALLBACK_PRICE = { input: 1, output: 5 };
+
+export const DEFAULT_BUDGET: RunBudgetLimits = {
+  maxSteps: Math.max(1, Number(process.env.RUN_MAX_STEPS || 8)),
+  maxCostUsd: Math.max(0.001, Number(process.env.RUN_MAX_COST_USD || 0.05)),
+  maxRuntimeMs: Math.max(5_000, Number(process.env.RUN_MAX_RUNTIME_MS || 115_000)),
+};
+
+export function budgetFromEnv(env: NodeJS.ProcessEnv = process.env): RunBudgetLimits {
+  return {
+    maxSteps: Math.max(1, Number(env.RUN_MAX_STEPS || DEFAULT_BUDGET.maxSteps)),
+    maxCostUsd: Math.max(0.001, Number(env.RUN_MAX_COST_USD || DEFAULT_BUDGET.maxCostUsd)),
+    maxRuntimeMs: Math.max(5_000, Number(env.RUN_MAX_RUNTIME_MS || DEFAULT_BUDGET.maxRuntimeMs)),
+  };
+}
+
+export function estimateCostUsd(model: string | undefined, inputTokens: number, outputTokens: number): number {
+  const price = (model && PRICES_PER_MILLION[model]) || FALLBACK_PRICE;
+  return (inputTokens * price.input + outputTokens * price.output) / 1_000_000;
+}
+
+export type BudgetExhaustedReason = "steps" | "cost" | "time";
+
+export class RunBudget {
+  readonly limits: RunBudgetLimits;
+  readonly startedAt: number;
+  steps = 0;
+  inputTokens = 0;
+  outputTokens = 0;
+  costUsd = 0;
+
+  constructor(
+    limits: RunBudgetLimits = DEFAULT_BUDGET,
+    options: { startedAt?: number; clock?: () => number } = {},
+  ) {
+    this.limits = limits;
+    this.startedAt = options.startedAt ?? Date.now();
+    this.clock = options.clock ?? (() => Date.now());
+  }
+
+  private readonly clock: () => number;
+
+  addStep(count = 1): void {
+    this.steps += count;
+  }
+
+  addUsage(usage: { inputTokens?: number; outputTokens?: number; model?: string; costUsd?: number }): void {
+    this.inputTokens += usage.inputTokens ?? 0;
+    this.outputTokens += usage.outputTokens ?? 0;
+    this.costUsd +=
+      usage.costUsd ?? estimateCostUsd(usage.model, usage.inputTokens ?? 0, usage.outputTokens ?? 0);
+  }
+
+  get elapsedMs(): number {
+    return Math.max(0, this.clock() - this.startedAt);
+  }
+
+  remainingMs(): number {
+    return Math.max(0, this.limits.maxRuntimeMs - this.elapsedMs);
+  }
+
+  get exhausted(): BudgetExhaustedReason | null {
+    if (this.steps >= this.limits.maxSteps) return "steps";
+    if (this.costUsd >= this.limits.maxCostUsd) return "cost";
+    if (this.elapsedMs >= this.limits.maxRuntimeMs) return "time";
+    return null;
+  }
+
+  snapshot(): { steps: number; costUsd: number; inputTokens: number; outputTokens: number; exhausted: BudgetExhaustedReason | null } {
+    return {
+      steps: this.steps,
+      costUsd: this.costUsd,
+      inputTokens: this.inputTokens,
+      outputTokens: this.outputTokens,
+      exhausted: this.exhausted,
+    };
+  }
+}
+
+/** Message injected when the model still has work to do but the budget is spent. */
+export function budgetExhaustedNotice(reason: BudgetExhaustedReason): string {
+  return `预算已用完（${reason}）：不要再调用任何工具，立刻用已有信息调用 finish_task 写出摘要。`;
+}
+
+interface GuardableTool {
+  name: string;
+  execute: (id: string, params: any) => unknown;
+}
+
+/**
+ * Wrap tools so that, once the run is over budget, every tool except
+ * `finish_task` refuses to execute. Returning a normal error result (instead of
+ * throwing) lets the model see why and wrap up on its next turn.
+ */
+export function guardTools<T extends GuardableTool>(tools: T[], budget: RunBudget, exempt = "finish_task"): T[] {
+  return tools.map((item) => {
+    if (item.name === exempt) return item;
+    return {
+      ...item,
+      execute: (id: string, params: any) => {
+        const reason = budget.exhausted;
+        if (reason) {
+          return {
+            content: [{ type: "text" as const, text: budgetExhaustedNotice(reason) }],
+            details: {},
+            isError: true,
+          };
+        }
+        budget.addStep();
+        return item.execute(id, params);
+      },
+    } as T;
+  });
+}

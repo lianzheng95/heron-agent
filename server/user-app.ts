@@ -1,0 +1,960 @@
+import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import { Store, nowIso } from "./store.js";
+import { Runtime, VERSION } from "./runtime.js";
+import { PROVIDERS, getProvider, providerModels } from "./providers.js";
+import { CONNECTORS, connectorById, isPushSourceType } from "./connectors.js";
+import { createWebhookSecret, normalizeWebhookPayload, verifyWebhookSecret, webhookBaseUrl, webhookEndpoint } from "./webhook.js";
+import { queryEvents, routeEventsToMonitor } from "./events.js";
+import { findRelatedTasks } from "./related.js";
+import { buildExport } from "./export.js";
+import { buildDigest } from "./digest.js";
+import { archiveDir, exportDay, listArchives, pruneArchives } from "./archive.js";
+import { pushDigestEvent } from "./digest-push.js";
+import { buildWeeklyReport } from "./weekly.js";
+import { pushWeeklyEvent } from "./weekly-push.js";
+import { buildMonitorBundle, cloneMonitor, importMonitorBundle } from "./portable.js";
+import { buildSourceHealth } from "./source-health.js";
+import { searchAll } from "./search.js";
+import { TEMPLATES, applyTemplate } from "./templates.js";
+import { localDay } from "./export.js";
+import { approveOutbox, listOutbox, outboxStats, rejectOutbox } from "./outbox.js";
+import {
+  PROFILE_DIMENSIONS,
+  appendProfileEntry,
+  deleteProfileEntry,
+  ensureMemoryFiles,
+  memoryRoot,
+  parseProfileEntries,
+  readProfile,
+  updateProfileEntry,
+  writeProfile,
+} from "./memory.js";
+import type { ProfileDimension } from "./memory.js";
+import { budgetFromEnv } from "./budget.js";
+import { MAX_ATTEMPTS } from "./queue.js";
+import { DEFAULT_TOOLS } from "./gateway.js";
+import { renderMetrics } from "./metrics.js";
+import { log } from "./logger.js";
+import type { WebhookFormat } from "./webhook.js";
+import type { EventStatus, Monitor, MonitorOutput, Source, SourceType, Task } from "./types.js";
+
+/**
+ * Build the whole product API for one user. Every route closes over that user's
+ * Store and Runtime, so mounts, sources, tasks and chat are naturally isolated.
+ * The root server owns auth, static files and the x-user dispatch; this router
+ * only sees requests that were already resolved to `store`/`runtime`.
+ */
+export function buildUserApp(store: Store, runtime: Runtime): express.Router {
+  const app = express.Router();
+
+function fail(res: express.Response, status: number, code: string, error: string): void {
+  res.status(status).json({ ok: false, code, error });
+}
+
+function parseTools(input: unknown): { ok: true; tools?: string[] } | { ok: false; error: string } {
+  if (input === undefined) return { ok: true };
+  if (!Array.isArray(input) || !input.every((item) => typeof item === "string")) {
+    return { ok: false, error: "tools 必须是字符串数组" };
+  }
+  const unknown = input.filter((name) => !(DEFAULT_TOOLS as readonly string[]).includes(name));
+  if (unknown.length) return { ok: false, error: `未知工具：${unknown.join(", ")}` };
+  return { ok: true, tools: [...new Set(input as string[])] };
+}
+
+function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { ok: false; error: string } {
+  if (input === undefined) return { ok: true };
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return { ok: false, error: "output 必须是 object" };
+  }
+  const value = input as Record<string, unknown>;
+  const allowed = new Set(["channel", "notify", "webhookUrl"]);
+  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
+  if (unknown.length) return { ok: false, error: `output 不支持的字段：${unknown.join(", ")}` };
+  const channel = value.channel === "webhook" ? "webhook" : value.channel === "local" || value.channel === undefined ? "local" : undefined;
+  if (!channel) return { ok: false, error: "output.channel 必须是 local 或 webhook" };
+  const notify = value.notify === "approval" ? "approval" : value.notify === "always" || value.notify === undefined ? "always" : undefined;
+  if (!notify) return { ok: false, error: "output.notify 必须是 always 或 approval" };
+  const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
+  if (channel === "webhook") {
+    if (!/^https?:\/\//i.test(webhookUrl)) return { ok: false, error: "webhook 通道需要 http(s) webhookUrl" };
+    return { ok: true, output: { channel, notify, webhookUrl } };
+  }
+  return { ok: true, output: { channel: "local", notify } };
+}
+
+function publicSettings() {
+  const settings = store.getSettings();
+  const provider = getProvider(settings.provider);
+  return {
+    hasKey: store.hasApiKey(provider.id),
+    provider: provider.id,
+    providerLabel: provider.label,
+    model: settings.model,
+    models: providerModels(provider.id),
+    providers: PROVIDERS.map((item) => ({ id: item.id, label: item.label, models: item.models })),
+  };
+}
+
+app.get("/api/bootstrap", (_req, res) => {
+  const settings = store.getSettings();
+  res.json({
+    state: store.state,
+    settings: publicSettings(),
+    system: runtime.systemStatus(),
+    server: {
+      pollIntervalMs: Number(process.env.POLL_INTERVAL_MS || 45_000),
+      workerTickMs: Number(process.env.WORKER_TICK_MS || 2_500),
+      version: VERSION,
+      webhookBaseUrl: webhookBaseUrl(),
+      leaseTtlMs: Number(process.env.LEASE_TTL_MS || 180_000),
+      maxAttempts: MAX_ATTEMPTS,
+      budget: budgetFromEnv(),
+      },
+  });
+});
+
+app.get("/api/system", (_req, res) => {
+  res.json({ ok: true, system: runtime.systemStatus() });
+});
+
+/** Recent runs, newest first, including where their debug trace lives. */
+app.get("/api/runs", (req, res) => {
+  const limit = Math.max(1, Math.min(100, Number(req.query.limit || 20)));
+  const rows = store.db.all<{
+    id: string;
+    task_id: string;
+    status: string;
+    provider: string | null;
+    model: string | null;
+    steps: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+    error: string | null;
+    trace_path: string | null;
+    started_at: string;
+    ended_at: string | null;
+  }>("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", limit);
+  res.json({
+    ok: true,
+    runs: rows.map((row) => ({
+      id: row.id,
+      taskId: row.task_id,
+      status: row.status,
+      provider: row.provider ?? undefined,
+      model: row.model ?? undefined,
+      steps: row.steps,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      costUsd: row.cost_usd,
+      error: row.error ?? undefined,
+      tracePath: row.trace_path ?? undefined,
+      startedAt: row.started_at,
+      endedAt: row.ended_at ?? undefined,
+    })),
+  });
+});
+
+/** The full prompt/response/tool transcript for one run. */
+app.get("/api/runs/:id/trace", (req, res) => {
+  const row = store.db.get<{ trace_path: string | null }>("SELECT trace_path FROM runs WHERE id = ?", req.params.id);
+  if (!row?.trace_path) return fail(res, 404, "trace_missing", "这次运行没有保存 trace");
+  const file = path.join(store.dir, row.trace_path);
+  try {
+    const trace = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    res.json({ ok: true, trace });
+  } catch {
+    fail(res, 404, "trace_missing", "trace 文件不存在（可能已被清理）");
+  }
+});
+
+app.get("/api/ready", (_req, res) => {
+  const checks: Record<string, boolean> = {};
+  try {
+    store.db.run("INSERT INTO meta (key, value) VALUES ('ready_probe', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", nowIso());
+    checks.database = true;
+  } catch {
+    checks.database = false;
+  }
+  try {
+    ensureMemoryFiles(store);
+    checks.memory = true;
+  } catch {
+    checks.memory = false;
+  }
+  const ready = Object.values(checks).every(Boolean);
+  res.status(ready ? 200 : 503).json({ ok: ready, checks, version: VERSION });
+});
+
+app.get("/api/metrics", (_req, res) => {
+  res.type("text/plain; version=0.0.4").send(renderMetrics(runtime.systemStatus()));
+});
+
+app.get("/api/tool-calls", (req, res) => {
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
+  res.json({ ok: true, toolCalls: store.listToolCalls(limit) });
+});
+
+app.post("/api/admin/backup", (_req, res) => {
+  try {
+    const result = store.backupTo(path.join(store.dir, "backups"));
+    store.pruneBackups(path.join(store.dir, "backups"), Number(process.env.BACKUP_KEEP || 7));
+    log.info("backup_manual", { path: result.path, bytes: result.bytes });
+    res.json({ ok: true, backup: result });
+  } catch (error) {
+    fail(res, 500, "backup_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/exports", (_req, res) => {
+  const dir = archiveDir(store);
+  res.json({ ok: true, dir, hour: Number(process.env.AUTO_EXPORT_HOUR || 9), files: listArchives(dir) });
+});
+
+app.post("/api/exports/run", (req, res) => {
+  const requested = typeof req.body?.date === "string" && req.body.date.trim() ? req.body.date.trim() : undefined;
+  try {
+    const date = requested ?? localDay(new Date(Date.now() - 86_400_000).toISOString());
+    const result = exportDay(store, date);
+    pruneArchives(archiveDir(store), Number(process.env.EXPORT_KEEP || 30));
+    res.json({ ok: true, result });
+  } catch (error) {
+    fail(res, 400, "export_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.post("/api/digest/push", (req, res) => {
+  const date = typeof req.body?.date === "string" && req.body.date.trim() ? req.body.date.trim() : undefined;
+  try {
+    const result = pushDigestEvent(store, new Date(), date);
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    fail(res, 400, "digest_push_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/templates", (_req, res) => {
+  res.json({
+    ok: true,
+    templates: TEMPLATES.map((template) => ({
+      id: template.id,
+      title: template.title,
+      description: template.description,
+      tags: template.tags,
+      source: { type: template.source.type, name: template.source.name },
+    })),
+  });
+});
+
+app.post("/api/templates/:id/apply", (req, res) => {
+  try {
+    const result = applyTemplate(store, req.params.id);
+    if (!isPushSourceType(result.source.type)) runtime.wake([result.source.id]);
+    res.json({ ok: true, monitor: result.monitor, sourceId: result.source.id });
+  } catch (error) {
+    fail(res, 400, "template_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/weekly", (req, res) => {
+  const weeksAgo = Number.isFinite(Number(req.query.weeks)) ? Math.max(0, Math.min(52, Number(req.query.weeks))) : 1;
+  const report = buildWeeklyReport(store, new Date(), weeksAgo);
+  if (req.query.format === "md") {
+    res.setHeader("Content-Disposition", `attachment; filename="alwayson-weekly-${report.start}.md"`);
+    res.type("text/markdown; charset=utf-8").send(report.markdown);
+    return;
+  }
+  res.json({ ok: true, report });
+});
+
+app.post("/api/weekly/push", (_req, res) => {
+  try {
+    res.json({ ok: true, ...pushWeeklyEvent(store) });
+  } catch (error) {
+    fail(res, 400, "weekly_push_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/digest", (req, res) => {
+  const date = typeof req.query.date === "string" && req.query.date.trim() ? req.query.date.trim() : undefined;
+  try {
+    const digest = buildDigest(store, { date });
+    if (req.query.format === "md") {
+      res.setHeader("Content-Disposition", `attachment; filename="alwayson-digest-${digest.date}.md"`);
+      res.type("text/markdown; charset=utf-8").send(digest.markdown);
+      return;
+    }
+    res.json({ ok: true, digest });
+  } catch (error) {
+    fail(res, 400, "bad_date", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/export", (req, res) => {
+  const format = req.query.format === "json" ? "json" : "md";
+  const monitorId = typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
+  if (monitorId && !store.getMonitor(monitorId)) return fail(res, 404, "not_found", "关注任务不存在");
+  const days = Number(req.query.days || 30);
+  const bookmarkedOnly = String(req.query.bookmarked ?? "") === "1";
+  const result = buildExport(store, { monitorId, days, bookmarkedOnly });
+  const stamp = result.dateStamp;
+  if (format === "json") {
+    res.setHeader("Content-Disposition", `attachment; filename="alwayson-${stamp}${bookmarkedOnly ? "-saved" : ""}.json"`);
+    res.type("application/json; charset=utf-8").send(result.json);
+    return;
+  }
+  res.setHeader("Content-Disposition", `attachment; filename="alwayson-${stamp}${bookmarkedOnly ? "-saved" : ""}.md"`);
+  res.type("text/markdown; charset=utf-8").send(result.markdown);
+});
+
+app.get("/api/events", (req, res) => {  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
+  const offset = Math.max(0, Number(req.query.offset || 0));
+  const status = ["new", "routed", "ignored"].includes(String(req.query.status)) ? (req.query.status as EventStatus) : undefined;
+  const sourceId = typeof req.query.sourceId === "string" && req.query.sourceId.trim() ? req.query.sourceId.trim() : undefined;
+  const q = typeof req.query.q === "string" ? req.query.q : undefined;
+  const page = queryEvents(store, { limit, offset, status, sourceId, q });
+  res.json({ ok: true, events: page.events, total: page.total, offset, limit });
+});
+
+app.post("/api/events/route", (req, res) => {
+  const eventIds = Array.isArray(req.body?.eventIds) ? req.body.eventIds.map(String) : [];
+  const monitorId = String(req.body?.monitorId ?? "");
+  if (!eventIds.length) return fail(res, 400, "bad_request", "需要 eventIds");
+  if (eventIds.length > 100) return fail(res, 400, "bad_request", "一次最多处理 100 条");
+  if (!monitorId) return fail(res, 400, "bad_request", "需要 monitorId");
+  const monitor = store.getMonitor(monitorId);
+  if (!monitor) return fail(res, 404, "not_found", "关注任务不存在");
+  if (!monitor.enabled) return fail(res, 409, "monitor_paused", "该关注任务已暂停，请先启用");
+  try {
+    const result = routeEventsToMonitor(store, eventIds, monitorId);
+    runtime.wake();
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    fail(res, 500, "route_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.get("/api/outbox", (req, res) => {
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit || 20)));
+  const status = typeof req.query.status === "string" ? (req.query.status as never) : undefined;
+  res.json({ ok: true, outbox: listOutbox(store, limit, status), stats: outboxStats(store) });
+});
+
+app.post("/api/outbox/:id/approve", (req, res) => {
+  const updated = approveOutbox(store, req.params.id);
+  if (!updated) return fail(res, 409, "not_pending", "该消息不在待审批状态");
+  log.info("outbox_approved", { id: updated.id });
+  res.json({ ok: true, message: updated });
+});
+
+app.post("/api/outbox/:id/reject", (req, res) => {
+  const updated = rejectOutbox(store, req.params.id);
+  if (!updated) return fail(res, 409, "not_pending", "该消息不在待审批状态");
+  log.info("outbox_rejected", { id: updated.id });
+  res.json({ ok: true, message: updated });
+});
+
+app.get("/api/memory", (_req, res) => {
+  const raw = readProfile(store);
+  res.json({
+    ok: true,
+    memory: {
+      root: memoryRoot(store),
+      raw,
+      dimensions: PROFILE_DIMENSIONS,
+      entries: parseProfileEntries(raw),
+    },
+  });
+});
+
+app.post("/api/memory/append", (req, res) => {
+  const dimension = String(req.body?.dimension ?? "") as ProfileDimension;
+  const content = typeof req.body?.content === "string" ? req.body.content : "";
+  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
+  try {
+    const raw = appendProfileEntry(store, dimension, content);
+    res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
+  } catch (error) {
+    fail(res, 400, "memory_append_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.patch("/api/memory/entry", (req, res) => {
+  const dimension = String(req.body?.dimension ?? "") as ProfileDimension;
+  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
+  const line = Number(req.body?.line);
+  const text = typeof req.body?.text === "string" ? req.body.text : "";
+  try {
+    const raw = updateProfileEntry(store, dimension, line, text);
+    res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
+  } catch (error) {
+    fail(res, 400, "memory_update_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.delete("/api/memory/entry", (req, res) => {
+  const dimension = String(req.query.dimension ?? "") as ProfileDimension;
+  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
+  const line = Number(req.query.line);
+  try {
+    const raw = deleteProfileEntry(store, dimension, line);
+    res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
+  } catch (error) {
+    fail(res, 400, "memory_delete_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.put("/api/memory", (req, res) => {
+  const raw = typeof req.body?.raw === "string" ? req.body.raw : undefined;
+  if (raw === undefined) return fail(res, 400, "bad_request", "需要 raw 文本");
+  try {
+    writeProfile(store, raw);
+    res.json({ ok: true, entries: parseProfileEntries(readProfile(store)) });
+  } catch (error) {
+    fail(res, 400, "memory_write_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.post("/api/settings", (req, res) => {
+  const body = req.body ?? {};
+  const provider = body.provider ? getProvider(String(body.provider)).id : store.getSettings().provider;
+  if (body.model && !providerModels(provider).includes(String(body.model))) {
+    res.status(400).json({ ok: false, error: "unsupported model for provider" });
+    return;
+  }
+  runtime.updateSettings({
+    apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+    clearKey: Boolean(body.clearKey),
+    provider,
+    model: typeof body.model === "string" ? body.model : undefined,
+  });
+  res.json({ ok: true, settings: publicSettings() });
+});
+
+app.get("/api/connectors", (_req, res) => {
+  res.json({ ok: true, connectors: CONNECTORS });
+});
+
+app.get("/api/search", (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q : "";
+  const limit = Math.max(1, Math.min(30, Number(req.query.limit || 15)));
+  res.json({ ok: true, results: searchAll(store, query, limit) });
+});
+
+app.get("/api/sources/health", (_req, res) => {
+  res.json({ ok: true, sources: buildSourceHealth(store) });
+});
+
+app.post("/api/sources", (req, res) => {
+  const name = String(req.body?.name ?? "").trim();
+  const type = String(req.body?.type ?? "rss");
+  const connector = connectorById(type);
+  if (!name || !connector) {
+    res.status(400).json({ ok: false, error: "需要 name 和受支持的 connector 类型" });
+    return;
+  }
+
+  if (isPushSourceType(type)) {
+    const secret = String(req.body?.secret ?? "").trim() || createWebhookSecret();
+    const source: Source = store.addSource({ name, type: type as SourceType, config: { secret } });
+    res.json({ ok: true, source, endpoint: webhookEndpoint(source) });
+    return;
+  }
+
+  if (type === "rss" || type === "calendar") {
+    const url = String(req.body?.url ?? "").trim();
+    if (!/^https?:\/\//i.test(url)) {
+      res.status(400).json({ ok: false, error: `${type} source 需要 http(s) URL` });
+      return;
+    }
+    const source: Source = store.addSource({
+      name,
+      type,
+      config: { url, maxItems: type === "calendar" ? 10 : 4 },
+    });
+    runtime.wake([source.id]);
+    res.json({ ok: true, source });
+    return;
+  }
+
+  res.status(400).json({ ok: false, error: "不支持的 source 类型；arxiv 由内置 source 提供" });
+});
+
+app.post("/api/hooks/:sourceId", (req, res) => {
+  const source = store.getSource(req.params.sourceId);
+  if (!source || !isPushSourceType(source.type)) {
+    res.status(404).json({ ok: false, error: "webhook source not found" });
+    return;
+  }
+
+  const authorization = req.get("authorization") ?? "";
+  const body = req.body ?? {};
+  const queryToken = typeof req.query.token === "string" ? req.query.token : undefined;
+  const bodyToken =
+    typeof body === "object" && body !== null
+      ? (body as Record<string, unknown>).token ?? (body as Record<string, unknown>).header
+      : undefined;
+  const headerToken =
+    typeof bodyToken === "object" && bodyToken !== null
+      ? (bodyToken as Record<string, unknown>).token
+      : bodyToken;
+  const provided =
+    req.get("x-alwayson-token") ??
+    (authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7) : undefined) ??
+    queryToken ??
+    (typeof headerToken === "string" ? headerToken : undefined);
+
+  if (!verifyWebhookSecret(source.config.secret, provided)) {
+    res.status(401).json({ ok: false, error: "invalid webhook token" });
+    return;
+  }
+
+  if (typeof body === "object" && body !== null && typeof (body as Record<string, unknown>).challenge === "string") {
+    res.json({ challenge: (body as Record<string, unknown>).challenge });
+    return;
+  }
+
+  const format: WebhookFormat =
+    isPushSourceType(source.type) && source.type !== "webhook" ? (source.type as WebhookFormat) : "auto";
+  const items = normalizeWebhookPayload(body, format);
+  if (!items.length) {
+    res.status(400).json({ ok: false, error: "no recognizable items in webhook payload" });
+    return;
+  }
+
+  try {
+    const result = runtime.ingestSourceItems(source.id, items);
+    res.json({ ok: true, ...result, accepted: items.length });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.post("/api/monitors", (req, res) => {
+  const name = String(req.body?.name ?? "").trim();
+  const intent = String(req.body?.intent ?? "").trim();
+  const sourceIds: string[] = Array.isArray(req.body?.sourceIds) ? req.body.sourceIds.map(String) : [];
+  if (!name || !intent || !sourceIds.length) {
+    res.status(400).json({ ok: false, error: "需要 name / intent / sourceIds" });
+    return;
+  }
+  const missing = sourceIds.filter((id) => !store.getSource(id));
+  if (missing.length) {
+    res.status(400).json({ ok: false, error: `unknown source: ${missing.join(", ")}` });
+    return;
+  }
+  const tools = parseTools(req.body?.tools);
+  if (!tools.ok) return fail(res, 400, "bad_tools", tools.error);
+  const output = parseOutput(req.body?.output);
+  if (!output.ok) return fail(res, 400, "bad_output", output.error);
+
+  const monitor: Monitor = store.addMonitor({
+    name,
+    intent,
+    sourceIds,
+    volume: req.body?.volume,
+    tools: tools.tools,
+    output: output.output,
+  });
+  if (monitor.enabled) runtime.wake(sourceIds);
+  res.json({ ok: true, monitor });
+});
+
+app.post("/api/monitors/:id/clone", (req, res) => {
+  try {
+    const monitor = cloneMonitor(store, req.params.id);
+    runtime.wake(monitor.sourceIds);
+    res.json({ ok: true, monitor });
+  } catch (error) {
+    fail(res, 400, "clone_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.post("/api/monitors/bulk-intent", (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : [];
+  const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!ids.length) return fail(res, 400, "bad_request", "需要 ids");
+  if (ids.length > 100) return fail(res, 400, "bad_request", "一次最多 100 个");
+  if (!text) return fail(res, 400, "bad_request", "补充内容不能为空");
+  if (text.length > 300) return fail(res, 400, "bad_request", "补充内容最多 300 字");
+  const result = store.appendMonitorsIntent(ids, text);
+  res.json({ ok: true, ...result });
+});
+
+app.post("/api/monitors/bulk-enabled", (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : [];
+  if (!ids.length) return fail(res, 400, "bad_request", "需要 ids");
+  if (ids.length > 100) return fail(res, 400, "bad_request", "一次最多 100 个");
+  if (typeof req.body?.enabled !== "boolean") return fail(res, 400, "bad_request", "需要 enabled");
+  const result = store.setMonitorsEnabled(ids, req.body.enabled);
+  if (req.body.enabled) {
+    const sourceIds = result.updated.flatMap((id) => store.getMonitor(id)?.sourceIds ?? []);
+    runtime.wake([...new Set(sourceIds)]);
+  }
+  res.json({ ok: true, updated: result.updated.length, missing: result.missing });
+});
+
+app.get("/api/monitors/:id/history", (req, res) => {
+  const monitor = store.getMonitor(req.params.id);
+  if (!monitor) return fail(res, 404, "not_found", "关注任务不存在");
+  res.json({ ok: true, history: store.listIntentHistory(monitor.id, 20) });
+});
+
+app.post("/api/monitors/:id/history/:entryId/restore", (req, res) => {
+  const monitor = store.getMonitor(req.params.id);
+  if (!monitor) return fail(res, 404, "not_found", "关注任务不存在");
+  const entry = store.listIntentHistory(monitor.id, 50).find((item) => item.id === req.params.entryId);
+  if (!entry) return fail(res, 404, "not_found", "历史版本不存在");
+  const updated = store.updateMonitor(monitor.id, {
+    intent: entry.intent,
+    intentSource: "restore",
+    clearPending: true,
+    lastBatchAt: null,
+  });
+  if (updated?.enabled) runtime.wake(updated.sourceIds);
+  res.json({ ok: true, monitor: updated });
+});
+
+app.get("/api/monitors/:id/config", (req, res) => {
+  try {
+    const bundle = buildMonitorBundle(store, req.params.id);
+    const slug = bundle.monitor.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "monitor";
+    res.setHeader("Content-Disposition", `attachment; filename="alwayson-${slug}.json"`);
+    res.type("application/json; charset=utf-8").send(JSON.stringify(bundle, null, 2));
+  } catch (error) {
+    fail(res, 404, "not_found", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.post("/api/monitors/import", (req, res) => {
+  let raw = req.body;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return fail(res, 400, "bad_json", "配置不是有效的 JSON");
+    }
+  }
+  try {
+    const imported = importMonitorBundle(store, raw?.bundle ?? raw);
+    for (const source of imported.sources) {
+      if (!isPushSourceType(source.type)) runtime.wake([source.id]);
+    }
+    res.json({ ok: true, monitor: imported.monitor, sources: imported.sources.map((source) => source.id) });
+  } catch (error) {
+    fail(res, 400, "import_failed", error instanceof Error ? error.message : String(error));
+  }
+});
+
+app.patch("/api/monitors/:id", (req, res) => {
+  const monitor = store.getMonitor(req.params.id);
+  if (!monitor) {
+    res.status(404).json({ ok: false, error: "monitor not found" });
+    return;
+  }
+  const patch: Parameters<Store["updateMonitor"]>[1] = {};
+
+  if (typeof req.body?.name === "string") patch.name = req.body.name.trim() || monitor.name;
+  if (typeof req.body?.intent === "string") patch.intent = req.body.intent.trim() || monitor.intent;
+  if (typeof req.body?.enabled === "boolean") patch.enabled = req.body.enabled;
+  if (typeof req.body?.group === "string") {
+    const group = req.body.group.trim();
+    if (group.length > 40) return fail(res, 400, "bad_group", "分组名最多 40 个字符");
+    patch.group = group;
+  }
+  if (req.body?.tools !== undefined) {
+    const tools = parseTools(req.body.tools);
+    if (!tools.ok) return fail(res, 400, "bad_tools", tools.error);
+    patch.tools = tools.tools ?? [];
+  }
+  if (req.body?.output !== undefined) {
+    const output = parseOutput(req.body.output);
+    if (!output.ok) return fail(res, 400, "bad_output", output.error);
+    patch.output = output.output;
+  }
+  if (req.body?.volume !== undefined) patch.volume = req.body.volume;
+  if (req.body?.maxSummaryChars !== undefined) {
+    if (req.body.maxSummaryChars === null) {
+      patch.maxSummaryChars = null;
+    } else {
+      const chars = Number(req.body.maxSummaryChars);
+      if (!Number.isFinite(chars) || chars < 1 || chars > 4_000) {
+        return fail(res, 400, "bad_limit", "摘要上限必须在 1-4000 字之间");
+      }
+      patch.maxSummaryChars = Math.round(chars);
+    }
+  }
+  if (Array.isArray(req.body?.sourceIds)) {
+    const ids = req.body.sourceIds.map(String);
+    const missing = ids.filter((id: string) => !store.getSource(id));
+    if (missing.length) {
+      res.status(400).json({ ok: false, error: `unknown source: ${missing.join(", ")}` });
+      return;
+    }
+    patch.sourceIds = ids;
+  }
+
+  const intentChanged = patch.intent !== undefined && patch.intent !== monitor.intent;
+  const sourcesChanged = patch.sourceIds !== undefined && JSON.stringify(patch.sourceIds) !== JSON.stringify(monitor.sourceIds);
+  if (intentChanged || sourcesChanged) {
+    patch.clearPending = true;
+    patch.lastBatchAt = null;
+  }
+
+  const updated = store.updateMonitor(monitor.id, patch);
+  if (updated?.enabled) runtime.wake(updated.sourceIds);
+  res.json({ ok: true, monitor: updated });
+});
+
+// Full config replacement used by the JSON editor in the Monitors panel.
+app.put("/api/monitors/:id", (req, res) => {
+  const monitor = store.getMonitor(req.params.id);
+  if (!monitor) {
+    res.status(404).json({ ok: false, error: "monitor not found" });
+    return;
+  }
+
+  const body: unknown = req.body;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    res.status(400).json({ ok: false, error: "config 必须是 JSON object" });
+    return;
+  }
+  const config = body as Record<string, unknown>;
+  const allowed = new Set(["id", "name", "enabled", "sourceIds", "intent", "createdAt", "volume", "tools", "output", "group", "schemaVersion", "maxSummaryChars"]);
+  const unknown = Object.keys(config).filter((key) => !allowed.has(key));
+  if (unknown.length) {
+    res.status(400).json({ ok: false, error: `不支持的字段：${unknown.join(", ")}` });
+    return;
+  }
+  if (config.id !== undefined && config.id !== monitor.id) {
+    res.status(400).json({ ok: false, error: "id 不可修改" });
+    return;
+  }
+  if (config.createdAt !== undefined && config.createdAt !== monitor.createdAt) {
+    res.status(400).json({ ok: false, error: "createdAt 不可修改" });
+    return;
+  }
+
+  const name = typeof config.name === "string" ? config.name.trim() : "";
+  if (!name || name.length > 120) {
+    res.status(400).json({ ok: false, error: "name 必须是 1-120 字符的字符串" });
+    return;
+  }
+  const intent = typeof config.intent === "string" ? config.intent.trim() : "";
+  if (!intent || intent.length > 4000) {
+    res.status(400).json({ ok: false, error: "intent 必须是 1-4000 字符的字符串" });
+    return;
+  }
+  if (typeof config.enabled !== "boolean") {
+    res.status(400).json({ ok: false, error: "enabled 必须是 boolean" });
+    return;
+  }
+  if (!Array.isArray(config.sourceIds) || config.sourceIds.length === 0) {
+    res.status(400).json({ ok: false, error: "sourceIds 必须是非空数组" });
+    return;
+  }
+  if (!config.sourceIds.every((id) => typeof id === "string" && Boolean(id.trim()))) {
+    res.status(400).json({ ok: false, error: "sourceIds 必须全部是非空字符串" });
+    return;
+  }
+  const sourceIds = (config.sourceIds as string[]).map((id) => id.trim());
+  if (new Set(sourceIds).size !== sourceIds.length) {
+    res.status(400).json({ ok: false, error: "sourceIds 不能重复" });
+    return;
+  }
+  const missing = sourceIds.filter((id) => !store.getSource(id));
+  if (missing.length) {
+    res.status(400).json({ ok: false, error: `unknown source: ${missing.join(", ")}` });
+    return;
+  }
+
+  const changed = intent !== monitor.intent || JSON.stringify(sourceIds) !== JSON.stringify(monitor.sourceIds);
+  const tools = parseTools(config.tools);
+  if (!tools.ok) return fail(res, 400, "bad_tools", tools.error);
+  const output = parseOutput(config.output);
+  if (!output.ok) return fail(res, 400, "bad_output", output.error);
+  const group = typeof config.group === "string" ? config.group.trim() : "";
+  if (group.length > 40) return fail(res, 400, "bad_group", "分组名最多 40 个字符");
+  const maxSummaryChars =
+    config.maxSummaryChars === undefined || config.maxSummaryChars === null
+      ? null
+      : Number(config.maxSummaryChars);
+  if (maxSummaryChars !== null && (!Number.isFinite(maxSummaryChars) || maxSummaryChars < 1 || maxSummaryChars > 4_000)) {
+    return fail(res, 400, "bad_limit", "摘要上限必须在 1-4000 字之间");
+  }
+
+  const updated = store.updateMonitor(monitor.id, {
+    name,
+    intent,
+    enabled: config.enabled,
+    sourceIds,
+    volume: config.volume === undefined ? monitor.volume : config.volume,
+    maxSummaryChars: maxSummaryChars === null ? null : Math.round(maxSummaryChars),
+    tools: tools.tools,
+    output: output.output,
+    group,
+    clearPending: changed,
+    lastBatchAt: changed ? null : undefined,
+  });
+  if (updated?.enabled) runtime.wake(updated.sourceIds);
+  res.json({ ok: true, monitor: updated });
+});
+
+app.delete("/api/monitors/:id", (req, res) => {
+  const monitor = store.getMonitor(req.params.id);
+  if (!monitor) {
+    res.status(404).json({ ok: false, error: "monitor not found" });
+    return;
+  }
+  for (const task of store.listTasks(10_000)) {
+    if (task.monitorId !== monitor.id) continue;
+    if (!["queued", "running", "waiting_user"].includes(task.status)) continue;
+    store.updateTask(task.id, {
+      status: "cancelled",
+      cancelReason: "monitor_deleted",
+      finishedAt: nowIso(),
+    });
+  }
+  store.removeMonitor(monitor.id);
+  res.json({ ok: true });
+});
+
+app.get("/api/tasks/:id/related", (req, res) => {
+  const task = store.getTask(req.params.id);
+  if (!task) return fail(res, 404, "not_found", "任务不存在");
+  res.json({ ok: true, related: findRelatedTasks(store, task, 5) });
+});
+
+app.post("/api/tasks/:id/bookmark", (req, res) => {
+  const task = store.getTask(req.params.id);
+  if (!task) return fail(res, 404, "not_found", "任务不存在");
+  const value = typeof req.body?.value === "boolean" ? req.body.value : !task.bookmarked;
+  const updated = store.setBookmarked(task.id, value);
+  res.json({ ok: true, task: updated });
+});
+
+app.post("/api/bookmarks/reorder", (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : [];
+  if (!ids.length) return fail(res, 400, "bad_request", "需要 ids");
+  if (ids.length > 500) return fail(res, 400, "bad_request", "一次最多 500 条");
+  const missing = ids.filter((id: string) => !store.getTask(id));
+  if (missing.length) return fail(res, 400, "not_found", `任务不存在：${missing.slice(0, 3).join(", ")}`);
+  const updated = store.reorderBookmarks(ids);
+  res.json({ ok: true, updated });
+});
+
+app.post("/api/tasks/:id/cancel", (req, res) => {  const task = store.getTask(req.params.id);
+  if (!task) {
+    res.status(404).json({ ok: false, error: "task not found" });
+    return;
+  }
+  if (task.status === "done" || task.status === "cancelled" || task.status === "failed") {
+    res.status(400).json({ ok: false, error: "task is already terminal" });
+    return;
+  }
+  const updated = store.updateTask(task.id, {
+    status: "cancelled",
+    cancelReason: "user_cancelled",
+    finishedAt: nowIso(),
+  });
+  res.json({ ok: true, task: updated });
+});
+
+app.post("/api/tasks/:id/retry", (req, res) => {
+  const task: Task | undefined = store.getTask(req.params.id);
+  if (!task) {
+    res.status(404).json({ ok: false, error: "task not found" });
+    return;
+  }
+  if (!["failed", "cancelled"].includes(task.status)) {
+    res.status(400).json({ ok: false, error: "only failed/cancelled tasks can be retried" });
+    return;
+  }
+  const updated = store.updateTask(task.id, {
+    status: "queued",
+    summary: undefined,
+    error: undefined,
+    cancelReason: undefined,
+    startedAt: undefined,
+    finishedAt: undefined,
+    attempts: 0,
+    leaseOwner: undefined,
+    leaseExpiresAt: undefined,
+  });
+  runtime.wake();
+  res.json({ ok: true, task: updated });
+});
+
+app.get("/api/chat/sessions", (_req, res) => {
+  res.json({ ok: true, sessions: store.listChatSessions() });
+});
+
+app.post("/api/chat/sessions", (req, res) => {
+  const title = typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim().slice(0, 60) : "新对话";
+  res.json({ ok: true, session: store.createChatSession(title) });
+});
+
+app.patch("/api/chat/sessions/:id", (req, res) => {
+  if (typeof req.body?.pinned === "boolean") {
+    const session = store.setChatSessionPinned(req.params.id, req.body.pinned);
+    if (!session) return fail(res, 404, "session_not_found", "对话不存在");
+    return res.json({ ok: true, session });
+  }
+  const title = typeof req.body?.title === "string" ? req.body.title : "";
+  const session = store.renameChatSession(req.params.id, title);
+  if (!session) return fail(res, 404, "session_not_found", "对话不存在或标题为空");
+  res.json({ ok: true, session });
+});
+
+app.delete("/api/chat/sessions/:id", (req, res) => {
+  store.deleteChatSession(req.params.id);
+  if (store.listChatSessions().length === 0) store.createChatSession();
+  res.json({ ok: true });
+});
+
+app.get("/api/chat/sessions/:id/messages", (req, res) => {
+  if (!store.getChatSession(req.params.id)) return fail(res, 404, "session_not_found", "对话不存在");
+  res.json({ ok: true, messages: store.listChat(200, req.params.id) });
+});
+
+app.post("/api/chat", async (req, res) => {
+  const message = String(req.body?.message ?? "").trim();
+  if (!message) {
+    res.status(400).json({ ok: false, error: "message required" });
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let closed = false;
+  const keepAlive = setInterval(() => {
+    if (!closed) res.write(": ping\n\n");
+  }, 15_000);
+  const emit = (event: Record<string, unknown>) => {
+    if (closed) return;
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+  };
+
+  res.on("close", () => {
+    closed = true;
+    clearInterval(keepAlive);
+  });
+
+  try {
+    await runtime.chat(message, emit, typeof req.body?.sessionId === "string" ? req.body.sessionId : undefined);
+  } catch (error) {
+    emit({ type: "error", message: error instanceof Error ? error.message : String(error) });
+  } finally {
+    clearInterval(keepAlive);
+    if (!closed) res.end();
+  }
+});
+
+  return app;
+}

@@ -1,0 +1,1070 @@
+import { fork, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Agent } from "@earendil-works/pi-agent-core";
+import { Store, nowIso, uid } from "./store.js";
+import { fetchSourceItems } from "./sources.js";
+import { clampSummary, taskSystemPrompt, taskUserMessage } from "./core.js";
+import { createChatAgent } from "./pi.js";
+import { isPushSourceType } from "./connectors.js";
+import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./notifications.js";
+import { getProvider, providerModels } from "./providers.js";
+import { budgetFromEnv } from "./budget.js";
+import { defaultVolumePolicy, formatVolumePolicy } from "./volume.js";
+import { flushPendingMonitors, flushUnroutedEvents, ingestItems, queryEvents, routeEventsToMonitor } from "./events.js";
+import {
+  dueTimers,
+  ensureSourceTimers,
+  listTimers,
+  markTimerFired,
+  nextTimer,
+  pullForwardSourceTimer,
+  sourceOfTimer,
+} from "./timers.js";
+import {
+  claimNextTask,
+  completeTask,
+  DEFAULT_LEASE_MS,
+  extendLease,
+  finishRun,
+  queueStats,
+  reconcileTasks,
+  runningLeases,
+  scheduleRetryAfterRejection,
+  startRun,
+} from "./queue.js";
+import { appendMonitorProgress, appendProfileEntry, dedupeProfile, ensureMemoryFiles, findSimilarProfileEntry, memoryPack, moveProfileEntry, readProfile, replaceProfileSection } from "./memory.js";
+import type { ProfileDimension } from "./memory.js";
+import { findRelatedTasks } from "./related.js";
+import { buildDigest } from "./digest.js";
+import { archiveDir, dueArchiveDate, exportDay, listArchives, pruneArchives } from "./archive.js";
+import { pushDigestEvent } from "./digest-push.js";
+import { pushWeeklyEvent } from "./weekly-push.js";
+import { approveOutbox, createNotifier, drainOutbox, listOutbox, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
+import { DEFAULT_TOOLS, executeTool } from "./gateway.js";
+import { workerEnv } from "./worker-env.js";
+import { SCHEMA_VERSION } from "./db.js";
+import type { ChatMessage, ChatToolTrace, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult } from "./types.js";
+
+const WORKER_TICK_MS = Math.max(50, Number(process.env.WORKER_TICK_MS || 2_500));
+const POLL_INTERVAL_MS = Math.max(500, Number(process.env.POLL_INTERVAL_MS || 45_000));
+const WORKER_TIMEOUT_MS = Math.max(5_000, Number(process.env.WORKER_TIMEOUT_MS || 120_000));
+const WORKER_CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.WORKER_CONCURRENCY || 2)));
+const PER_MONITOR_CONCURRENCY = Math.max(1, Number(process.env.PER_MONITOR_CONCURRENCY || 1));
+const DEMO_RUN_MS = Math.max(0, Number(process.env.DEMO_RUN_MS || 1_200));
+const LEASE_TTL_MS = Math.max(10_000, Number(process.env.LEASE_TTL_MS || DEFAULT_LEASE_MS));
+const MAX_THINKING_CHARS = 20_000;
+const MAX_TRACE_CHARS = 1_600;
+
+export const VERSION = "0.3.0";
+
+type Emit = (event: Record<string, unknown>) => void;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function clipText(text: string, max = MAX_TRACE_CHARS): string {
+  const clean = text.trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function formatTraceValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  let text: string;
+  if (typeof value === "string") {
+    text = value;
+  } else {
+    try {
+      text = JSON.stringify(value, null, 2);
+    } catch {
+      text = String(value);
+    }
+  }
+  return clipText(text) || undefined;
+}
+
+/** Tool results are `{ content: [...] }` in Pi; prefer the human-readable text. */
+function toolResultText(result: unknown): string | undefined {
+  if (typeof result === "object" && result !== null && "content" in result) {
+    const content = (result as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      const text = content
+        .filter(
+          (block): block is { type: "text"; text: string } =>
+            typeof block === "object" &&
+            block !== null &&
+            "type" in block &&
+            (block as { type?: unknown }).type === "text" &&
+            typeof (block as { text?: unknown }).text === "string",
+        )
+        .map((block) => block.text)
+        .join("\n");
+      if (text.trim()) return clipText(text);
+    }
+  }
+  if (typeof result === "string") return clipText(result);
+  return undefined;
+}
+
+export interface RuntimeOptions {
+  notifier?: Notifier;
+  tickMs?: number;
+  pollMs?: number;
+  workerTimeoutMs?: number;
+  concurrency?: number;
+  demoRunMs?: number;
+  outboxWindowMs?: number;
+  backupDir?: string;
+  autoBackup?: boolean;
+}
+
+/**
+ * The control plane. A single process owns the database, so the scheduler is
+ * deliberately serial: one tick at a time, claiming work with leases, and
+ * never holding a model session open between runs.
+ */
+export class Runtime {
+  readonly store: Store;
+  readonly notifier: Notifier;
+  private tickMs: number;
+  private pollMs: number;
+  private workerTimeoutMs: number;
+  private concurrency: number;
+  private demoRunMs: number;
+  private outboxWindowMs?: number;
+
+  private tickTimer?: NodeJS.Timeout;
+  private ticking = false;
+  private startedAt = 0;
+  private lastPruneAt = 0;
+  private lastBackupDate = "";
+  private backupDir: string;
+  private autoBackup: boolean;
+  private owner = `runtime:${process.pid}`;
+  /** Task id → child process (undefined while a demo run is in flight). */
+  private active = new Map<string, ChildProcess | undefined>();
+  private chatAgents = new Map<string, Agent>();
+  private chatModel?: string;
+  private chatProvider?: string;
+  private chatChain: Promise<void> = Promise.resolve();
+
+  constructor(store: Store, options: RuntimeOptions = {}) {
+    this.store = store;
+    this.notifier = options.notifier ?? createNotifier({ dir: store.dir });
+    this.tickMs = options.tickMs ?? WORKER_TICK_MS;
+    this.pollMs = options.pollMs ?? POLL_INTERVAL_MS;
+    this.workerTimeoutMs = options.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
+    this.concurrency = options.concurrency ?? WORKER_CONCURRENCY;
+    this.demoRunMs = options.demoRunMs ?? DEMO_RUN_MS;
+    this.outboxWindowMs = options.outboxWindowMs;
+    this.backupDir = options.backupDir ?? path.join(store.dir, "backups");
+    this.autoBackup = options.autoBackup ?? process.env.AUTO_BACKUP !== "0";
+  }
+
+  start(): void {
+    if (this.tickTimer) return;
+    this.startedAt = Date.now();
+    ensureMemoryFiles(this.store);
+    this.recover();
+    this.tickTimer = setInterval(() => void this.tick(), this.tickMs);
+    void this.tick();
+  }
+
+  stop(): void {
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    this.tickTimer = undefined;
+    for (const child of this.active.values()) child?.kill();
+    this.active.clear();
+  }
+
+  /** HTTP handlers call this after a Monitor change; it pulls sources forward. */
+  wake(sourceIds?: string[]): void {
+    const now = new Date();
+    for (const sourceId of sourceIds ?? []) pullForwardSourceTimer(this.store, sourceId, now);
+    setImmediate(() => void this.tick());
+  }
+
+  /** Boot recovery: requeue orphaned runs, then let the tick schedule timers. */
+  private recover(): void {
+    const { requeued, failed } = reconcileTasks(this.store);
+    if (requeued || failed) {
+      console.log(`[recovery] requeued ${requeued} task(s), failed ${failed} after lease expiry`);
+    }
+    ensureSourceTimers(this.store, new Date(), this.pollMs);
+  }
+
+  private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    const now = new Date();
+    try {
+      reconcileTasks(this.store, now);
+      ensureSourceTimers(this.store, now, this.pollMs);
+      await this.fireDueTimers(now);
+      flushPendingMonitors(this.store, now);
+      flushUnroutedEvents(this.store, now);
+      await this.dispatch(now);
+      await drainOutbox(this.store, this.notifier, { now, windowMs: this.outboxWindowMs });
+      if (now.getTime() - this.lastPruneAt > 60 * 60_000) {
+        this.lastPruneAt = now.getTime();
+        this.maintain(now);
+      }
+    } catch (error) {
+      console.error(`[tick] ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async fireDueTimers(now: Date): Promise<void> {    for (const timer of dueTimers(this.store, now)) {
+      if (timer.kind === "source_poll") {
+        const source = sourceOfTimer(this.store, timer);
+        if (!source) {
+          markTimerFired(this.store, timer, new Date());
+          continue;
+        }
+        try {
+          const items = await fetchSourceItems(source);
+          this.store.recordSourcePoll(source.id, { at: new Date().toISOString() });
+          if (items.length) ingestItems(this.store, source, items, new Date());
+          markTimerFired(this.store, timer, new Date());
+        } catch (error) {
+          const failures = this.store.nextSourcePollFailureCount(source.id) + 1;
+          const message = error instanceof Error ? error.message : String(error);
+          this.store.recordSourcePoll(source.id, { at: new Date().toISOString(), error: message });
+          markTimerFired(this.store, timer, new Date(), { failed: true, failureCount: failures });
+          console.warn(`[poll] ${source.name}: ${message} (failure ${failures})`);
+        }
+        continue;
+      }
+      // follow-ups become ordinary wakes; the payload decides what to do later.
+      markTimerFired(this.store, timer, new Date());
+    }
+  }
+
+  /** Push sources (webhooks) enter through exactly the same inbox path. */
+  ingestSourceItems(sourceId: string, items: SourceItem[]): { created: number; buffered: number; skipped: number; accepted: number } {
+    const source = this.store.getSource(sourceId);
+    if (!source) throw new Error("source not found");
+    const result = ingestItems(this.store, source, items, new Date());
+    this.wake([sourceId]);
+    return result;
+  }
+
+  private async dispatch(now: Date): Promise<void> {
+    const settings = this.store.getSettings();
+    if (!settings.demoMode && !this.store.hasApiKey(settings.provider)) return;
+
+    while (this.active.size < this.concurrency) {
+      const task = claimNextTask(this.store, this.owner, {
+        now,
+        leaseMs: LEASE_TTL_MS,
+        perMonitorLimit: PER_MONITOR_CONCURRENCY,
+      });
+      if (!task) return;
+      this.active.set(task.id, undefined);
+      void this.runTask(task, settings.demoMode);
+    }
+  }
+
+  private async runTask(task: Task, demoMode: boolean): Promise<void> {
+    const settings = this.store.getSettings();
+    const run = startRun(this.store, task, { provider: settings.provider, model: settings.model });
+    const heartbeat = setInterval(() => {
+      if (!extendLease(this.store, task.id, this.owner, LEASE_TTL_MS)) clearInterval(heartbeat);
+    }, Math.max(1_000, Math.floor(LEASE_TTL_MS / 3)));
+    heartbeat.unref?.();
+
+    try {
+      const result = demoMode ? await this.runDemoTask(task) : await this.runWorker(task, run.id);
+      const current = this.store.getTask(task.id);
+      if (current?.status === "cancelled") {
+        // The user cancelled while the worker was running: keep the cancellation.
+        finishRun(this.store, run.id, { status: "failed", error: "cancelled by user" });
+        if (current.sessionId) this.store.refreshSession(current.sessionId);
+        return;
+      }
+      const tracePath = result.trace ? this.writeTrace(run.id, result.trace) : undefined;
+      if (tracePath) result.trace = undefined;
+      const completed = completeTask(this.store, task.id, result);
+      finishRun(this.store, run.id, {
+        status: result.status === "done" ? "completed" : result.status === "cancelled" ? "completed" : "failed",
+        steps: result.steps,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        costUsd: result.costUsd,
+        error: result.error,
+        tracePath,
+      });
+      if (completed?.sessionId) this.store.refreshSession(completed.sessionId);
+      if (completed && completed.status === "done" && task.monitorId) {
+        appendMonitorProgress(
+          this.store,
+          task.monitorId,
+          `${completed.title} → ${clampSummary(completed.summary ?? "")}`,
+        );
+        recordTaskResult(this.store, completed);
+      }
+      // A rejection is information, not a reason to idle: retry the next
+      // buffered candidate shortly instead. Any model-driven skip counts (the
+      // old code only matched the literal "not_relevant", which never happened
+      // because the prompt asks for a human-readable sentence).
+      if (completed?.status === "cancelled" && completed.cancelReason !== "user_cancelled") {
+        if (scheduleRetryAfterRejection(this.store, completed)) this.wake();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      completeTask(this.store, task.id, { status: "failed", error: message });
+      finishRun(this.store, run.id, { status: "failed", error: message });
+    } finally {
+      clearInterval(heartbeat);
+      this.active.delete(task.id);
+    }
+  }
+
+  /** Persist the full prompt/response/tool transcript so a run is debuggable. */
+  private writeTrace(runId: string, trace: RunTrace): string {
+    const dir = path.join(this.store.dir, "traces");
+    fs.mkdirSync(dir, { recursive: true });
+    const relative = path.posix.join("traces", `${runId}.json`);
+    fs.writeFileSync(path.join(this.store.dir, relative), `${JSON.stringify(trace, null, 2)}\n`, "utf8");
+    return relative;
+  }
+
+  private async runDemoTask(task: Task): Promise<WorkerResult> {
+    if (this.demoRunMs) await sleep(this.demoRunMs);
+    const excerpt = (task.abstract ?? task.title).replace(/\s+/g, " ").slice(0, 180);
+    return {
+      status: "done",
+      demo: true,
+      summary: clampSummary(
+        `（演示摘要）${task.title}：${excerpt}${excerpt.length >= 180 ? "…" : ""} 这是 Always-On 流程的示例输出；配置 API Key 后会由 Pi agent 生成真实摘要。`,
+      ),
+      steps: 1,
+      costUsd: 0,
+    };
+  }
+
+  private async runWorker(task: Task, runId: string): Promise<WorkerResult> {
+    const settings = this.store.getSettings();
+    const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
+    const source = this.store.getSource(task.sourceId);
+    if (!source) throw new Error("source missing");
+
+    // Never hand source credentials (e.g. webhook secrets) to a task worker.
+    const { secret: _secret, ...safeSourceConfig } = source.config;
+    const memory = memoryPack(this.store, {
+      monitorId: task.monitorId,
+      budgetTokens: Number(process.env.MEMORY_BUDGET_TOKENS || 1_200),
+    });
+    const allowedTools = monitor?.tools?.length ? monitor.tools : [...DEFAULT_TOOLS];
+    const payload: WorkerPayload = {
+      task,
+      monitor,
+      source: { ...source, config: safeSourceConfig },
+      provider: settings.provider,
+      model: settings.model,
+      demoMode: false,
+      systemPrompt: taskSystemPrompt({
+        monitor,
+        source,
+        memory,
+        recent: this.store.recentDoneTitles(task.monitorId, task.id, 5),
+        related: findRelatedTasks(this.store, task, 3),
+        maxSummaryChars: monitor?.maxSummaryChars,
+      }),
+      maxSummaryChars: monitor?.maxSummaryChars,
+      runId,
+      userMessage: taskUserMessage(task),
+      budget: budgetFromEnv(),
+      allowedTools,
+    };
+    return this.spawnWorker(payload, task);
+  }
+
+  private spawnWorker(payload: WorkerPayload, task: Task): Promise<WorkerResult> {
+    return new Promise((resolve, reject) => {
+      const entry = workerEntry();
+      let child: ChildProcess;
+      try {
+        child = fork(entry.file, [], {
+          execArgv: entry.execArgv,
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          // Whitelisted env: no unrelated secrets reach the worker process.
+          env: workerEnv(payload.provider),
+        });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      this.active.set(task.id, child);
+      let settled = false;
+      let stderr = "";
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill();
+        reject(new Error(`worker timeout after ${this.workerTimeoutMs}ms`));
+      }, this.workerTimeoutMs);
+
+      child.stderr?.on("data", (chunk) => {
+        stderr += String(chunk);
+        if (stderr.length > 8000) stderr = stderr.slice(-8000);
+      });
+      child.on("message", (message) => {
+        const typed = message as { type?: string } & ToolRequest;
+        if (typed?.type === "tool_request") {
+          void this.handleToolRequest(child, task, typed);
+          return;
+        }
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(message as WorkerResult);
+      });
+      child.on("error", (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on("exit", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`worker exited (${code ?? "?"})${stderr ? `: ${stderr.slice(-1000)}` : ""}`));
+      });
+      child.send(payload);
+    });
+  }
+
+  /**
+   * Execute a worker's tool request in the control plane. The worker never
+   * holds the GitHub token, cannot reach private networks, and every call is
+   * audited in `tool_calls`.
+   */
+  private async handleToolRequest(child: ChildProcess, task: Task, request: ToolRequest): Promise<void> {
+    const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
+    const allowedTools = monitor?.tools?.length ? monitor.tools : [...DEFAULT_TOOLS];
+    let response: ToolResponse;
+    try {
+      const execution = await executeTool(
+        this.store,
+        {
+          taskId: task.id,
+          runId: task.runId,
+          monitorId: monitor?.id,
+          taskUrl: task.url,
+          allowedTools,
+        },
+        request.name,
+        request.args ?? {},
+      );
+      response = {
+        type: "tool_response",
+        requestId: request.requestId,
+        content: execution.content,
+        isError: execution.isError,
+      };
+    } catch (error) {
+      response = {
+        type: "tool_response",
+        requestId: request.requestId,
+        content: [{ type: "text", text: `工具网关错误：${error instanceof Error ? error.message : String(error)}` }],
+        isError: true,
+      };
+    }
+    if (child.connected) {
+      try {
+        child.send(response);
+      } catch {
+        // The worker may have exited while the tool was running.
+      }
+    }
+  }
+
+  private hasBackupFor(day: string): boolean {
+    if (!fs.existsSync(this.backupDir)) return false;
+    return fs.readdirSync(this.backupDir).some((name) => name.startsWith(`alwayson-${day}`));
+  }
+
+  /** Hourly housekeeping: retention, then at most one backup per UTC day. */
+  private maintain(now: Date): void {
+    try {
+      const pruned = this.store.pruneRetention({}, now);
+      this.pruneTraces(now);
+      if (pruned.tasks || pruned.events || pruned.toolCalls) {
+        console.log(
+          `[retention] tasks=${pruned.tasks} events=${pruned.events} runs=${pruned.runs} tool_calls=${pruned.toolCalls} chat=${pruned.chat}`,
+        );
+      }
+      const day = now.toISOString().slice(0, 10);
+      if (this.autoBackup && !this.hasBackupFor(day)) {
+        const { path: file, bytes } = this.store.backupTo(this.backupDir, now);
+        this.store.pruneBackups(this.backupDir, Number(process.env.BACKUP_KEEP || 7));
+        console.log(`[backup] ${file} (${bytes} bytes)`);
+      }
+
+      // Weekly report: after Monday's configured hour, push last week's summary
+      // once. Late starts recover too, since the condition is "this week's
+      // Monday has passed" rather than "it is Monday right now".
+      const weeklyHour = Number(process.env.WEEKLY_HOUR || 9);
+      const mondayOffset = (now.getDay() + 6) % 7;
+      const weeklyReadyAt = new Date(now);
+      weeklyReadyAt.setHours(weeklyHour, 0, 0, 0);
+      weeklyReadyAt.setDate(weeklyReadyAt.getDate() - mondayOffset);
+      if (now >= weeklyReadyAt) {
+        const weekly = pushWeeklyEvent(this.store, now);
+        if (weekly.created) console.log(`[weekly] ${weekly.title}`);
+      }
+
+      // Daily digest push: after the configured hour, drop yesterday's summary
+      // into the inbox once (the dedupe key makes it idempotent).
+      if (now.getHours() >= Number(process.env.DIGEST_HOUR || 8)) {
+        const pushed = pushDigestEvent(this.store, now);
+        if (pushed.created) console.log(`[digest] ${pushed.title}`);
+      }
+      const archiveHour = Number(process.env.AUTO_EXPORT_HOUR || 9);
+      const dir = archiveDir(this.store);
+      const archivedDates = new Set(listArchives(dir).map((file) => file.name.slice(7, 17)));
+      const due = dueArchiveDate(now, archiveHour, archivedDates);
+      if (due) {
+        const result = exportDay(this.store, due, dir);
+        pruneArchives(dir, Number(process.env.EXPORT_KEEP || 30));
+        console.log(`[archive] ${result.path} (${result.count} items)`);
+      }
+    } catch (error) {
+      console.error(`[maintenance] ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Trace files follow the same retention window as runs, so debug data does not grow forever. */
+  private pruneTraces(now: Date): void {
+    const dir = path.join(this.store.dir, "traces");
+    if (!fs.existsSync(dir)) return;
+    const keepDays = Math.max(1, Number(process.env.TRACE_KEEP_DAYS || 30));
+    const cutoff = now.getTime() - keepDays * 86_400_000;
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      try {
+        if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file);
+      } catch {
+        // A locked or already-removed trace is not worth failing maintenance over.
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------- chat
+
+  /** Chat messages are serialised instead of rejected: a second POST waits. */
+  chat(message: string, emit: Emit, sessionId?: string): Promise<void> {
+    const run = this.chatChain.then(() => this.runChat(message, emit, sessionId));
+    this.chatChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async runChat(message: string, emit: Emit, sessionId?: string): Promise<void> {
+    const session =
+      (sessionId ? this.store.getChatSession(sessionId) : undefined) ??
+      this.store.latestChatSession() ??
+      this.store.createChatSession();
+    const conversationState = this.store.state;
+    const history = this.store.listChat(50, session.id);
+    const previous = history[history.length - 1];
+    const context = {
+      at: nowIso(),
+      sinceLastTurnMs: previous ? Math.max(0, Date.now() - Date.parse(previous.createdAt)) : undefined,
+      monitors: conversationState.monitors.map((monitor) => monitor.name),
+      sources: conversationState.sources.map((source) => source.name),
+      memoryFiles: memoryPack(this.store, {}).files,
+    };
+    const userMessage: ChatMessage = {
+      id: uid("msg"),
+      sessionId: session.id,
+      role: "user",
+      text: message,
+      createdAt: nowIso(),
+    };
+    this.store.addChat(userMessage);
+    emit({ type: "user", message: userMessage, sessionId: session.id });
+
+    try {
+      if (this.store.getSettings().demoMode) {
+        await this.demoChat(message, emit, session.id);
+        return;
+      }
+      const settings = this.store.getSettings();
+      if (!this.store.hasApiKey(settings.provider)) {
+        const text = "还没有配置模型 API Key。请在设置里填入 Key，或者在 .env 里配置 DEEPSEEK_API_KEY。";
+        emit({ type: "delta", text });
+        this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text, createdAt: nowIso(), context });
+        emit({ type: "done" });
+        return;
+      }
+
+      const agent = this.getChatAgent(session.id);
+      let assistantText = "";
+      let assistantThinking = "";
+      let assistantError = "";
+      const assistantUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+      const assistantTools: ChatToolTrace[] = [];
+      const persistAssistant = (text: string) => {
+        const thinking = assistantThinking.trim();
+        for (const tool of assistantTools) {
+          if (tool.status === "running") tool.status = "error";
+        }
+        this.store.addChat({
+          id: uid("msg"),
+          sessionId: session.id,
+          role: "assistant",
+          text,
+          createdAt: nowIso(),
+          thinking: thinking ? clipText(thinking, MAX_THINKING_CHARS) : undefined,
+          tools: assistantTools.length ? assistantTools : undefined,
+          usage:
+            assistantUsage.inputTokens || assistantUsage.outputTokens
+              ? {
+                  inputTokens: assistantUsage.inputTokens,
+                  outputTokens: assistantUsage.outputTokens,
+                  costUsd: Number(assistantUsage.costUsd.toFixed(6)),
+                }
+              : undefined,
+          context,
+        });
+      };
+
+      const unsubscribe = agent.subscribe((event: any) => {
+        if (event.type === "message_update") {
+          const assistantEvent = event.assistantMessageEvent;
+          if (assistantEvent?.type === "text_delta") {
+            const delta = String(assistantEvent.delta ?? "");
+            if (delta) {
+              assistantText += delta;
+              emit({ type: "delta", text: delta });
+            }
+          } else if (assistantEvent?.type === "thinking_delta") {
+            const delta = String(assistantEvent.delta ?? "");
+            if (delta) {
+              assistantThinking += delta;
+              emit({ type: "thinking_delta", text: delta });
+            }
+          }
+        } else if (event.type === "tool_execution_start") {
+          const id = String(event.toolCallId);
+          const name = String(event.toolName);
+          const input = formatTraceValue(event.args);
+          assistantTools.push({ id, name, status: "running", input });
+          emit({ type: "tool", phase: "start", id, name, input });
+        } else if (event.type === "tool_execution_end") {
+          const id = String(event.toolCallId);
+          const name = String(event.toolName);
+          const status = event.isError ? "error" : "done";
+          const output = toolResultText(event.result);
+          const durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined;
+          const trace = assistantTools.find((candidate) => candidate.id === id);
+          if (trace) Object.assign(trace, { status, output, durationMs });
+          emit({
+            type: "tool",
+            phase: "end",
+            id,
+            name,
+            isError: Boolean(event.isError),
+            output,
+            durationMs,
+          });
+        } else if (event.type === "message_end" && event.message?.role === "assistant") {
+          const assistantMessage = event.message;
+          if (assistantMessage.stopReason === "error" || assistantMessage.stopReason === "aborted") {
+            assistantError = String(assistantMessage.errorMessage ?? assistantMessage.stopReason ?? "model call failed");
+          }
+          const usage = assistantMessage.usage;
+          if (usage) {
+            assistantUsage.inputTokens += Number(usage.input ?? 0);
+            assistantUsage.outputTokens += Number(usage.output ?? 0);
+            if (typeof usage.cost?.total === "number") assistantUsage.costUsd += usage.cost.total;
+          }
+          const text = (assistantMessage.content ?? [])
+            .filter((block: any) => block?.type === "text")
+            .map((block: any) => block.text)
+            .join("");
+          if (!assistantText.trim() && text) assistantText = text;
+          if (!assistantThinking.trim()) {
+            const thinking = (assistantMessage.content ?? [])
+              .filter((block: any) => block?.type === "thinking")
+              .map((block: any) => String(block.thinking ?? ""))
+              .join("");
+            if (thinking) assistantThinking = thinking;
+          }
+        }
+      });
+
+      try {
+        await agent.prompt(message);
+      } finally {
+        unsubscribe();
+      }
+
+      if (assistantUsage.inputTokens || assistantUsage.outputTokens) {
+        emit({
+          type: "usage",
+          inputTokens: assistantUsage.inputTokens,
+          outputTokens: assistantUsage.outputTokens,
+          costUsd: Number(assistantUsage.costUsd.toFixed(6)),
+        });
+      }
+
+      if (assistantText.trim() && needsNotificationNotice(message, assistantText)) {
+        assistantText += NO_OUTBOUND_NOTIFICATION_NOTICE;
+        emit({ type: "delta", text: NO_OUTBOUND_NOTIFICATION_NOTICE });
+      }
+
+      if (assistantError && !assistantText.trim()) {
+        const text = `模型调用失败：${assistantError}`;
+        emit({ type: "error", message: text });
+        persistAssistant(text);
+        return;
+      }
+      if (assistantText.trim()) {
+        persistAssistant(assistantText.trim());
+      } else {
+        const text = "模型没有返回文本。请检查 API Key 和模型配置。";
+        emit({ type: "error", message: text });
+        persistAssistant(text);
+        return;
+      }
+      emit({ type: "done" });
+    } catch (error) {
+      const text = `对话失败：${error instanceof Error ? error.message : String(error)}`;
+      emit({ type: "error", message: text });
+      this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text, createdAt: nowIso(), context });
+    }
+  }
+
+  private getChatAgent(sessionId: string): Agent {
+    const settings = this.store.getSettings();
+    if (this.chatModel !== settings.model || this.chatProvider !== settings.provider) {
+      this.chatAgents.clear();
+      this.chatModel = settings.model;
+      this.chatProvider = settings.provider;
+    }
+    const existing = this.chatAgents.get(sessionId);
+    if (existing) return existing;
+    const { agent } = createChatAgent({
+      getState: () => this.store.state,
+      save: () => this.store.saveConfig(),
+      createMonitor: (input) => {
+        const monitor = this.store.addMonitor({ ...input, intentSource: "chat" });
+        if (monitor.enabled) this.wake(monitor.sourceIds);
+        return monitor;
+      },
+      updateMonitor: (id, patch) => {
+        const updated = this.store.updateMonitor(id, {
+          ...patch,
+          ...(patch.intent !== undefined ? { intentSource: "chat" } : {}),
+        });
+        if (updated?.enabled) this.wake(updated.sourceIds);
+        return updated;
+      },
+      addSource: (input) => {
+        const source = this.store.addSource(input);
+        if (!isPushSourceType(source.type)) this.wake([source.id]);
+        return source;
+      },
+      listPendingApprovals: () =>
+        listOutbox(this.store, 20, "pending_approval").map((message) => ({
+          id: message.id,
+          title: message.title,
+          channel: message.channel,
+          body: message.body,
+          createdAt: message.createdAt,
+        })),
+      decideApproval: (id, approve) => {
+        const updated = approve ? approveOutbox(this.store, id) : rejectOutbox(this.store, id);
+        if (!updated) return undefined;
+        return { id: updated.id, status: updated.status };
+      },
+      readProfile: () => ({ profile: readProfile(this.store) }),
+      findProfileDuplicate: (content) => {
+        const entry = findSimilarProfileEntry(this.store, content);
+        return entry ? { dimension: entry.dimension, line: entry.line, text: entry.text } : undefined;
+      },
+      dedupeProfile: (dimension, content) => dedupeProfile(this.store, dimension as ProfileDimension, content),
+      moveProfileEntry: (fromDimension, line, toDimension, content) =>
+        moveProfileEntry(
+          this.store,
+          fromDimension as ProfileDimension,
+          line,
+          toDimension as ProfileDimension,
+          content,
+        ),
+      updateProfile: (dimension, mode, content) =>
+        mode === "replace"
+          ? replaceProfileSection(this.store, dimension as ProfileDimension, content)
+          : appendProfileEntry(this.store, dimension as ProfileDimension, content),
+      listInbox: (query) => {
+        const page = queryEvents(this.store, { limit: query.limit ?? 10, status: query.status });
+        return { events: page.events, total: page.total };
+      },
+      routeInbox: (eventIds, monitorId) => {
+        const result = routeEventsToMonitor(this.store, eventIds, monitorId);
+        this.wake();
+        return result;
+      },
+      usageReport: (limit) => {
+        const start = new Date();
+        start.setHours(0, 0, 0, 0);
+        const today = this.store.db.get<{
+          n: number;
+          failed: number;
+          input: number;
+          output: number;
+          cost: number;
+        }>(
+          `SELECT COUNT(*) AS n,
+                  COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+                  COALESCE(SUM(input_tokens), 0) AS input,
+                  COALESCE(SUM(output_tokens), 0) AS output,
+                  COALESCE(SUM(cost_usd), 0) AS cost
+             FROM runs WHERE started_at >= ?`,
+          start.toISOString(),
+        );
+        const rows = this.store.db.all<{
+          id: string;
+          task_id: string;
+          title: string | null;
+          status: string;
+          cost_usd: number;
+          input_tokens: number;
+          output_tokens: number;
+          error: string | null;
+          trace_path: string | null;
+          started_at: string;
+        }>(
+          `SELECT r.id, r.task_id, r.status, r.cost_usd, r.input_tokens, r.output_tokens,
+                  r.error, r.trace_path, r.started_at, t.title
+             FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
+            ORDER BY r.started_at DESC LIMIT ?`,
+          limit,
+        );
+        return {
+          today: {
+            runs: Number(today?.n ?? 0),
+            failed: Number(today?.failed ?? 0),
+            inputTokens: Number(today?.input ?? 0),
+            outputTokens: Number(today?.output ?? 0),
+            costUsd: Number(today?.cost ?? 0),
+          },
+          runs: rows.map((row) => ({
+            id: row.id,
+            taskId: row.task_id,
+            title: row.title ?? undefined,
+            status: row.status,
+            costUsd: Number(row.cost_usd ?? 0),
+            inputTokens: Number(row.input_tokens ?? 0),
+            outputTokens: Number(row.output_tokens ?? 0),
+            error: row.error ?? undefined,
+            tracePath: row.trace_path ?? undefined,
+            startedAt: row.started_at,
+          })),
+        };
+      },
+      buildDigest: (date) => buildDigest(this.store, { date }).markdown,
+      getTask: (id) => this.store.getTask(id),
+    });
+    this.chatAgents.set(sessionId, agent);
+    return agent;
+  }
+
+  resetChat(): void {
+    this.chatAgents.clear();
+    this.chatModel = undefined;
+    this.chatProvider = undefined;
+  }
+
+  private async demoChat(message: string, emit: Emit, sessionId?: string): Promise<void> {
+    const state = this.store.state;
+    const withArxiv = /arxiv|论文|paper/i.test(message);
+    const wantsMonitor = /监控|关注|monitor|watch/i.test(message);
+    const thinking = wantsMonitor
+      ? "用户想创建一个监督任务。arXiv 是高频来源；不阻塞提问，直接用默认限流策略：先入队，每 1 小时最多创建 1 条任务，每日最多 20 条。Monitor 默认启用，不需要全局开关。"
+      : /开始|启动|stop|停止/i.test(message)
+        ? "用户提到全局启停，但现在没有全局开关；应该提醒他每个 Monitor 独立启停，并在对应卡片上操作。"
+        : withArxiv
+          ? "用户在询问论文。我可以先说明能做什么；如果要持续跟踪，需要创建一个带明确 intent 的 Monitor。"
+          : "这是演示模式。我需要说明当前能力边界，并引导用户创建 Monitor。";
+
+    for (const chunk of thinking.match(/.{1,10}/gu) ?? [thinking]) {
+      emit({ type: "thinking_delta", text: chunk });
+      await sleep(10);
+    }
+
+    const tools: ChatToolTrace[] = [];
+    let reply: string;
+
+    if (wantsMonitor) {
+      const source = state.sources.find((candidate) => candidate.id === "arxiv-ai") ?? state.sources[0];
+      if (source) {
+        const toolId = uid("tool");
+        const volume = defaultVolumePolicy([source.id], state.sources);
+        const input = formatTraceValue({ name: "演示监控", intent: message, sourceIds: [source.id], volume });
+        emit({ type: "tool", phase: "start", id: toolId, name: "create_monitor", input });
+        const startedAt = Date.now();
+        await sleep(900);
+        const monitor = this.store.addMonitor({
+          name: "演示监控",
+          intent: message,
+          sourceIds: [source.id],
+          volume,
+        });
+        this.wake(monitor.sourceIds);
+        const output = `已创建 Monitor「${monitor.name}」（${monitor.id}）；提醒：这可能是高频来源，当前按「${formatVolumePolicy(monitor.volume)}」触发。`;
+        const durationMs = Date.now() - startedAt;
+        tools.push({ id: toolId, name: "create_monitor", status: "done", input, output, durationMs });
+        emit({ type: "tool", phase: "end", id: toolId, name: "create_monitor", isError: false, output, durationMs });
+        reply = `演示模式：已创建 Monitor「${monitor.name}」，订阅 ${source.name}，默认启用。提醒：这可能是高频来源，我会按「${formatVolumePolicy(monitor.volume)}」触发；可在 Monitor config 里调整。当前摘要为演示内容，配置 API Key 后会由 Pi agent 生成。`;
+      } else {
+        reply = "演示模式：当前没有可用来源。";
+      }
+    } else if (/开始|启动|stop|停止/i.test(message)) {
+      reply = "演示模式：现在没有全局启停开关。每个 Monitor 在自己的卡片上独立开启/暂停；也可以在 Chat 里告诉我具体要监控什么。";
+    } else if (withArxiv) {
+      reply = "演示模式：我看到了你对论文的兴趣。可以对我说「监控 arXiv」来创建 Monitor，或配置 API Key 后让我真实判断高引/开源代码。";
+    } else {
+      reply = "演示模式：这是本地演示，结果用示例摘要。配置模型 API Key 后会真实对话与处理；在下面告诉我你要关注什么就能开始。";
+    }
+
+    if (needsNotificationNotice(message, reply)) {
+      reply += NO_OUTBOUND_NOTIFICATION_NOTICE;
+    }
+
+    for (const chunk of reply.match(/.{1,12}/gu) ?? [reply]) {
+      emit({ type: "delta", text: chunk });
+      await sleep(18);
+    }
+    this.store.addChat({
+      id: uid("msg"),
+      sessionId,
+      role: "assistant",
+      text: reply,
+      createdAt: nowIso(),
+      thinking,
+      tools: tools.length ? tools : undefined,
+    });
+    emit({ type: "done" });
+  }
+
+  // -------------------------------------------------------------- settings
+
+  updateSettings(input: {
+    apiKey?: string;
+    clearKey?: boolean;
+    provider?: string;
+    model?: string;
+    demoMode?: boolean;
+  }): void {
+    if (input.provider) {
+      const nextProvider = getProvider(input.provider).id;
+      const nextModel =
+        input.model && providerModels(nextProvider).includes(input.model)
+          ? input.model
+          : providerModels(nextProvider)[0];
+      this.store.updateSettings({ provider: nextProvider, model: nextModel });
+      this.store.config.provider = nextProvider;
+      this.store.config.model = nextModel;
+    }
+    const provider = this.store.getSettings().provider;
+    if (input.clearKey) {
+      this.store.config.keys ??= {};
+      delete this.store.config.keys[provider];
+      delete this.store.config.apiKey;
+      delete process.env[provider === "deepseek" ? "DEEPSEEK_API_KEY" : "ANTHROPIC_API_KEY"];
+    } else if (input.apiKey !== undefined && input.apiKey.trim()) {
+      this.store.config.keys ??= {};
+      this.store.config.keys[provider] = input.apiKey.trim();
+      this.store.config.apiKey = input.apiKey.trim();
+      process.env[provider === "deepseek" ? "DEEPSEEK_API_KEY" : "ANTHROPIC_API_KEY"] = input.apiKey.trim();
+    }
+    if (input.model) {
+      this.store.updateSettings({ model: input.model });
+      this.store.config.model = input.model;
+    }
+    if (input.demoMode !== undefined) {
+      this.store.updateSettings({ demoMode: input.demoMode });
+      this.store.config.demoMode = input.demoMode;
+    }
+    this.store.saveConfig();
+    this.resetChat();
+  }
+
+  // ---------------------------------------------------------------- status
+
+  systemStatus(): SystemStatus {
+    const timers = listTimers(this.store);
+    const next = nextTimer(this.store);
+    const lastHour = new Date(Date.now() - 60 * 60_000).toISOString();
+    const runRow = this.store.db.get<{ n: number; cost: number }>(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS cost FROM runs WHERE started_at >= ?",
+      lastHour,
+    );
+    const tools = this.store.toolCallStats(lastHour);
+    const dbSize = fs.existsSync(this.store.dbPath) ? fs.statSync(this.store.dbPath).size : 0;
+    const backupFiles = fs.existsSync(this.backupDir)
+      ? fs.readdirSync(this.backupDir).filter((name) => name.startsWith("alwayson-") && name.endsWith(".db"))
+      : [];
+    const lastBackup = backupFiles
+      .map((name) => {
+        const file = path.join(this.backupDir, name);
+        return { file, at: fs.statSync(file).mtime.toISOString() };
+      })
+      .sort((left, right) => right.at.localeCompare(left.at))[0];
+
+    return {
+      version: VERSION,
+      uptimeSec: this.startedAt ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
+      queue: queueStats(this.store),
+      timers: { active: timers.length, nextFireAt: next?.fireAt, nextFireKey: next?.key },
+      outbox: outboxStats(this.store),
+      events: {
+        total: this.store.db.count("events"),
+        pending: this.store.db.count("events", "status = 'new'"),
+      },
+      runs: { lastHour: Number(runRow?.n ?? 0), costLastHourUsd: Number(runRow?.cost ?? 0) },
+      toolCalls: { lastHour: tools.total, deniedLastHour: tools.denied },
+      db: { path: this.store.dbPath, sizeBytes: dbSize, schemaVersion: SCHEMA_VERSION },
+      backup: { dir: this.backupDir, lastAt: lastBackup?.at },
+      supervisor: supervisorStatus(),
+      leases: runningLeases(this.store),
+    };
+  }
+
+  /** Exposed for tests and diagnostics. */
+  timers(): ReturnType<typeof listTimers> {
+    return listTimers(this.store);
+  }
+}
+
+/** True when the server was started by `npm run daemon` and that process is alive. */
+function supervisorStatus(): { running: boolean; pid?: number } {
+  const pid = Number(process.env.ALWAYSON_SUPERVISOR_PID || 0);
+  if (!pid) return { running: false };
+  try {
+    process.kill(pid, 0);
+    return { running: true, pid };
+  } catch {
+    return { running: false, pid };
+  }
+}
+
+function workerEntry(): { file: string; execArgv?: string[] } {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const tsx = path.extname(fileURLToPath(import.meta.url)) === ".ts";
+  if (tsx) {
+    return { file: path.join(here, "task-worker.ts"), execArgv: ["--import", "tsx"] };
+  }
+  return { file: path.join(here, "task-worker.js") };
+}

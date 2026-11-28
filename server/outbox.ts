@@ -1,0 +1,282 @@
+import fs from "node:fs";
+import path from "node:path";
+import { nowIso, uid } from "./clock.js";
+import { DEFAULT_MONITOR_OUTPUT } from "./store.js";
+import type { Store } from "./store.js";
+import type { OutboxRecord, Task } from "./types.js";
+
+/** Messages produced close together for the same Monitor are folded into one. */
+export const AGGREGATE_WINDOW_MS = Math.max(0, Number(process.env.OUTBOX_AGGREGATE_MS || 90_000));
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 60_000;
+const WEBHOOK_TIMEOUT_MS = 10_000;
+
+export interface OutboxMessage {
+  channel: string;
+  target?: string;
+  title: string;
+  body: string;
+}
+
+export interface Notifier {
+  send(message: OutboxMessage): void | Promise<void>;
+}
+
+/** Local channel: append-only log next to the database, mirroring the in-app list. */
+export function createLocalFileNotifier(dir: string): Notifier {
+  const file = path.join(dir, "outbox.log");
+  return {
+    send(message) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(file, `${JSON.stringify({ at: nowIso(), ...message })}\n`, "utf8");
+    },
+  };
+}
+
+export function createMemoryNotifier(): Notifier & { messages: OutboxMessage[] } {
+  const messages: OutboxMessage[] = [];
+  return {
+    messages,
+    send(message) {
+      messages.push(message);
+    },
+  };
+}
+
+export interface NotifierOptions {
+  dir: string;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Delivery dispatcher: `local` writes the in-app log, `webhook` POSTs the
+ * message to the URL configured on the Monitor (Slack/Feishu/DingTalk incoming
+ * webhooks all accept this shape). Failures bubble up so the outbox retries.
+ */
+export function createNotifier(options: NotifierOptions): Notifier {
+  const local = createLocalFileNotifier(options.dir);
+  const doFetch = options.fetchImpl ?? fetch;
+  return {
+    async send(message) {
+      if (message.channel !== "webhook") {
+        local.send(message);
+        return;
+      }
+      if (!message.target) throw new Error("webhook channel without a target URL");
+      const response = await doFetch(message.target, {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "AlwaysOn/0.0.3" },
+        body: JSON.stringify({ text: `${message.title}\n${message.body}`, title: message.title, body: message.body }),
+        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`webhook HTTP ${response.status}`);
+    },
+  };
+}
+
+interface OutboxRow {
+  id: string;
+  task_id: string | null;
+  monitor_id: string | null;
+  channel: string;
+  target: string | null;
+  title: string;
+  body: string;
+  status: string;
+  requires_approval: number;
+  approved_at: string | null;
+  attempts: number;
+  error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
+
+function outboxFromRow(row: OutboxRow): OutboxRecord {
+  return {
+    id: row.id,
+    taskId: row.task_id ?? undefined,
+    monitorId: row.monitor_id ?? undefined,
+    channel: row.channel,
+    target: row.target ?? undefined,
+    title: row.title,
+    body: row.body,
+    status: row.status as OutboxRecord["status"],
+    requiresApproval: Boolean(row.requires_approval),
+    approvedAt: row.approved_at ?? undefined,
+    attempts: row.attempts ?? 0,
+    error: row.error ?? undefined,
+    createdAt: row.created_at,
+    sentAt: row.sent_at ?? undefined,
+    nextAttemptAt: row.next_attempt_at ?? undefined,
+  };
+}
+
+/**
+ * Record a finished task in the outbox. This is the seam where "the agent
+ * produced something" becomes "the user is told about it", with pacing,
+ * approval and retry in one place.
+ */
+export function recordTaskResult(
+  store: Store,
+  task: Task,
+  options: { now?: Date; windowMs?: number } = {},
+): OutboxRecord | undefined {
+  if (task.status !== "done" || !task.summary) return undefined;
+  const now = options.now ?? new Date();
+  const windowMs = options.windowMs ?? AGGREGATE_WINDOW_MS;
+  const monitor = task.monitorId ? store.getMonitor(task.monitorId) : undefined;
+  const output = monitor?.output ?? DEFAULT_MONITOR_OUTPUT;
+  const title = monitor ? monitor.name : "任务结果";
+  const line = `- ${task.title}：${task.summary}`;
+  const windowStart = new Date(now.getTime() - windowMs).toISOString();
+  const requiresApproval = output.notify === "approval";
+
+  const existing = task.monitorId && !requiresApproval
+    ? store.db.get<OutboxRow>(
+        `SELECT * FROM outbox
+          WHERE monitor_id = ? AND status = 'draft' AND channel = ? AND IFNULL(target, '') = ?
+            AND created_at >= ?
+          ORDER BY created_at DESC LIMIT 1`,
+        task.monitorId,
+        output.channel,
+        output.webhookUrl ?? "",
+        windowStart,
+      )
+    : undefined;
+
+  if (existing) {
+    store.db.run(
+      "UPDATE outbox SET body = ?, task_id = ? WHERE id = ?",
+      `${existing.body}\n${line}`,
+      task.id,
+      existing.id,
+    );
+    const updated = store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", existing.id)!;
+    return outboxFromRow(updated);
+  }
+
+  const record: OutboxRecord = {
+    id: uid("out"),
+    taskId: task.id,
+    monitorId: task.monitorId,
+    channel: output.channel,
+    target: output.webhookUrl,
+    title,
+    body: line,
+    status: requiresApproval ? "pending_approval" : "draft",
+    requiresApproval,
+    attempts: 0,
+    createdAt: now.toISOString(),
+  };
+  store.db.run(
+    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, title, body, status, requires_approval, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    record.id,
+    record.taskId ?? null,
+    record.monitorId ?? null,
+    record.channel,
+    record.target ?? null,
+    record.title,
+    record.body,
+    record.status,
+    record.requiresApproval ? 1 : 0,
+    record.createdAt,
+  );
+  return record;
+}
+
+/** Approve a parked message: it becomes sendable on the next drain. */
+export function approveOutbox(store: Store, id: string, now = new Date()): OutboxRecord | undefined {
+  const row = store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id);
+  if (!row || row.status !== "pending_approval") return undefined;
+  store.db.run(
+    "UPDATE outbox SET status = 'draft', approved_at = ? WHERE id = ?",
+    now.toISOString(),
+    id,
+  );
+  return outboxFromRow(store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id)!);
+}
+
+export function rejectOutbox(store: Store, id: string): OutboxRecord | undefined {
+  const row = store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id);
+  if (!row || row.status !== "pending_approval") return undefined;
+  store.db.run("UPDATE outbox SET status = 'rejected' WHERE id = ?", id);
+  return outboxFromRow(store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id)!);
+}
+
+/** Flush drafts that have finished aggregating (and are due for a retry). */
+export async function drainOutbox(
+  store: Store,
+  notifier: Notifier,
+  options: { now?: Date; windowMs?: number } = {},
+): Promise<{ sent: number; failed: number }> {
+  const now = options.now ?? new Date();
+  const windowMs = options.windowMs ?? AGGREGATE_WINDOW_MS;
+  const cutoff = new Date(now.getTime() - windowMs).toISOString();
+  const rows = store.db.all<OutboxRow>(
+    `SELECT * FROM outbox
+      WHERE status = 'draft' AND created_at <= ?
+        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+      ORDER BY created_at ASC LIMIT 20`,
+    cutoff,
+    now.toISOString(),
+  );
+
+  let sent = 0;
+  let failed = 0;
+  for (const row of rows) {
+    store.db.run("UPDATE outbox SET status = 'sending' WHERE id = ?", row.id);
+    try {
+      await notifier.send({
+        channel: row.channel,
+        target: row.target ?? undefined,
+        title: row.title,
+        body: row.body,
+      });
+      store.db.run("UPDATE outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?", nowIso(now), row.id);
+      sent += 1;
+    } catch (error) {
+      const attempts = (row.attempts ?? 0) + 1;
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempts >= MAX_ATTEMPTS) {
+        store.db.run(
+          "UPDATE outbox SET status = 'failed', attempts = ?, error = ? WHERE id = ?",
+          attempts,
+          message,
+          row.id,
+        );
+        failed += 1;
+      } else {
+        store.db.run(
+          "UPDATE outbox SET status = 'draft', attempts = ?, error = ?, next_attempt_at = ? WHERE id = ?",
+          attempts,
+          message,
+          new Date(now.getTime() + RETRY_DELAY_MS).toISOString(),
+          row.id,
+        );
+      }
+    }
+  }
+  return { sent, failed };
+}
+
+export function listOutbox(store: Store, limit = 20, status?: OutboxRecord["status"]): OutboxRecord[] {
+  const rows = status
+    ? store.db.all<OutboxRow>(
+        "SELECT * FROM outbox WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+        status,
+        limit,
+      )
+    : store.db.all<OutboxRow>("SELECT * FROM outbox ORDER BY created_at DESC LIMIT ?", limit);
+  return rows.map(outboxFromRow);
+}
+
+export function outboxStats(store: Store): { draft: number; pendingApproval: number; sentLastHour: number } {
+  const anHourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+  return {
+    draft: store.db.count("outbox", "status IN ('draft', 'sending')"),
+    pendingApproval: store.db.count("outbox", "status = 'pending_approval'"),
+    sentLastHour: store.db.count("outbox", "status = 'sent' AND sent_at >= ?", anHourAgo),
+  };
+}
