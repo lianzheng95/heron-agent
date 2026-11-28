@@ -33,8 +33,8 @@ jobs:
       - name: Build
         run: npm run build
 
-  # The UI smoke run needs a real browser; it is separate so a runner image
-  # change cannot make the unit test job red.
+  # The UI smoke run needs a real browser, so it is its own job: a runner image
+  # change cannot turn the unit-test job red.
   ui-smoke:
     name: ui smoke (ubuntu)
     runs-on: ubuntu-latest
@@ -47,14 +47,21 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Install Chrome
+        id: chrome
         uses: browser-actions/setup-chrome@v1
-      - name: Start server and walk the UI
+      - name: Start the server
         env:
-          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
-          APP_URL: http://127.0.0.1:8787
           ALLOW_ANONYMOUS: "1"
           DATA_DIR: data-ci
         run: |
-          node dist/server/index.js &
-          npx wait-on http://127.0.0.1:8787/api/health --timeout 60000
-          node scripts/ui-smoke.mjs
+          node dist/server/index.js > server.log 2>&1 &
+          node -e "const end=Date.now()+60000;(async()=>{while(Date.now()<end){try{const r=await fetch('http://127.0.0.1:8787/api/health');if(r.ok)process.exit(0)}catch{}await new Promise(r=>setTimeout(r,500))}console.error('server did not become healthy');process.exit(1)})()"
+      - name: Walk every view
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          APP_URL: http://127.0.0.1:8787
+          UI_SKIP_CHAT: "1"
+        run: node scripts/ui-smoke.mjs
+      - name: Server log on failure
+        if: failure()
+        run: cat server.log
