@@ -2,7 +2,7 @@
 
 > 本地优先的桌面 Personal Agent：控制面常驻、持续观测来源；Chat 创建 Monitor；任务面由时间唤起，每条 Task Item 一个独立 worker。
 
-**当前状态：v0.4.0 — 首页重做（居中的对话框 + 工作区/模型/运行状态）、对话真正注入长期画像与历史、记忆改写与可回滚、控制面崩溃/休眠恢复加固、`fetch_url` 让对话能读任意网页；`npm test` 243 个测试全绿，`ui-smoke` 覆盖全部视图且无 console error。版本记录见 [`ReleaseNote.md`](ReleaseNote.md)。**
+**当前状态：v0.4.0 — 首页重做（居中的对话框 + 工作区/模型/运行状态）、对话真正注入长期画像与历史、记忆改写与可回滚、控制面崩溃/休眠恢复加固、`fetch_url` 让对话能读任意网页；`npm test` 244 个测试全绿，`ui-smoke` 覆盖全部视图且无 console error。版本记录见 [`ReleaseNote.md`](ReleaseNote.md)。**
 
 ## v0.4.0 做了什么（首页 / 记忆 / 韧性）
 
@@ -134,7 +134,7 @@ data/
 - **独立 worker**：每个 Task Item 一个 child process，跑完退出；崩溃/超时只影响该任务，租约到期后自动重排；每次运行落 `data/traces/<runId>.json`。
 - **模型工具**：`finish_task`（worker 内）+ `citations_lookup` / `github_search_code` / `web_fetch`（经 Tool Gateway 在控制面执行，按 Monitor 的 `tools` 授权，`GITHUB_TOKEN` 不下发 worker）。
 - **观测面**：运行台（Ops）+ `/api/system` / `/api/events` / `/api/outbox` / `/api/tool-calls` / `/api/metrics` / `/api/ready`；结构化日志、请求 id、SIGINT/SIGTERM 优雅退出。
-- **测试**：243 个测试，覆盖存储/迁移、inbox 路由去重与日上限、定时器语义、租约与崩溃恢复、预算与工具守卫、**Tool Gateway 能力边界与 SSRF**、审批/webhook 通道、五维画像、outbox 聚合重试、保留策略与备份、Origin 守卫、metrics、Monitor config、Pi loop、Chat 工具、session 分组、端到端 HTTP、**本地多用户目录隔离与用户名安全校验**。
+- **测试**：244 个测试，覆盖存储/迁移、inbox 路由去重与日上限、定时器语义、租约与崩溃恢复、预算与工具守卫、**Tool Gateway 能力边界与 SSRF**、审批/webhook 通道、五维画像、outbox 聚合重试、保留策略与备份、Origin 守卫、metrics、Monitor config、Pi loop、Chat 工具、session 分组、端到端 HTTP、**本地多用户目录隔离与用户名安全校验**。
 
 ## 未实现（下一步）
 
@@ -148,7 +148,7 @@ data/
 ## 验证
 
 ```bash
-npm test          # 编译 server+tests 到 dist-test/，再跑 243 个测试
+npm test          # 编译 server+tests 到 dist-test/，再跑 244 个测试
 npm run typecheck # web + server + tests 三份 tsconfig
 npm run build     # 生产构建：dist/server + dist/web
 npm run ui:smoke  # Playwright 截图冒烟（需一个已启动的 demo 服务；APP_URL 可覆盖）

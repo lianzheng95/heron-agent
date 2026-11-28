@@ -9,7 +9,7 @@ AlwaysOn v0.0.1 reuses the Pi agent loop and model gateway:
 - License: MIT
 - Copyright (c) 2025 Mario Zechner
 
-The Pi source clone in `vendor/pi` is kept for reference and future modifications. The Pi MIT license text is available in `vendor/pi/LICENSE`.
+The Pi MIT license text is available in the Pi repository; a local source clone may exist at `vendor/pi` for development reference, but it is git-ignored and not part of this project's source distribution.
 
 ## Other dependencies
 

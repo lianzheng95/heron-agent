@@ -3,7 +3,16 @@
   "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "AlwaysOn v0.1.40 — a local-first always-on personal agent prototype",
+  "license": "MIT",
+  "description": "AlwaysOn — a local-first, always-on personal agent: a resident control plane that watches sources, runs one short-lived worker per item, and remembers one person over months.",
+  "keywords": [
+    "agent",
+    "personal-agent",
+    "local-first",
+    "always-on",
+    "llm",
+    "sqlite"
+  ],
   "engines": {
     "node": ">=24"
   },
