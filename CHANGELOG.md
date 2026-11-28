@@ -30,6 +30,7 @@ The release that makes the project publishable.
 ### Removed
 
 - The 610 MB `vendor/pi` reference checkout is no longer tracked (4,765 of 4,978 files). It was never referenced by the build; the dependency is the npm package. The directory stays on disk, ignored.
+- 58 unreferenced screenshots, the generated `docs/autotest-report.md` and a DSH-specific helper script (`scripts/audit/asar.mjs`) were deleted before the first public archive. The screenshots still referenced by the release notes are kept.
 
 ## 0.4.0 — 2026-11-28
 
