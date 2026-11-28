@@ -1,5 +1,5 @@
 /**
- * Desktop launcher: opens AlwaysOn in a dedicated app window (no tabs, its own
+ * Desktop launcher: opens Heron in a dedicated app window (no tabs, its own
  * taskbar icon and profile) and optionally starts the tray icon.
  *
  *   npm run desktop            # ensure server is up, open the app window
@@ -62,7 +62,7 @@ try {
   fs.mkdirSync(profileDir, { recursive: true });
   const app = spawn(plan.executable, plan.args, { detached: true, stdio: "ignore" });
   app.unref();
-  console.log(`AlwaysOn 已在独立窗口打开：${url}`);
+  console.log(`Heron 已在独立窗口打开：${url}`);
   if (withTray) {
     const tray = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(root, "scripts", "tray.ps1")], {
       detached: true,

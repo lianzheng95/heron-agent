@@ -1,5 +1,5 @@
 /**
- * AlwaysOn supervisor: keeps the local server alive.
+ * Heron supervisor: keeps the local server alive.
  *
  *   npm run daemon            # foreground supervisor (Ctrl+C stops both)
  *

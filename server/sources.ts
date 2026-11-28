@@ -35,7 +35,7 @@ async function fetchText(url: string): Promise<string> {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     headers: {
-      "user-agent": "AlwaysOn/0.0.1 (+local research assistant)",
+      "user-agent": "Heron/0.0.1 (+local research assistant)",
       accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*",
     },
   });

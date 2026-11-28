@@ -88,7 +88,7 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
   }));
 
   const header = [
-    "# AlwaysOn 结果导出",
+    "# Heron 结果导出",
     "",
     `生成时间：${generatedAt}`,
     `范围：最近 ${days} 天${monitor ? ` · 关注任务：${monitor.name}` : ""}${options.bookmarkedOnly ? " · 仅收藏" : ""}`,

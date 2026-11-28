@@ -72,7 +72,7 @@ const MAX_TRACE_CHARS = 1_600;
 /** Profile text injected into the chat prompt; the task prompt has its own budget. */
 const MAX_PROFILE_PROMPT_CHARS = 2_400;
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 type Emit = (event: Record<string, unknown>) => void;
 

@@ -79,7 +79,7 @@ export async function safeFetchText(raw: string): Promise<{ text: string; finalU
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
-        "user-agent": "AlwaysOn/0.0.3 (+local personal agent)",
+        "user-agent": "Heron/0.0.3 (+local personal agent)",
         accept: "text/html,application/xhtml+xml,application/xml,text/plain;q=0.9,*/*;q=0.5",
       },
     });
@@ -125,7 +125,7 @@ export async function safePostJson(raw: string, body: unknown): Promise<void> {
       method: "POST",
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { "content-type": "application/json", "user-agent": "AlwaysOn/0.0.3" },
+      headers: { "content-type": "application/json", "user-agent": "Heron/0.0.3" },
       body: JSON.stringify(body),
     });
     if (response.status >= 300 && response.status < 400) {

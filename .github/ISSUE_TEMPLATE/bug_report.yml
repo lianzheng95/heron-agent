@@ -1,0 +1,45 @@
+name: Bug report
+description: Something is broken, stuck, or behaves differently from the documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Security issues should go through SECURITY.md, not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+      validations:
+        required: true
+  - type: input
+    id: version
+    attributes:
+      label: Heron version
+      description: Shown in the top bar (`personal agent · v...`) or `package.json`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node version (`node -v`), provider and model.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Server output is JSON lines. Redact API keys, usernames and personal content.
+    validations:
+      required: false

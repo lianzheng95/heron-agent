@@ -73,8 +73,8 @@ test("task prompt carries the intent, generic rules and the untrusted-data warni
 
 test("task prompt is Chinese, not developer-facing English instructions", () => {
   const prompt = taskSystemPrompt({ monitor, source });
-  assert.doesNotMatch(prompt, /You are the AlwaysOn task worker/);
-  assert.match(prompt, /你是 AlwaysOn 的执行器/);
+  assert.doesNotMatch(prompt, /You are the Heron task worker/);
+  assert.match(prompt, /你是 Heron 的执行器/);
   assert.match(prompt, /这次只处理一条内容/);
 });
 

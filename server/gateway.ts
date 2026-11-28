@@ -148,7 +148,7 @@ async function runCitations(context: ToolContext, args: Record<string, unknown>)
     "?fields=title,citationCount,influentialCitationCount,venue,year,authors,externalIds";
   const response = await fetch(url, {
     signal: AbortSignal.timeout(20_000),
-    headers: { "user-agent": "AlwaysOn/0.0.3" },
+    headers: { "user-agent": "Heron/0.0.3" },
   });
   if (!response.ok) return text(`Semantic Scholar HTTP ${response.status}`, true);
   const data = (await response.json()) as {
@@ -187,7 +187,7 @@ async function runGithubSearch(args: Record<string, unknown>): Promise<ToolExecu
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
-        "user-agent": "AlwaysOn/0.0.3",
+        "user-agent": "Heron/0.0.3",
       },
     },
   );
@@ -211,7 +211,7 @@ async function runArxivSearch(args: Record<string, unknown>): Promise<ToolExecut
     "https://export.arxiv.org/api/query?search_query=" +
     encodeURIComponent(`all:${query}`) +
     `&start=0&max_results=${limit}&sortBy=submittedDate&sortOrder=descending`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(25_000), headers: { "user-agent": "AlwaysOn/0.4.0" } });
+  const response = await fetch(url, { signal: AbortSignal.timeout(25_000), headers: { "user-agent": "Heron/0.4.0" } });
   if (!response.ok) return text(`arXiv HTTP ${response.status}`, true);
   const xml = await response.text();
   const parser = new XMLParser({ ignoreAttributes: false, trimValues: true });
@@ -297,7 +297,7 @@ async function runWebSearch(args: Record<string, unknown>): Promise<ToolExecutio
       `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`,
       {
         signal: AbortSignal.timeout(25_000),
-        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": "AlwaysOn/0.4.0" },
+        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": "Heron/0.4.0" },
       },
     );
     if (response.ok) {

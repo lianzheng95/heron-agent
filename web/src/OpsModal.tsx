@@ -238,7 +238,7 @@ export function OpsModal({
     }
     localStorage.setItem("alwayson:notify", "1");
     setNotifyEnabled(true);
-    new Notification("AlwaysOn", { body: "任务完成时会在这里提醒你。" });
+    new Notification("Heron", { body: "任务完成时会在这里提醒你。" });
   };
 
   const save = async () => {

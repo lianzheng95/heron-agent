@@ -142,7 +142,7 @@ export function taskSystemPrompt(
   const limit = options.maxSummaryChars ?? monitor?.maxSummaryChars;
 
   const lines = [
-    "你是 AlwaysOn 的执行器。这次只处理一条内容，服务于下面这个关注任务。",
+    "你是 Heron 的执行器。这次只处理一条内容，服务于下面这个关注任务。",
     "",
     `来源：${source.name}（${source.type}）`,
     `关注任务：${monitor ? monitor.name : "（手动任务，没有关联关注任务）"}`,

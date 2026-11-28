@@ -9,6 +9,54 @@
 
 ---
 
+## v0.5.0 — 2026-11-28
+
+### 改了什么
+
+- **项目定名 Heron**：界面、提示词、包名、文档统一改用它。内部标识（`alwayson.db`、`alwayson_*` 指标前缀、`alwayson:` localStorage key）保留工作名，避免已有数据迁移；1.0 之前再清理。
+- **文档双语**：`README.md`（英文）与 `README.zh.md`（中文）结构一致，含项目简介、安装、架构设计（控制面/执行面/五个原语/领域模型/工具）、安全模型、配置、数据目录、测试、状态与路线。
+- **`CHANGELOG.md`**：按版本记录每次发布；本文件继续作为中文详细发布说明。
+- **CI**（`.github/workflows/ci.yml`）：Ubuntu 与 Windows 上安装、类型检查、测试、构建。
+- **社区文件**：`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、issue / PR 模板；`.nvmrc`、`.editorconfig`。
+
+### 变更
+
+- Pi 依赖由 `^1.6.0` 固定为精确版本 `1.6.0`：应用优先可复现，升级作为显式动作，由 faux-provider 测试兜底。
+- `package.json` 补齐 description / license / keywords。
+- `ui-smoke` 改为通过 `CHROME_PATH` 与平台默认路径查找浏览器，不再硬编码 Windows 路径。
+
+### 移除
+
+- 不再跟踪 610MB 的 `vendor/pi` 参考克隆（4978 个文件里的 4765 个）。构建从不引用它，依赖的是 npm 包；目录仍在本地，已 gitignore。
+
+### 验证
+
+244 个测试、typecheck、build、`ui-smoke`（0 console error）全绿。
+
+---
+
+## v0.4.0 — 2026-11-28
+
+### 改了什么
+
+- **首页重做**：空对话不再是标签加空白，而是居中的整块——品牌、一句话说明、居中对话框、工作区/模型/运行状态 chips、三个起始提示、最近三条结果。有消息后回到熟悉的底部对话框。
+- **工具补齐**：后台 worker 新增 `arxiv_search`、`web_search`（Tavily/Brave，额度失效自动切换）、`read_file`、`list_files`、`remember`、`notify_user`；对话侧新增 `read_file`、`list_files`、`arxiv_search`、`web_search`，读网页与 worker 共用网关。
+- **画像进入对话**：系统提示现在包含渲染后的画像、最近 12 轮对话、本地时间，以及明确的优先级（边界 > 输出偏好 > 任务 intent）。对话 agent 每轮重建，重启不再失忆。
+- **画像修订**：每次写入保留快照（最近 20 份），可回滚。
+
+### 修复
+
+- 「不要每周五发日报」不再被当成重复丢弃，而是替换旧条目；画像按维度分配预算、从最旧淘汰，边界不会被长关注列表挤掉。
+- 睡眠唤醒后先确认租约归属与子进程存活，再决定续租或重排；派发槽位泄漏与 unhandled rejection 修复；取消任务真的杀子进程；outbox 原子抢占 + 发送租约，发送途中崩溃不再永久卡住；队列不再被单个 monitor 积压饿死。
+- webhook 投递与来源轮询接入 SSRF 防护；`?limit=abc` 不再 500；导出/配置下载带上身份头。
+- 找回全部结果 / 收件箱 / 今日摘要入口；新建对话不再堆积空会话。
+
+### 验证
+
+244 个测试、typecheck、build、`ui-smoke`（0 console error）全绿。
+
+---
+
 ## v0.3.0 — 2026-11-28
 
 ### 改了什么

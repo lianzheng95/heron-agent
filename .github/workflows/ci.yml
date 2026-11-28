@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: node 24 · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  # The UI smoke run needs a real browser; it is separate so a runner image
+  # change cannot make the unit test job red.
+  ui-smoke:
+    name: ui smoke (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Start server and walk the UI
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          APP_URL: http://127.0.0.1:8787
+          ALLOW_ANONYMOUS: "1"
+          DATA_DIR: data-ci
+        run: |
+          node dist/server/index.js &
+          npx wait-on http://127.0.0.1:8787/api/health --timeout 60000
+          node scripts/ui-smoke.mjs

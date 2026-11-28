@@ -70,7 +70,7 @@ function welcomeMessage(): ChatMessage {
     id: uid("msg"),
     role: "assistant",
     text:
-      "我是 AlwaysOn，住在这台电脑上的助理：替你关注几个信息源，挑出值得看的，把结果讲清楚。\n\n" +
+      "我是 Heron，住在这台电脑上的助理：替你关注几个信息源，挑出值得看的，把结果讲清楚。\n\n" +
       "告诉我你想长期关注什么就行。我会建一个关注任务持续关注，有新内容就分析；每条结果都会留在这里，外发前可以让你先过目。",
     createdAt: nowIso(),
   };
@@ -1202,7 +1202,7 @@ export class Store {
     if (this.db.count("chat_sessions") === 0) {
       this.createChatSession();
     }
-    this.db.run("UPDATE chat_sessions SET title = ? WHERE title LIKE ?", "默认对话", "我是 AlwaysOn%");
+    this.db.run("UPDATE chat_sessions SET title = ? WHERE title LIKE ?", "默认对话", "我是 Heron%");
     if (this.db.count("chat_messages") === 0) {
       this.addChat(welcomeMessage());
     }

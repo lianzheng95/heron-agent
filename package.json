@@ -1,10 +1,10 @@
 {
-  "name": "always-on-agent",
-  "version": "0.4.0",
+  "name": "heron-agent",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "AlwaysOn — a local-first, always-on personal agent: a resident control plane that watches sources, runs one short-lived worker per item, and remembers one person over months.",
+  "description": "Heron — a local-first, always-on personal agent: a resident control plane that watches sources, runs one short-lived worker per item, and remembers one person over months.",
   "keywords": [
     "agent",
     "personal-agent",
@@ -40,8 +40,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.6.0",
-    "@earendil-works/pi-ai": "^1.6.0",
+    "@earendil-works/pi-agent-core": "1.6.0",
+    "@earendil-works/pi-ai": "1.6.0",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
     "fast-xml-parser": "^5.2.5",

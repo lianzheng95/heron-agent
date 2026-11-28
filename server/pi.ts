@@ -137,7 +137,7 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     ? [`关于他的长期记忆（PROFILE.md，跨会话有效）：`, extras.profile.trim()].join("\n")
     : "关于他的长期记忆：还没有记录。只有他明确说出稳定的事实时，才用 update_profile 记一条。";
   return [
-    "你是 AlwaysOn，一个长期住在用户电脑里的助理：替他关注几个信息源，挑出值得看的，把结果讲清楚。",
+    "你是 Heron，一个长期住在用户电脑里的助理：替他关注几个信息源，挑出值得看的，把结果讲清楚。",
     "你同时负责对话，并管理他的关注任务（Monitor）。",
     "",
     "说话方式（最重要）：",

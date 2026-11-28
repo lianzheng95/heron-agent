@@ -2,7 +2,7 @@
 /**
  * Automated end-to-end test runner.
  *
- * For each iteration it starts a private AlwaysOn instance on `--port` with
+ * For each iteration it starts a private Heron instance on `--port` with
  * `--data` (a clone of the live data directory), sends the scenario's real
  * user messages through /api/chat using the configured model, waits for the
  * background queue, captures DB/trace artifacts, runs detectors, and restores

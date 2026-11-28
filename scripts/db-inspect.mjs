@@ -1,5 +1,5 @@
 /**
- * Read-only diagnostic dump for a local AlwaysOn database.
+ * Read-only diagnostic dump for a local Heron database.
  *
  *   node scripts/db-inspect.mjs            # uses ./data/alwayson.db
  *   DATA_DIR=./data-demo node scripts/db-inspect.mjs

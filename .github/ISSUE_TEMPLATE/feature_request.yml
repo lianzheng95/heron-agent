@@ -1,0 +1,35 @@
+name: Feature request
+description: Propose a capability, a change in behaviour, or a new tool.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What can you not do today? Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: dropdown
+    id: axis
+    attributes:
+      label: Which half does this improve?
+      options:
+        - Always-on (runs without me, keeps working, recovers)
+        - Personal (knows me, remembers, acts on my behalf)
+        - Both
+        - Developer experience
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should the agent do, observably? If it is a tool, say what it may read or write and what the guard should be.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

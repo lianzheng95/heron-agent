@@ -1,5 +1,5 @@
 /**
- * Ask a running AlwaysOn server one chat message and print the reply + tools.
+ * Ask a running Heron server one chat message and print the reply + tools.
  *
  *   node scripts/chat-check.mjs "列出我现在的 Monitor"
  *   APP_URL=http://127.0.0.1:8787 MESSAGE="你好" node scripts/chat-check.mjs

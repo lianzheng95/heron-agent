@@ -486,7 +486,7 @@ function ChatPanel({
         {isEmpty && (
           <div className="home-hero">
             <div className="home-orb" aria-hidden />
-            <h1 className="home-wordmark">AlwaysOn</h1>
+            <h1 className="home-wordmark">Heron</h1>
             <p className="home-lede">一直在，只关于你。盯着你关心的来源，挑出值得看的，把结果讲清楚。</p>
           </div>
         )}
@@ -1175,7 +1175,7 @@ function LoginScreen({ onDone, initial }: { onDone: (username: string) => void; 
   return (
     <div className="boot-screen login-screen">
       <div className="brand-orb large" />
-      <h1>AlwaysOn</h1>
+      <h1>Heron</h1>
       <p>输入用户名即可，未注册会自动创建</p>
       <form
         className="login-card"
@@ -1662,7 +1662,7 @@ function App() {
     return (
       <div className="boot-screen">
         <div className="brand-orb large" />
-        <div>正在唤醒 AlwaysOn…</div>
+        <div>正在唤醒 Heron…</div>
       </div>
     );
   }
@@ -1683,7 +1683,7 @@ function App() {
         <div className="brand">
           <div className={`brand-orb ${activeMonitors > 0 ? "running" : ""}`} />
           <div>
-            <div className="brand-name">AlwaysOn</div>
+            <div className="brand-name">Heron</div>
             <div className="brand-sub">personal agent · v{bootstrap.server.version}</div>
           </div>
         </div>

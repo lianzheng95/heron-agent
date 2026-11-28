@@ -45,7 +45,7 @@ test("markdown export groups by day and includes summaries and links", () => {
 
     const result = buildExport(store, { monitorId: monitor.id, now: new Date("2026-11-27T12:00:00.000Z") });
     assert.equal(result.count, 3);
-    assert.match(result.markdown, /# AlwaysOn 结果导出/);
+    assert.match(result.markdown, /# Heron 结果导出/);
     assert.match(result.markdown, /关注任务：导出测试/);
     assert.match(result.markdown, /## 2026-11-27/);
     assert.match(result.markdown, /## 2026-11-26/);
