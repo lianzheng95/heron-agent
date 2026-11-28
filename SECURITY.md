@@ -11,7 +11,7 @@ The project is pre-1.0. Only the latest release receives security fixes.
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Email the maintainer at `security@example.com`
+Please **do not open a public issue**. Email the maintainer at `lianzheng.work@gmail.com`
 (replace this address with the project's real security contact before publishing)
 with:
 

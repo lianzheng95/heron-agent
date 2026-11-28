@@ -53,7 +53,7 @@ individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behaviour may be
-reported to the maintainers at `conduct@example.com` (replace before publishing).
+reported to the maintainers at `lianzheng.work@gmail.com` (replace before publishing).
 All complaints will be reviewed and investigated promptly and fairly. All
 maintainers are obligated to respect the privacy and security of the reporter of
 any incident.

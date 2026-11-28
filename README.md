@@ -31,7 +31,7 @@ Everything is local: SQLite (WAL) as the single source of truth, the server boun
 Requirements: **Node.js ≥ 24** (uses the built-in `node:sqlite`) on Windows, macOS or Linux. The desktop extras (tray, autostart, Windows service) are Windows-first.
 
 ```bash
-git clone <your-repo-url> heron && cd heron
+git clone https://github.com/lianzheng95/heron-agent.git heron && cd heron
 npm install
 cp .env.example .env        # add DEEPSEEK_API_KEY or ANTHROPIC_API_KEY
 npm run dev                 # API on :8787, UI on :5173

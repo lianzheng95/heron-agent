@@ -30,7 +30,7 @@ Heron 不是"聊天框 + 定时任务"。它由两部分组成：**常驻的控�
 环境要求：**Node.js ≥ 24**（使用内置 `node:sqlite`），Windows / macOS / Linux 均可。桌面增强（托盘、开机自启、Windows 服务）目前是 Windows 优先。
 
 ```bash
-git clone <your-repo-url> heron && cd heron
+git clone https://github.com/lianzheng95/heron-agent.git heron && cd heron
 npm install
 cp .env.example .env        # 填 DEEPSEEK_API_KEY 或 ANTHROPIC_API_KEY
 npm run dev                 # API :8787，界面 :5173
