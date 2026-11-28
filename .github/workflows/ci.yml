@@ -24,6 +24,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Secret scan
+        run: npm run check:secrets
       - name: Typecheck
         run: npm run typecheck
       - name: Tests

@@ -167,6 +167,10 @@ Issues and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md
 - [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-agent-core`, `pi-ai`, MIT) — the agent loop and model gateway.
 - Anthropic's [Building effective agents for always-on use](https://claude.com/resources/articles/building-always-on-agents) — the five primitives this architecture is built around.
 
+## Changelog
+
+Per-release changes: [`CHANGELOG.md`](CHANGELOG.md) (authoritative) · detailed Chinese notes: [`docs/releases.zh.md`](docs/releases.zh.md).
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).

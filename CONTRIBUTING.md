@@ -17,6 +17,7 @@ Node 24 is required (`node:sqlite`). The repository includes `.nvmrc`.
 Run the same gate CI runs:
 
 ```bash
+npm run check:secrets     # scans every tracked file for key-looking strings
 npm run typecheck
 npm test
 npm run build
@@ -31,7 +32,7 @@ npm run ui:smoke          # needs Chrome/Edge, CHROME_PATH if not in a default l
 - TypeScript strict, no `any` unless the boundary is genuinely untyped (Pi event payloads are the known case).
 - No new runtime dependency without a short justification in the pull request. The app deliberately keeps its dependency surface small.
 - Comments explain *why*, not *what*. If code and comment disagree, that is a bug.
-- Keep the bilingual documentation in sync: a user-visible change updates `README.md` and `README.zh.md`; a release updates `CHANGELOG.md` and `ReleaseNote.md`.
+- Keep the bilingual documentation in sync: a user-visible change updates `README.md` and `README.zh.md`; a release updates `CHANGELOG.md` (the authoritative list) and, when there is something worth explaining, `docs/releases.zh.md`.
 - The designer's rule for UI work is [`.claude/skills/design-review/SKILL.md`](.claude/skills/design-review/SKILL.md): measure, change the token, re-measure.
 
 ## Adding a tool

@@ -1,4 +1,8 @@
-# Release Notes
+# Release Notes（中文详细记录）
+
+> 权威、按版本维护的变更列表是 [`CHANGELOG.md`](../CHANGELOG.md)（英文，Keep a Changelog 格式）。
+> 本文件是中文的详细发布说明：保留每次发布的完整背景、验证方式和历史记录，内容比 CHANGELOG 更细。
+> 两者一起更新，但只有 CHANGELOG 是发布时的唯一清单。
 
 版本规则：`v0.x.y`（测试阶段 x 从 0 开始）。
 

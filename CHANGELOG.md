@@ -1,13 +1,14 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
-[semantic versioning](https://semver.org/). While the major version is 0, minor
-versions may include breaking changes; they are called out explicitly.
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [semantic versioning](https://semver.org/). While the major version is
+0, minor versions may include breaking changes; they are called out explicitly.
 
-Chinese release notes: [`ReleaseNote.md`](ReleaseNote.md).
+This file is the single authoritative release list. A longer Chinese write-up of
+each release (background, verification, screenshots) lives in
+[`docs/releases.zh.md`](docs/releases.zh.md).
 
-## [0.5.0] — 2026-11-28
+## 0.5.0 — 2026-11-28
 
 The release that makes the project publishable.
 
@@ -30,7 +31,7 @@ The release that makes the project publishable.
 
 - The 610 MB `vendor/pi` reference checkout is no longer tracked (4,765 of 4,978 files). It was never referenced by the build; the dependency is the npm package. The directory stays on disk, ignored.
 
-## [0.4.0] — 2026-11-28
+## 0.4.0 — 2026-11-28
 
 ### Added
 
@@ -56,7 +57,7 @@ The release that makes the project publishable.
 - 全部结果 / 收件箱 / 今日摘要 were unreachable from the UI despite existing as views.
 - "New chat" created an empty session on every click; empty sessions no longer appear.
 
-## [0.3.0] — 2026-11-28
+## 0.3.0 — 2026-11-28
 
 ### Added
 
@@ -64,7 +65,7 @@ The release that makes the project publishable.
 - Per-user API identity via `x-user`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`.
 - Structured logs, request ids, `/api/metrics`, `/api/ready`, graceful SIGINT/SIGTERM.
 
-## [0.2.0] — 2026-11-28
+## 0.2.0 — 2026-11-28
 
 ### Added
 
@@ -74,7 +75,7 @@ The release that makes the project publishable.
 - Per-run traces (`data/traces/<runId>.json`) and per-turn usage/cost in chat.
 - Tool gateway in the control plane: workers request tools over IPC, credentials stay in the parent.
 
-## [0.1.0] — 2026-11-25
+## 0.1.0 — 2026-11-25
 
 ### Added
 
@@ -84,8 +85,3 @@ The release that makes the project publishable.
 
 - State lived in one JSON file, timers were not durable, a crash left `running` tasks stuck, there was no memory layer and no budget.
 
-[0.5.0]: #050--2026-11-28
-[0.4.0]: #040--2026-11-28
-[0.3.0]: #030--2026-11-28
-[0.2.0]: #020--2026-11-28
-[0.1.0]: #010--2026-11-25

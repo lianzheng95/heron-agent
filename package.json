@@ -37,7 +37,8 @@
     "soak": "node scripts/soak-test.mjs",
     "ui:smoke": "node scripts/ui-smoke.mjs",
     "ui:scroll": "node scripts/ui-scroll-check.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json",
+    "check:secrets": "node scripts/check-secrets.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.6.0",

@@ -166,6 +166,10 @@ npm run ui:smoke    # Playwright 走遍所有视图，console error 即失败
 - [Pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-agent-core`、`pi-ai`，MIT）——agent 循环与模型网关。
 - Anthropic 的 [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)——本架构围绕的五个原语。
 
+## 变更记录
+
+每个版本的改动：[`CHANGELOG.md`](CHANGELOG.md)（权威清单）· 中文详细发布记录：[`docs/releases.zh.md`](docs/releases.zh.md)。
+
 ## 许可证
 
 MIT——见 [`LICENSE`](LICENSE)。

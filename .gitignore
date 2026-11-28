@@ -13,6 +13,14 @@ release/
 .env
 .env.*
 !.env.example
+*.pem
+*.p8
+*.pfx
+*.p12
+*.key
+*.keystore
+secrets/
+.secrets*
 
 # local data
 data/
@@ -20,7 +28,9 @@ data-*/
 *.db
 *.db-shm
 *.db-wal
+*.log
 logs/
+.cache/
 .desktop-profile/
 
 # reference checkouts (610MB, not part of the product)
