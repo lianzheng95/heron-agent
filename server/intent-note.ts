@@ -7,9 +7,13 @@ export function appendIntentLine(intent: string, text: string, max = 4_000): str
   const clean = text.replace(/\s+/g, " ").trim().slice(0, 300);
   if (!clean) return intent;
   if (intent.includes(clean)) return intent;
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 4_000;
   const line = `- 分组补充：${clean}`;
   const base = intent.trimEnd();
+  if (!base) return line.slice(0, limit);
   const next = `${base}\n${line}`;
-  if (next.length <= max) return next;
-  return `${base.slice(0, Math.max(0, max - line.length - 2))}\n${line}`;
+  if (next.length <= limit) return next;
+  if (line.length >= limit) return line.slice(0, limit);
+  const clippedBase = base.slice(0, Math.max(0, limit - line.length - 1)).trimEnd();
+  return clippedBase ? `${clippedBase}\n${line}` : line;
 }

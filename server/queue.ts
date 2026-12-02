@@ -2,8 +2,15 @@ import { nowIso, uid } from "./clock.js";
 import type { Store, TaskRow } from "./store.js";
 import type { RunRecord, Task, WorkerResult } from "./types.js";
 
-export const DEFAULT_LEASE_MS = Math.max(10_000, Number(process.env.LEASE_TTL_MS || 180_000));
-export const MAX_ATTEMPTS = Math.max(1, Number(process.env.TASK_MAX_ATTEMPTS || 3));
+function parseEnvInt(raw: string | undefined, fallback: number, min: number): number {
+  if (raw === undefined || raw.trim() === "") return Math.max(min, fallback);
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < min) return Math.max(min, fallback);
+  return Math.max(min, Math.floor(parsed));
+}
+
+export const DEFAULT_LEASE_MS = parseEnvInt(process.env.LEASE_TTL_MS, 180_000, 10_000);
+export const MAX_ATTEMPTS = parseEnvInt(process.env.TASK_MAX_ATTEMPTS, 3, 1);
 
 function leaseIso(now: Date, leaseMs: number): string {
   return new Date(now.getTime() + leaseMs).toISOString();
@@ -47,6 +54,7 @@ export function reconcileTasks(
         now.toISOString(),
         row.id,
       );
+      if (row.session_id) store.refreshSession(row.session_id);
       failed += 1;
       continue;
     }
@@ -54,6 +62,7 @@ export function reconcileTasks(
       "UPDATE tasks SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, started_at = NULL, run_id = NULL WHERE id = ?",
       row.id,
     );
+    if (row.session_id) store.refreshSession(row.session_id);
     requeued += 1;
   }
   return { requeued, failed };
@@ -126,6 +135,10 @@ export function completeTask(
   result: WorkerResult,
   now = new Date(),
 ): Task | undefined {
+  // Never let a late-arriving worker outcome resurrect a task the user already cancelled.
+  const current = store.getTask(taskId);
+  if (!current) return undefined;
+  if (current.status === "cancelled") return current;
   const patch: Partial<Task> = {
     leaseOwner: undefined,
     leaseExpiresAt: undefined,
@@ -218,7 +231,7 @@ export function queueStats(store: Store): { queued: number; running: number; fai
 }
 
 /** How long a rejected (not relevant) batch waits before the next attempt. */
-export const REJECT_RETRY_MS = Math.max(0, Number(process.env.REJECT_RETRY_MS || 60_000));
+export const REJECT_RETRY_MS = parseEnvInt(process.env.REJECT_RETRY_MS, 60_000, 0);
 
 /**
  * A precision filter rejects most candidates. Making a rejection consume the

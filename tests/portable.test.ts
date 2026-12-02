@@ -142,3 +142,64 @@ test("an imported bundle without sources still creates a monitor", () => {
     close(store, dir);
   }
 });
+
+test("import keeps webhook output and validates tool names", () => {
+  const { store, dir } = fixture();
+  try {
+    const original = store.addMonitor({
+      name: "webhook monitor",
+      intent: "i",
+      sourceIds: ["arxiv-ai"],
+      output: { channel: "webhook", notify: "approval", webhookUrl: "https://example.com/hook?token=abc" },
+      tools: ["web_fetch", "remember"],
+    });
+    const bundle = JSON.parse(JSON.stringify(buildMonitorBundle(store, original.id)));
+    const imported = importMonitorBundle(store, bundle);
+    assert.equal(imported.monitor.output?.channel, "webhook");
+    assert.equal(imported.monitor.output?.notify, "approval");
+    assert.equal(imported.monitor.output?.webhookUrl, "https://example.com/hook?token=abc");
+    assert.deepEqual(imported.monitor.tools, ["web_fetch", "remember"]);
+
+    assert.throws(
+      () => importMonitorBundle(store, { version: 1, monitor: { name: "x", intent: "y", output: { channel: "webhook" } }, sources: [] }),
+      /webhookUrl/,
+    );
+    assert.throws(
+      () => importMonitorBundle(store, { version: 1, monitor: { name: "x", intent: "y", tools: ["a"] }, sources: [] }),
+      /未知工具/,
+    );
+    const many = importMonitorBundle(store, {
+      version: 1,
+      monitor: { name: "many tools", intent: "y", tools: ["web_fetch", "remember", "read_file", "web_search", "list_files"] },
+      sources: [],
+    });
+    assert.equal(many.monitor.tools?.length, 4);
+  } finally {
+    close(store, dir);
+  }
+});
+
+test("import keeps a Feishu delivery chat and drops it when no chat is named", () => {
+  const { store, dir } = fixture();
+  try {
+    const original = store.addMonitor({
+      name: "feishu monitor",
+      intent: "i",
+      sourceIds: ["arxiv-ai"],
+      output: { channel: "feishu", notify: "always", chatId: "oc_123" },
+    });
+    const bundle = JSON.parse(JSON.stringify(buildMonitorBundle(store, original.id)));
+    const imported = importMonitorBundle(store, bundle);
+    assert.equal(imported.monitor.output?.channel, "feishu");
+    assert.equal(imported.monitor.output?.chatId, "oc_123");
+
+    const local = importMonitorBundle(store, {
+      version: 1,
+      monitor: { name: "no chat", intent: "y", output: { channel: "feishu", notify: "always" } },
+      sources: [],
+    });
+    assert.equal(local.monitor.output?.channel, "local");
+  } finally {
+    close(store, dir);
+  }
+});

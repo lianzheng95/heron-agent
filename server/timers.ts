@@ -22,6 +22,24 @@ interface TimerRow {
   missed_count: number;
 }
 
+function parsePayload(raw: string | null): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeIntervalMs(raw: unknown, fallback = 45_000): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1_000) return fallback;
+  return Math.floor(parsed);
+}
+
 function timerFromRow(row: TimerRow): TimerRecord {
   return {
     id: row.id,
@@ -30,7 +48,7 @@ function timerFromRow(row: TimerRow): TimerRecord {
     fireAt: row.fire_at,
     intervalMs: row.interval_ms ?? undefined,
     jitterMs: row.jitter_ms ?? 0,
-    payload: row.payload_json ? (JSON.parse(row.payload_json) as Record<string, unknown>) : undefined,
+    payload: parsePayload(row.payload_json),
     status: row.status as TimerRecord["status"],
     createdAt: row.created_at,
     lastFiredAt: row.last_fired_at ?? undefined,
@@ -70,14 +88,18 @@ export function getTimerByKey(store: Store, key: string): TimerRecord | undefine
 export function ensureSourceTimers(
   store: Store,
   now = new Date(),
-  intervalMs = Number(process.env.POLL_INTERVAL_MS || 45_000),
+  intervalMs = normalizeIntervalMs(process.env.POLL_INTERVAL_MS, 45_000),
+  options: { isSourceEnabled?: (type: Source["type"]) => boolean } = {},
 ): { added: number; removed: number; kept: number } {
+  const safeIntervalMs = normalizeIntervalMs(intervalMs, 45_000);
   const desired = new Set<string>();
   for (const monitor of store.listMonitors()) {
     if (!monitor.enabled) continue;
     for (const sourceId of monitor.sourceIds) {
       const source = store.getSource(sourceId);
-      if (source && !isPushSourceType(source.type)) desired.add(sourceId);
+      if (source && !isPushSourceType(source.type) && (options.isSourceEnabled?.(source.type) ?? true)) {
+        desired.add(sourceId);
+      }
     }
   }
 
@@ -103,8 +125,8 @@ export function ensureSourceTimers(
       uid("tmr"),
       key,
       now.toISOString(),
-      intervalMs,
-      jitterFor(key, intervalMs),
+      safeIntervalMs,
+      jitterFor(key, safeIntervalMs),
       nowIso(now),
     );
     added += 1;
@@ -167,13 +189,17 @@ export function markTimerFired(
     return { ...timer, status: "done", lastFiredAt: now.toISOString(), firedCount };
   }
 
-  const elapsed = Math.max(0, now.getTime() - Date.parse(timer.fireAt));
-  const missed = Math.max(0, Math.floor(elapsed / timer.intervalMs));
+  const safeInterval = normalizeIntervalMs(timer.intervalMs, 45_000);
+  const fireMs = Date.parse(timer.fireAt);
+  const elapsed = Number.isFinite(fireMs) ? Math.max(0, now.getTime() - fireMs) : 0;
+  const missed = Math.max(0, Math.floor(elapsed / safeInterval));
 
-  const failures = options.failed ? Math.max(1, options.failureCount ?? 1) : 0;
+  const rawFailures = Number(options.failureCount);
+  const failures = options.failed ? Math.max(1, Number.isFinite(rawFailures) ? Math.floor(rawFailures) : 1) : 0;
   const multiplier = failures ? Math.min(2 ** Math.min(failures - 1, 5), 32) : 1;
-  const delay = Math.min(timer.intervalMs * multiplier, MAX_BACKOFF_MS);
-  const next = new Date(now.getTime() + delay + timer.jitterMs).toISOString();
+  const delay = Math.min(safeInterval * multiplier, MAX_BACKOFF_MS);
+  const safeJitter = Number.isFinite(timer.jitterMs) && timer.jitterMs > 0 ? timer.jitterMs : 0;
+  const next = new Date(now.getTime() + delay + safeJitter).toISOString();
 
   store.db.run(
     "UPDATE timers SET fire_at = ?, last_fired_at = ?, fired_count = ?, missed_count = missed_count + ? WHERE id = ?",
@@ -191,7 +217,11 @@ export function scheduleFollowup(
   input: { key: string; fireAt: string | Date; payload?: Record<string, unknown> },
   now = new Date(),
 ): TimerRecord {
-  const fireAt = input.fireAt instanceof Date ? input.fireAt.toISOString() : input.fireAt;
+  const parsedDate = input.fireAt instanceof Date ? input.fireAt : new Date(input.fireAt);
+  if (!Number.isFinite(parsedDate.getTime())) {
+    throw new Error("followup fireAt 必须是有效的日期时间");
+  }
+  const fireAt = parsedDate.toISOString();
   store.db.run(
     `INSERT INTO timers (id, kind, key, fire_at, interval_ms, jitter_ms, payload_json, status, created_at)
      VALUES (?, 'followup', ?, ?, NULL, 0, ?, 'active', ?)

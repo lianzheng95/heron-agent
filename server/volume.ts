@@ -24,7 +24,16 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
  * are kept for monitors created before v0.2.
  */
 export function defaultVolumePolicy(sourceIds: string[], sources: Source[]): VolumePolicy {
-  const highFrequency = sources.some((source) => sourceIds.includes(source.id) && source.type === "arxiv");
+  const highFrequency = sources.some(
+    (source) =>
+      sourceIds.includes(source.id) &&
+      (source.type === "arxiv" ||
+        source.type === "hackernews" ||
+        source.type === "huggingface" ||
+        source.type === "reddit" ||
+        source.type === "v2ex" ||
+        source.type === "scholar_feeds"),
+  );
   return {
     mode: highFrequency ? "continuous" : "immediate",
     minIntervalMinutes: highFrequency ? 60 : 5,
@@ -88,12 +97,15 @@ export function isBatchDue(monitor: Monitor, now: Date): boolean {
   return now.getTime() - last >= monitor.volume.minIntervalMinutes * 60_000;
 }
 
+function pendingTimestamp(item: PendingItem): number {
+  const published = item.publishedAt ? Date.parse(item.publishedAt) : Number.NaN;
+  if (Number.isFinite(published)) return published;
+  const discovered = item.discoveredAt ? Date.parse(item.discoveredAt) : Number.NaN;
+  return Number.isFinite(discovered) ? discovered : 0;
+}
+
 export function rankPending(items: PendingItem[]): PendingItem[] {
-  return [...items].sort((left, right) => {
-    const leftTime = Date.parse(left.publishedAt ?? left.discoveredAt) || 0;
-    const rightTime = Date.parse(right.publishedAt ?? right.discoveredAt) || 0;
-    return rightTime - leftTime;
-  });
+  return [...items].sort((left, right) => pendingTimestamp(right) - pendingTimestamp(left));
 }
 
 /**

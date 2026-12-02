@@ -1,7 +1,8 @@
 # Heron — 架构设计
 
-> 状态：与 v0.6.0 代码一致。工具与边界的当前实现见 [`capability-catalog.md`](./capability-catalog.md)。
+> 状态：设计基线（2026-11-25）+ v0.7 实现补充（见 §18）。工具与边界的当前实现见 [`capability-catalog.md`](./capability-catalog.md)；插件清单见 [`sources.md`](./sources.md)。
 > 核心模型：**控制面常驻，任务面由时间唤起；独立 worker + CapabilityBundle；Source 只定义来源与工具；Chat 创建 Monitor；Event Box 关联历史任务；L0 用户画像。**
+> v0.7 起：**能力全部插件化**（每个插件一个来源/通道/工具集/常驻循环，可热插拔）；worker 只拿到自己那条任务所用插件的工具与提示词；L0 画像文件为 `memory/USER.md`；新增「定时询问」与「自进化（training-free RSI）」。
 
 ---
 
@@ -315,7 +316,7 @@ interface MonitorConfig {
 |---|---|---|---|
 | **L0 用户画像** | `USER.md`：身份、角色、专业、长期目标、稳定偏好 | **所有 session** | ≤1k tokens |
 | **L1 关注偏好** | `INTERESTS.md`：领域、质量标准、语言/长度、来源偏好 | **所有 session** | ≤1k tokens |
-| **L2 Source 切片** | `source/<sourceId>/PROFILE.md` + 笔记索引 | 仅该 source | ≤1k tokens |
+| **L2 Source 切片** | `source/<sourceId>/USER.md` + 笔记索引 | 仅该 source | ≤1k tokens |
 | **L3 任务上下文** | 当前 Task Item + 相关任务摘要/资料 | 当前 session | 按需 |
 | **L4 深层记忆** | 完整笔记/历史摘要 | 不自动注入；`memory.search/read` | 按需 |
 
@@ -620,3 +621,48 @@ Scheduler tick（15s）
 4. 相关任务注入条数（建议 3 条）与检索策略（URL/ID + FTS + 关键词）
 5. L0 profileNotes 的自动写入阈值与用户确认策略
 6. v1 首批 Source/Tool：arxiv + rss + citations + github code；openreview/hf 后续？
+
+---
+
+## 18. v0.7 实现补充（与代码一致）
+
+### 18.1 插件化（替代原 §6 的 Plugin Host 规划）
+
+原设计把插件当成「待建设的 Plugin Host」。v0.7 直接落地为**进程内 SDK + 清单**：
+
+```ts
+PluginManifest = {
+  id, name, description, icon, category, version, defaultEnabled, locked?,
+  fields[],                      // 插件级配置（凭据/目录/间隔），secret 不回传
+  source?: { types[], observe, sourceFields[], fetch },
+  tools[],                       // 元数据 + 可选 execute（来源类插件的工具）
+  workerInstructions?, chatHint?,
+  test?, onTick?, onConfigChanged?
+}
+```
+
+- **状态**：`config.json` 的 `plugins[id] = { enabled, config, tools }`；`PluginService` 每次调用现读，因此开关/改配置**无需重启**（热插拔）。
+- **来源**：`Source.type` 由插件注册表反查；轮询走 `PluginService.fetchSource`（停用即停观测），推送入口 `/api/hooks/:sourceId` 同样检查插件开关。
+- **工具**：worker 不再硬编码工具定义；控制面解析 `allowedTools`（已启用插件 ∩ Monitor 收窄 ∩ 工具级开关）与 `toolSpecs` 下发给 worker，调用仍经 Tool Gateway（凭据、审计、预算、SSRF 不变）。
+- **上下文隔离**：`workerInstructionsFor(sourceType, tools)` 只拼接来源插件（及提供该 bundle 工具且有提示词片段的插件）的片段；能力类插件通常不提供片段。于是「微信 worker」看不到「支付宝/飞书」的系统指令。
+- **UI**：左侧「插件」页 = 目录 + 开关 + 配置 + 测试连接 + 添加来源 + 逐工具权限。后端接口见 `docs/plugins.md`。
+
+现有插件（11 个）：core、arxiv、rss、calendar、wechat、alipay、webhook、feishu、web、research、evolution。
+
+### 18.2 定时询问（画像）
+
+- 配置文件：`memory/USER.md`（五维；旧 `PROFILE.md` 首读迁移）。
+- 每 K 轮用户发言（默认 5）一次小模型调用，生成 3 选项选择题；失败用模板兜底；问题**持久化在聊天消息上**（`chat_messages.probe_json`，schema v13），聊天 SSE 在回答后发 `probe` 事件。
+- 答案写入 `USER.md` 对应维度；「跳过」只跳过本次，「关闭询问」把整个功能置为关闭；设置页可重开并改 K。
+- 首次出现显示用途说明（`noticeSeenAt` 只提示一次）。
+- 详细：[`profile-probe.md`](./profile-probe.md)。
+
+### 18.3 自进化（training-free RSI）
+
+- 常驻插件 `evolution`，默认开启；`onTick` 只做节奏判断并后台启动，避免阻塞控制面 tick。
+- 一轮：`web_search`/`arxiv_search` 调研 → `git stash create` 基线 → 隔离 `worktree + evolution/<id>` 分支上模型实验（repo_read/write/grep、run_tests、propose_change）→ 提交并生成 diff/证据 → 存提案。
+- **合入是唯一触碰主工作区的路径**：`git apply --check` → `git apply --3way`；冲突列文件、不写坏文件、可解决后重批。批量合入按序、冲突单独报告。
+- 每一次探索都有 `baseCommit/branch/commit` 记录；失败探索删除 worktree 与分支，成功提案保留分支与 diff，便于多提案并存与冲突处理。
+- 配置（间隔/上限/关键词）在插件页；数据在 `data/users/<name>/evolution/`。
+- 详细：[`evolution.md`](./evolution.md)。
+

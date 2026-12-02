@@ -22,15 +22,20 @@ export function countChars(text: string): number {
   return Array.from(text).length;
 }
 
+function resolveSummaryLimit(maxChars: number): number {
+  return Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : SUMMARY_HARD_LIMIT;
+}
+
 export function validateSummary(
   summary: string,
   maxChars = SUMMARY_HARD_LIMIT,
 ): { ok: true; summary: string } | { ok: false; error: string } {
   const trimmed = summary.trim();
   if (!trimmed) return { ok: false, error: "summary 不能为空" };
+  const limit = resolveSummaryLimit(maxChars);
   const length = countChars(trimmed);
-  if (length > maxChars) {
-    return { ok: false, error: `summary 超过 ${maxChars} 字（当前 ${length} 字），请压缩后重试` };
+  if (length > limit) {
+    return { ok: false, error: `summary 超过 ${limit} 字（当前 ${length} 字），请压缩后重试` };
   }
   return { ok: true, summary: trimmed };
 }
@@ -38,9 +43,10 @@ export function validateSummary(
 export function clampSummary(summary: string, maxChars = SUMMARY_HARD_LIMIT): string {
   const trimmed = summary.trim();
   if (!trimmed) return "";
+  const limit = resolveSummaryLimit(maxChars);
   const chars = Array.from(trimmed);
-  if (chars.length <= maxChars) return trimmed;
-  return `${chars.slice(0, Math.max(0, maxChars - 1)).join("")}…`;
+  if (chars.length <= limit) return trimmed;
+  return `${chars.slice(0, Math.max(0, limit - 1)).join("")}…`;
 }
 
 /**
@@ -61,16 +67,17 @@ export function summaryLimitFromIntent(intent: string | undefined): number | und
 
 export function channelLabel(output: MonitorOutput | undefined): string {
   const channel = output?.channel ?? "local";
-  return channel === "webhook" ? "webhook 通道（Slack/飞书/钉钉）" : "应用内任务列表";
+  if (channel === "feishu") return "飞书会话";
+  return channel === "webhook" ? "webhook 通道（Slack 等）" : "应用内任务列表";
 }
 
 export function deliveryLabel(output: MonitorOutput | undefined): string {
   if (output?.notify === "approval") return "发送前需要你在 Ops 面板审批";
-  return output?.channel === "webhook" ? "自动发送，不经过审批" : "自动发布到应用内任务列表";
+  return output?.channel === "webhook" || output?.channel === "feishu" ? "自动发送，不经过审批" : "自动发布到应用内任务列表";
 }
 
 export function toolListLabel(tools: string[] | undefined): string {
-  return tools?.length ? tools.join("、") : "全部只读工具（web_fetch、citations_lookup、github_search_code）";
+  return tools?.length ? tools.join("、") : "全部已启用插件的工具";
 }
 
 /**
@@ -88,7 +95,12 @@ export function describeMonitor(monitor: Monitor, sources: Array<{ id: string; n
       : monitor.volume.mode === "immediate"
         ? "每来一条都会处理"
         : `每 ${monitor.volume.minIntervalMinutes} 分钟最多处理 ${monitor.volume.topK} 条`;
-  const delivery = monitor.output?.channel === "webhook" ? "会发到你配置的 webhook" : "会进应用内的结果列表";
+  const delivery =
+    monitor.output?.channel === "feishu"
+      ? "会发到你指定的飞书会话"
+      : monitor.output?.channel === "webhook"
+        ? "会发到你配置的 webhook"
+        : "会进应用内的结果列表";
   const approval = monitor.output?.notify === "approval" ? "，发送前需要你点一下批准" : "，不需要逐条审批";
   const pending = monitor.pending?.length
     ? `现在还有 ${monitor.pending.length} 条排着队等处理。`
@@ -108,6 +120,8 @@ export interface TaskPromptOptions {
   monitor?: Monitor;
   source: { name: string; type: string };
   memory?: MemoryPack;
+  /** Who the result is written for; named owner makes the voice consistent. */
+  owner?: { name?: string; aliases?: string[]; timezone?: string };
   /** The user's own instruction for a one-off or scheduled task (no Monitor). */
   instruction?: string;
   /** Recent finished items for the same monitor, used for near-duplicate checks. */
@@ -141,6 +155,7 @@ export function taskSystemPrompt(
     : { monitor: monitorOrOptions, source: sourceArg!, memory: memoryArg };
 
   const { monitor, source, memory, recent, instruction } = options;
+  const owner = options.owner;
   const limit = options.maxSummaryChars ?? monitor?.maxSummaryChars;
 
   const lines = [
@@ -149,6 +164,7 @@ export function taskSystemPrompt(
       : "你是 Heron 的执行器。这次只处理一条内容，服务于下面这个关注任务。",
     "",
     `来源：${source.name}（${source.type}）`,
+    ...(owner?.name?.trim() ? [`服务对象：${owner.name.trim()}（唯一主人，结果写给他看）`] : []),
     instruction
       ? "任务：用户直接交代（没有关联关注任务）"
       : `关注任务：${monitor ? monitor.name : "（手动任务，没有关联关注任务）"}`,
@@ -204,7 +220,7 @@ export function taskSystemPrompt(
   }
 
   if (memory?.text) {
-    lines.push("", "关于用户（长期记忆，来自 PROFILE.md）：", memory.text);
+    lines.push("", "关于用户（长期记忆，来自 USER.md）：", memory.text);
   }
 
   return lines.join("\n");

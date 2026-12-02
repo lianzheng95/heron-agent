@@ -14,17 +14,24 @@ const PRICES_PER_MILLION: Record<string, { input: number; output: number }> = {
 
 const FALLBACK_PRICE = { input: 1, output: 5 };
 
+function parseBoundedNumber(raw: string | undefined, fallback: number, min: number): number {
+  if (raw === undefined || raw.trim() === "") return Math.max(min, fallback);
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return Math.max(min, fallback);
+  return Math.max(min, parsed);
+}
+
 export const DEFAULT_BUDGET: RunBudgetLimits = {
-  maxSteps: Math.max(1, Number(process.env.RUN_MAX_STEPS || 8)),
-  maxCostUsd: Math.max(0.001, Number(process.env.RUN_MAX_COST_USD || 0.05)),
-  maxRuntimeMs: Math.max(5_000, Number(process.env.RUN_MAX_RUNTIME_MS || 115_000)),
+  maxSteps: parseBoundedNumber(process.env.RUN_MAX_STEPS, 8, 1),
+  maxCostUsd: parseBoundedNumber(process.env.RUN_MAX_COST_USD, 0.05, 0.001),
+  maxRuntimeMs: parseBoundedNumber(process.env.RUN_MAX_RUNTIME_MS, 115_000, 5_000),
 };
 
 export function budgetFromEnv(env: NodeJS.ProcessEnv = process.env): RunBudgetLimits {
   return {
-    maxSteps: Math.max(1, Number(env.RUN_MAX_STEPS || DEFAULT_BUDGET.maxSteps)),
-    maxCostUsd: Math.max(0.001, Number(env.RUN_MAX_COST_USD || DEFAULT_BUDGET.maxCostUsd)),
-    maxRuntimeMs: Math.max(5_000, Number(env.RUN_MAX_RUNTIME_MS || DEFAULT_BUDGET.maxRuntimeMs)),
+    maxSteps: parseBoundedNumber(env.RUN_MAX_STEPS, DEFAULT_BUDGET.maxSteps, 1),
+    maxCostUsd: parseBoundedNumber(env.RUN_MAX_COST_USD, DEFAULT_BUDGET.maxCostUsd, 0.001),
+    maxRuntimeMs: parseBoundedNumber(env.RUN_MAX_RUNTIME_MS, DEFAULT_BUDGET.maxRuntimeMs, 5_000),
   };
 }
 

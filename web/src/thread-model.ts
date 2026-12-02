@@ -54,23 +54,20 @@ export function savedTasks(tasks: Task[]): Task[] {
 
 export type SavedSort = "manual" | "recent" | "oldest" | "monitor";
 
+function savedStampOf(task: Task): number {
+  const parsed = Date.parse(task.bookmarkedAt ?? task.finishedAt ?? task.createdAt);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /** Saved-view ordering; manual uses the persisted rank (0 = unranked, last). */
 export function sortSaved(tasks: Task[], mode: SavedSort = "manual"): Task[] {
   const finishedDesc = (left: Task, right: Task) => stampOf(right) - stampOf(left);
   const list = [...tasks];
   switch (mode) {
     case "recent":
-      return list.sort(
-        (left, right) =>
-          Date.parse(right.bookmarkedAt ?? right.finishedAt ?? right.createdAt) -
-          Date.parse(left.bookmarkedAt ?? left.finishedAt ?? left.createdAt),
-      );
+      return list.sort((left, right) => savedStampOf(right) - savedStampOf(left));
     case "oldest":
-      return list.sort(
-        (left, right) =>
-          Date.parse(left.bookmarkedAt ?? left.finishedAt ?? left.createdAt) -
-          Date.parse(right.bookmarkedAt ?? right.finishedAt ?? right.createdAt),
-      );
+      return list.sort((left, right) => savedStampOf(left) - savedStampOf(right));
     case "monitor":
       return list.sort(
         (left, right) =>
@@ -92,6 +89,18 @@ export function discussedTaskIds(messages: Array<{ text: string }>): Set<string>
     for (const match of message.text.matchAll(/结果 ID：([A-Za-z0-9_-]+)/g)) ids.add(match[1]);
   }
   return ids;
+}
+
+/** Map taskId -> latest chatSessionId where that task was discussed. */
+export function discussedTaskSessions(messages: Array<{ text: string; sessionId?: string }>): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const message of messages) {
+    if (!message.sessionId) continue;
+    for (const match of message.text.matchAll(/结果 ID：([A-Za-z0-9_-]+)/g)) {
+      map.set(match[1], message.sessionId);
+    }
+  }
+  return map;
 }
 
 export interface ChatLike {
@@ -144,11 +153,15 @@ export function appendIntentNote(intent: string, note: string, max = 2_000): str
   const clean = note.replace(/\s+/g, " ").trim().slice(0, 200);
   if (!clean) return intent;
   if (intent.includes(clean)) return intent;
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 2_000;
   const line = `- 对话补充：${clean}`;
   const base = intent.trimEnd();
+  if (!base) return line.slice(0, limit);
   const next = `${base}\n${line}`;
-  if (next.length <= max) return next;
-  return `${base.slice(0, Math.max(0, max - line.length - 2))}\n${line}`;
+  if (next.length <= limit) return next;
+  if (line.length >= limit) return line.slice(0, limit);
+  const clippedBase = base.slice(0, Math.max(0, limit - line.length - 1)).trimEnd();
+  return clippedBase ? `${clippedBase}\n${line}` : line;
 }
 
 function grams(text: string, size = 3): Set<string> {
@@ -187,9 +200,11 @@ export interface ResultCluster {
 export function clusterTasks(tasks: Task[], threshold = 0.5): ResultCluster[] {
   const clusters: ResultCluster[] = [];
   for (const task of tasks) {
+    const extId = task.externalId.trim();
     const existing = clusters.find(
       (cluster) =>
-        cluster.items[0].externalId === task.externalId || titleSimilarity(cluster.title, task.title) >= threshold,
+        (Boolean(extId) && cluster.items[0].externalId.trim() === extId) ||
+        titleSimilarity(cluster.title, task.title) >= threshold,
     );
     if (existing) {
       existing.items.push(task);
@@ -232,4 +247,24 @@ export function groupTasksByDay(tasks: Task[], now = new Date()): DayGroup[] {
   }
 
   return [...groups.values()];
+}
+
+/**
+ * Decide whether a periodic `/api/bootstrap` refresh should replace the
+ * in-memory chat transcript. Bootstrap always returns the latest session's
+ * persisted messages, so overwriting unconditionally destroys older opened
+ * sessions, blank "New Chat" drafts, and local slash-command output.
+ */
+export function shouldSyncBootstrapChat(options: {
+  streaming: boolean;
+  pendingNewChat: boolean;
+  hasLocalSlash: boolean;
+  activeSessionId?: string;
+  bootstrapSessionId?: string;
+}): boolean {
+  if (options.streaming || options.pendingNewChat || options.hasLocalSlash) return false;
+  if (options.activeSessionId && options.activeSessionId !== options.bootstrapSessionId) {
+    return false;
+  }
+  return true;
 }

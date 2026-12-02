@@ -251,3 +251,51 @@ test("a failing webhook delivery is retried and then marked failed", async () =>
     close(store, dir);
   }
 });
+
+test("a Feishu result replies in the thread of the message that triggered it", async () => {
+  const { store, dir, monitorId } = fixture();
+  try {
+    store.updateMonitor(monitorId, {
+      output: { channel: "feishu", notify: "always", chatId: "oc_9" },
+    });
+    const now = new Date("2026-11-26T10:00:00.000Z");
+    const message = recordTaskResult(store, doneTask(store, monitorId, "om_abc123", "扫雷小游戏可以这样写"), {
+      now,
+      windowMs: 0,
+    });
+    assert.equal(message?.channel, "feishu");
+    assert.equal(message?.target, "oc_9");
+    assert.equal(message?.replyTo, "om_abc123", "the outbox remembers which message to answer");
+
+    const sent: Array<{ channel: string; target?: string; replyTo?: string }> = [];
+    await drainOutbox(
+      store,
+      {
+        send(item) {
+          sent.push({ channel: item.channel, target: item.target, replyTo: item.replyTo });
+        },
+      } as Notifier,
+      { now: new Date(now.getTime() + 1000), windowMs: 0 },
+    );
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].replyTo, "om_abc123", "delivery asks for a threaded reply");
+  } finally {
+    close(store, dir);
+  }
+});
+
+test("non-Feishu sources never set a reply target", () => {
+  const { store, dir, monitorId } = fixture();
+  try {
+    store.updateMonitor(monitorId, {
+      output: { channel: "feishu", notify: "always", chatId: "oc_9" },
+    });
+    const message = recordTaskResult(store, doneTask(store, monitorId, "arxiv:2611.00001", "论文摘要"), {
+      now: new Date("2026-11-26T10:00:00.000Z"),
+      windowMs: 0,
+    });
+    assert.equal(message?.replyTo, undefined, "only Feishu message ids become reply targets");
+  } finally {
+    close(store, dir);
+  }
+});

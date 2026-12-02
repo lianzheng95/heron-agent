@@ -5,8 +5,49 @@ const FETCH_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
 const MAX_BYTES = 512 * 1024;
 
+function unwrapIp(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+}
+
+/** Expand a compressed IPv6 address into 8 numeric 16-bit groups, or undefined if invalid. */
+function expandIpv6(ip: string): number[] | undefined {
+  const clean = ip.toLowerCase().split("%")[0] ?? "";
+  if (!clean.includes(":")) return undefined;
+  const halves = clean.split("::");
+  if (halves.length > 2) return undefined;
+
+  const parsePart = (part: string): number[] | undefined => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token.includes(".")) {
+        // Dotted-quad IPv4 tail only allowed at the end.
+        if (index !== tokens.length - 1 || !net.isIPv4(token)) return undefined;
+        const octets = token.split(".").map(Number);
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return undefined;
+        out.push(Number.parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (!left || !right) return undefined;
+  if (halves.length === 1) return left.length === 8 ? left : undefined;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return undefined;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
 /** Reject loopback, link-local, private, CGNAT, multicast and metadata ranges. */
-export function isPrivateIp(ip: string): boolean {
+export function isPrivateIp(rawIp: string): boolean {
+  const ip = unwrapIp(rawIp);
   if (net.isIPv4(ip)) {
     const parts = ip.split(".").map(Number);
     const [a, b] = parts;
@@ -22,10 +63,22 @@ export function isPrivateIp(ip: string): boolean {
       a >= 224
     );
   }
-  const normalized = ip.toLowerCase();
-  if (normalized === "::" || normalized === "::1") return true;
-  if (normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-  if (normalized.startsWith("::ffff:")) return isPrivateIp(normalized.slice(7));
+  const groups = expandIpv6(ip);
+  if (!groups) return false;
+  const isZeroPrefix = groups.slice(0, 6).every((g) => g === 0);
+  // :: (unspecified) and ::1 (loopback)
+  if (isZeroPrefix && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
+  // ::ffff:0:0/96 (IPv4-mapped IPv6, both dotted and hex forms like ::ffff:7f00:1 or ::ffff:a9fe:a9fe)
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    const ipv4 = `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+    return isPrivateIp(ipv4);
+  }
+  const first = groups[0];
+  // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast)
+  if ((first & 0xfe00) === 0xfc00) return true;
+  if ((first & 0xffc0) === 0xfe80) return true;
+  if ((first & 0xffc0) === 0xfec0) return true;
+  if ((first & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -55,8 +108,9 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
   }
   if (isBlockedHostname(url.hostname)) throw new SafeFetchError("拒绝访问本地/内部地址");
 
-  if (net.isIP(url.hostname)) {
-    if (isPrivateIp(url.hostname)) throw new SafeFetchError("拒绝访问本地/私网地址");
+  const literalHost = unwrapIp(url.hostname);
+  if (net.isIP(literalHost)) {
+    if (isPrivateIp(literalHost)) throw new SafeFetchError("拒绝访问本地/私网地址");
     return url;
   }
 
@@ -86,6 +140,7 @@ export async function safeFetchText(raw: string): Promise<{ text: string; finalU
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
+      await response.body?.cancel?.().catch(() => undefined);
       if (!location) throw new SafeFetchError(`重定向缺少 Location（HTTP ${response.status}）`);
       url = await assertPublicUrl(new URL(location, url).toString());
       continue;
@@ -130,6 +185,7 @@ export async function safePostJson(raw: string, body: unknown): Promise<void> {
     });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
+      await response.body?.cancel?.().catch(() => undefined);
       if (!location) throw new SafeFetchError(`重定向缺少 Location（HTTP ${response.status}）`);
       url = await assertPublicUrl(new URL(location, url).toString());
       continue;

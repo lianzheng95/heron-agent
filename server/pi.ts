@@ -1,10 +1,14 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { Model } from "@earendil-works/pi-ai";
-import type { AppState, Monitor, Schedule, ScheduleFrequency, Source, SourceConfig, SourceType, Task } from "./types.js";
+import type { AccountRecord, AppState, Monitor, OwnerProfile, Schedule, ScheduleFrequency, Source, SourceConfig, SourceType, Task, WorkerToolSpec } from "./types.js";
+import { ownerPromptLine } from "./identity.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
 import { safeFetchText, stripHtml } from "./net.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
+import { GATEWAY_TOOLS } from "./gateway.js";
+import { BUILTIN_PLUGINS, pluginForSourceType, pluginSourceTypes } from "./plugins/registry.js";
+import { buildPluginSourceConfig } from "./plugins/source-config.js";
 import { getProvider, providerModels } from "./providers.js";
 import { formatVolumePolicy } from "./volume.js";
 import { createWebhookSecret, webhookEndpoint } from "./webhook.js";
@@ -79,6 +83,32 @@ export interface ChatToolContext {
   ): { outcome: "written" | "duplicate" | "superseded"; matchedText?: string };
   /** Run a gateway tool in the control plane (same guards as background runs). */
   runGatewayTool?(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /**
+   * Enabled plugin tool definitions resolved by the control plane. When set,
+   * chat dynamically exposes exactly the enabled plugin tools (Calendar, WeChat,
+   * Alipay, Feishu, Web, Research, etc.) and omits disabled plugins' tools.
+   */
+  pluginTools?: WorkerToolSpec[];
+  /** Feishu capability state, for "is it configured / is it connected" questions. */
+  feishuStatus?(): {
+    configured: boolean;
+    appId?: string;
+    hasSecret: boolean;
+    defaultChatId?: string;
+    transport: "ws" | "poll" | "off";
+    mode: "auto" | "ws" | "poll";
+    connected: boolean;
+    lastEventAt?: string;
+    lastError?: string;
+    chats: number;
+  };
+  /** Store the non-secret half of the Feishu config; the secret stays in Settings. */
+  feishuConfigure?(patch: {
+    appId?: string;
+    defaultChatId?: string;
+    mode?: "auto" | "ws" | "poll";
+    watchEnabled?: boolean;
+  }): { configured: boolean; hasSecret: boolean };
   /** Queue one piece of work with its own instruction, without a Monitor. */
   createTask?(input: { instruction: string; url?: string }): Task;
   addSchedule?(input: {
@@ -90,6 +120,8 @@ export interface ChatToolContext {
   listSchedules?(): Schedule[];
   removeSchedule?(id: string): boolean;
   updateProfile(dimension: string, mode: "append" | "replace", content: string): string;
+  /** Recall relevant Memory RSI entries (exact + hybrid semantic) for live Q&A. */
+  recallMemory?(query: string, limit?: number): Array<{ layer: string; dimension: string; content: string; score: number }>;
   listInbox?(query: { limit?: number; status?: "new" | "routed" | "ignored" }): {
     events: Array<{ id: string; sourceId: string; title: string; url: string; status: string; receivedAt: string }>;
     total: number;
@@ -111,7 +143,10 @@ export interface ChatToolContext {
     }>;
   };
   buildDigest(date?: string): string;
+  buildWeekly?(weeksAgo?: number): string;
   getTask(id: string): Task | undefined;
+  /** Resolve the active user's API key per provider without relying on global process.env. */
+  apiKeyFor?(provider: string): string | undefined;
 }
 
 function summarizeState(state: AppState): string {
@@ -128,8 +163,16 @@ function summarizeState(state: AppState): string {
 export interface ChatPromptExtras {
   /** Rendered long-term profile (already trimmed to its budget). */
   profile?: string;
+  /** Recalled Memory RSI context for the current turn (exact boundaries + hybrid semantic hits). */
+  recalledMemory?: string;
+  /** Who this instance serves; empty until the owner is named. */
+  owner?: OwnerProfile;
+  /** Local account, used when the owner has no Heron-level name yet. */
+  account?: AccountRecord;
   /** Recent turns of this conversation, oldest first, already clipped. */
   recent?: Array<{ role: "user" | "assistant"; text: string; at?: string }>;
+  /** One short line per enabled plugin, so the assistant knows what it can do. */
+  pluginHints?: string[];
   /** Local time the turn starts; the model cannot resolve "上周" without it. */
   now?: Date;
 }
@@ -144,11 +187,20 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
   const now = extras.now ?? new Date();
   const recent = (extras.recent ?? []).filter((item) => item.text.trim());
   const memoryBlock = extras.profile?.trim()
-    ? [`关于他的长期记忆（PROFILE.md，跨会话有效）：`, extras.profile.trim()].join("\n")
+    ? [`关于他的长期记忆（USER.md，跨会话有效）：`, extras.profile.trim()].join("\n")
     : "关于他的长期记忆：还没有记录。只有他明确说出稳定的事实时，才用 update_profile 记一条。";
+  const rsiBlock = extras.recalledMemory?.trim()
+    ? `\n\n与本轮相关的动态记忆召回（Memory RSI，按精确边界+语义混合排序）：\n${extras.recalledMemory.trim()}`
+    : "";
+  const owner = extras.owner;
+  const ownerBlock = owner?.name?.trim() || extras.account?.username
+    ? ownerPromptLine(extras.account, owner)
+    : "你还不知道主人怎么称呼自己。他第一次说名字或称呼时，用 update_profile 记到 identity 维度，之后一直这么叫他。";
   return [
     "你是 Heron，一个长期住在用户电脑里的助理：替他关注几个信息源，挑出值得看的，把结果讲清楚。",
     "你同时负责对话，并管理他的关注任务（Monitor）。",
+    "",
+    ownerBlock,
     "",
     "说话方式（最重要）：",
     "- 像同事发消息：先给结论，再给最少必要的解释。不要客服腔，也不要产品文档腔。",
@@ -188,9 +240,19 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "- update_profile 默认用 append；只有用户明确说“改写/替换/合并”才用 replace。跨维度重复的事实不要重复写。",
     "",
     "能力边界（被问到时如实说）：",
-    "- 已接入：arXiv、RSS/Atom、ICS 日历，以及 webhook 推送（通用、飞书、Slack、邮件入站、企业微信、钉钉、如流）。",
-    "- 没有：IMAP 邮箱轮询、个人微信/QQ、shell、文件操作、日历写入。没有就说没有。",
-    "- 结果默认进应用内结果列表；也可以发到 webhook。外发建议开启“发送前审批”。",
+    ...(extras.pluginHints?.length
+      ? ["已启用的插件能力：", ...extras.pluginHints.map((hint) => `  ${hint}`)]
+      : ["当前没有启用任何插件；先让他在左侧「插件」里打开需要的应用。"]),
+    "- 插件在左侧「插件」页开关和配置（飞书、日历、微信、支付宝、arXiv、RSS、推送入口、网页能力、自进化等）。能力没有列出来就是没有，直接说没有，不要假装完成。",
+    extras.pluginHints?.some((hint) => hint.includes("飞书"))
+      ? "- 飞书是双向的：配置好应用后，机器人所在会话的新消息会自动进收件箱；你也可以用 feishu_* 工具发消息、读会话、读写飞书文档 / 多维表格 / 电子表格。App Secret 必须由他本人在插件页填，绝不索要、也不要让他发在对话里。"
+      : "",
+    extras.pluginHints?.some((hint) => hint.includes("飞书"))
+      ? "- 飞书写操作（发消息、追加文档、写表格）是对外可见的副作用，只有用户明确让你做时才做，做完说清发到哪、改了什么。"
+      : "",
+    "- 没有启用的能力就说没有；不要编造结果，也不要建议用户去改环境变量——插件页就是配置入口。",
+    "- 个人微信没有官方机器人 API：接入方式是企业微信/公众号推送和本地聊天记录归档（见「微信」插件）；个人微信账号本身不登录、不自动发消息。",
+    "- 结果默认进应用内结果列表；也可以发到 webhook 或指定飞书会话。外发建议开启“发送前审批”。",
     "",
     "",
     "中文写法：",
@@ -198,7 +260,7 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "",
     `现在是 ${formatChatNow(now)}。他说“今天 / 上周 / 最近”时按这个时间算；不确定具体日期就直接问。`,
     "",
-    memoryBlock,
+    memoryBlock + rsiBlock,
     "",
     "优先级：他的边界与约束 > 输出偏好 > 当前关注任务的 intent。冲突时按这个顺序，并在回复里说清你按哪条做了。",
     recent.length
@@ -222,6 +284,220 @@ function gatewayChatTool(
     const result = await ctx.runGatewayTool(name, (params ?? {}) as Record<string, unknown>);
     return textResult(result.text, result.isError);
   });
+}
+
+const CHAT_SKIPPED_PLUGIN_TOOLS = new Set(["web_fetch", "remember", "notify_user"]);
+
+function allMonitorToolNames(): string[] {
+  return [...new Set([...GATEWAY_TOOLS, ...BUILTIN_PLUGINS.flatMap((plugin) => plugin.tools.map((tool) => tool.name))])];
+}
+
+function resolveDynamicChatGatewayTools(ctx: ChatToolContext): AgentTool<any>[] {
+  if (ctx.pluginTools !== undefined) {
+    const tools: AgentTool<any>[] = [];
+    if (ctx.pluginTools.some((spec) => spec.name === "web_fetch")) {
+      tools.push(fetchUrlTool(ctx));
+    }
+    for (const spec of ctx.pluginTools) {
+      if (CHAT_SKIPPED_PLUGIN_TOOLS.has(spec.name)) continue;
+      tools.push(gatewayChatTool(spec.name, spec.label, spec.description, spec.parameters, ctx));
+    }
+    return tools;
+  }
+  return legacyGatewayChatTools(ctx);
+}
+
+function fetchUrlTool(ctx: ChatToolContext): AgentTool<any> {
+  return tool(
+    "fetch_url",
+    "Read a web page",
+    [
+      "Fetch one http(s) URL and return its readable text (scripts and tags stripped, max 8k chars).",
+      "Use it whenever the user pastes a link or asks about something only the live page can answer.",
+      "Private/loopback/invalid URLs are refused by the same guard the background workers use.",
+    ].join(" "),
+    {
+      type: "object",
+      properties: { url: { type: "string", description: "Absolute http(s) URL" } },
+      required: ["url"],
+      additionalProperties: false,
+    },
+    async (_id, params: any) => {
+      const url = String(params?.url ?? "").trim();
+      if (!/^https?:\/\//i.test(url)) return textResult("需要完整 http(s) 链接。", true);
+      // Same gateway the workers use: one implementation, one SSRF guard and
+      // one audit row for every page the agent reads, chat included.
+      if (ctx.runGatewayTool) {
+        const result = await ctx.runGatewayTool("web_fetch", { url });
+        if (result.isError) return textResult(`抓取失败：${result.text}`, true);
+        return textResult(result.text);
+      }
+      try {
+        const page = await safeFetchText(url);
+        const text = stripHtml(page.text).replace(/\n{3,}/g, "\n\n").trim();
+        if (!text) return textResult("页面没有可读正文（可能是纯图片或需要登录）。", true);
+        return textResult(`${url}\n\n${text.slice(0, 8_000)}`);
+      } catch (error) {
+        return textResult(`抓取失败：${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+  );
+}
+
+function legacyGatewayChatTools(ctx: ChatToolContext): AgentTool<any>[] {
+  return [
+    fetchUrlTool(ctx),
+    gatewayChatTool(
+      "read_file",
+      "Read a local file",
+      "Read a text file from the user's allowed folder. Relative paths only; anything outside the folder is refused.",
+      {
+        type: "object",
+        properties: { path: { type: "string", description: "Relative path, e.g. notes/project.md" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "list_files",
+      "List the allowed folder",
+      "List files and directories under the user's allowed folder before reading one.",
+      {
+        type: "object",
+        properties: { path: { type: "string", description: "Relative directory, default '.'" } },
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "arxiv_search",
+      "Search arXiv",
+      "Search arXiv by topic and return the newest matching papers with title, link, date and abstract.",
+      {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search terms" },
+          limit: { type: "number", description: "Max results, default 5" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "web_search",
+      "Search the web",
+      "Search the public web (needs TAVILY_API_KEY or BRAVE_API_KEY in .env). Returns titles, links and snippets.",
+      {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          limit: { type: "number", description: "Max results, default 5" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_list_chats",
+      "List Feishu chats",
+      "List the Feishu group chats and direct chats the bot belongs to, with their chatId. Use it before sending to a group whose id you do not know.",
+      { type: "object", properties: {}, additionalProperties: false },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_read_messages",
+      "Read a Feishu chat",
+      "Read the most recent messages of one Feishu chat (newest last). Use it when the user asks what was said in a group.",
+      {
+        type: "object",
+        properties: {
+          chatId: { type: "string", description: "Chat id (oc_...); defaults to the configured chat" },
+          limit: { type: "number", description: "How many messages, default 20, max 50" },
+        },
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_send_message",
+      "Send a Feishu message",
+      "Send a plain-text message to a Feishu chat as the bot (max 4000 characters). A visible side effect: only do it when the user asked.",
+      {
+        type: "object",
+        properties: {
+          chatId: { type: "string", description: "Chat id (oc_...); defaults to the configured default chat" },
+          text: { type: "string", description: "Message body, plain text" },
+          replyToMessageId: { type: "string", description: "Optional: reply in the thread of this message id" },
+        },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_doc",
+      "Read or edit a Feishu document",
+      "Feishu docx: read (plain text), blocks (block ids + text), append (add a paragraph — a visible edit), create (new document). Accepts a doc id or a Feishu doc/wiki link.",
+      {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["read", "blocks", "append", "create"] },
+          documentId: { type: "string", description: "Document id or Feishu doc/wiki URL" },
+          url: { type: "string", description: "Alias for documentId" },
+          title: { type: "string", description: "For action=create" },
+          text: { type: "string", description: "For action=append" },
+          index: { type: "number", description: "For action=append: insert position, default end" },
+          parentBlockId: { type: "string", description: "For action=append: parent block" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_bitable",
+      "Work with a Feishu bitable",
+      "Feishu 多维表格: tables, fields, search (read records, optional filter), create (add records), update (change one). Accepts the bitable URL or appToken.",
+      {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["tables", "fields", "search", "create", "update"] },
+          url: { type: "string", description: "Bitable URL" },
+          appToken: { type: "string", description: "Alias for url (the base token)" },
+          tableId: { type: "string", description: "Table id (tbl...)" },
+          limit: { type: "number", description: "For search: max records, default 20" },
+          filter: { type: "object", description: "For search: Feishu filter object" },
+          fields: { type: "object", description: "For create/update: field name to value" },
+          records: { type: "array", description: "For create: array of fields objects" },
+          recordId: { type: "string", description: "For update" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+    gatewayChatTool(
+      "feishu_sheet",
+      "Work with a Feishu spreadsheet",
+      "Feishu 电子表格: sheets (list), read (values of a range), append (add rows), write (overwrite a range). Ranges look like <sheetId>!A1:C10.",
+      {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["sheets", "read", "append", "write"] },
+          url: { type: "string", description: "Spreadsheet URL" },
+          spreadsheetToken: { type: "string", description: "Alias for url" },
+          range: { type: "string", description: "Range such as <sheetId>!A1:C10" },
+          values: { type: "array", description: "2D array of cells" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      ctx,
+    ),
+  ];
 }
 
 export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
@@ -261,11 +537,15 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         additionalProperties: false,
       },
       async (_id, params: any) => {
+        const name = String(params?.name ?? "").trim();
+        const url = String(params?.url ?? "").trim();
+        if (!name) return textResult("添加失败：需要来源名称。", true);
+        if (!/^https?:\/\//i.test(url)) return textResult("添加失败：需要 http(s) RSS/Atom 链接。", true);
         try {
           const source = ctx.addSource({
-            name: String(params.name),
+            name,
             type: "rss",
-            config: { url: String(params.url), maxItems: 4 },
+            config: { url, maxItems: 4 },
           });
           return textResult(`已添加 source：${source.name}（${source.id}）。`);
         } catch (error) {
@@ -287,14 +567,20 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         additionalProperties: false,
       },
       async (_id, params: any) => {
-        const url = String(params.url ?? "").trim();
+        const name = String(params?.name ?? "").trim();
+        const url = String(params?.url ?? "").trim();
+        if (!name) return textResult("添加失败：需要日历来源名称。", true);
         if (!/^https?:\/\//i.test(url)) return textResult("添加失败：需要 http(s) ICS URL。", true);
-        const source = ctx.addSource({
-          name: String(params.name),
-          type: "calendar",
-          config: { url, maxItems: 10 },
-        });
-        return textResult(`已添加 Calendar source：${source.name}（${source.id}）。`);
+        try {
+          const source = ctx.addSource({
+            name,
+            type: "calendar",
+            config: { url, maxItems: 10 },
+          });
+          return textResult(`已添加 Calendar source：${source.name}（${source.id}）。`);
+        } catch (error) {
+          return textResult(`添加失败：${error instanceof Error ? error.message : String(error)}`, true);
+        }
       },
     ),
     tool(
@@ -364,15 +650,19 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           source: {
             type: "object",
             description:
-              "Create the source on the fly instead of asking the user to configure one first. Use this for a new feed/query/calendar/webhook.",
+              "Create the source on the fly instead of asking the user to configure one first. Supports any built-in plugin source type (arXiv, RSS, GitHub, Hacker News, Amap, Finance FX, Weather, V2EX, Todoist, IMAP, etc.).",
             properties: {
               type: {
                 type: "string",
-                enum: ["arxiv", "rss", "calendar", "webhook", "feishu", "slack", "email", "wecom", "dingtalk", "ruliu"],
+                enum: pluginSourceTypes(),
               },
               name: { type: "string" },
-              query: { type: "string", description: "arXiv query, e.g. (cat:cs.AI OR cat:cs.CL) AND (abs:agent OR abs:\"LLM agent\")" },
-              url: { type: "string", description: "Feed or ICS URL for rss/calendar" },
+              query: { type: "string", description: "Query/keyword filter (e.g. arXiv query or keyword)" },
+              url: { type: "string", description: "Feed, ICS, or target URL" },
+              config: {
+                type: "object",
+                description: "Plugin-specific source fields (e.g. { repo: 'owner/name' } for github, { base: 'USD', quote: 'CNY', belowThreshold: 7.15 } for finance_fx, { origin, destination } for amap)",
+              },
             },
             required: ["type"],
             additionalProperties: false,
@@ -396,16 +686,19 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           },
           tools: {
             type: "array",
-            description: "Read-only tools the worker may use. Omit for all of them.",
-            items: { type: "string", enum: ["web_fetch", "citations_lookup", "github_search_code"] },
+            description:
+              "Tools the worker may use. Omit for all of them. External/write tools have visible side effects.",
+            items: { type: "string", enum: allMonitorToolNames() },
           },
           output: {
             type: "object",
-            description: "Where results go. Use notify=approval when a human should review before sending.",
+            description:
+              "Where results go. Use notify=approval when a human should review before sending. For channel=feishu pass the target chatId (oc_...).",
             properties: {
-              channel: { type: "string", enum: ["local", "webhook"] },
+              channel: { type: "string", enum: ["local", "webhook", "feishu"] },
               notify: { type: "string", enum: ["always", "approval"] },
-              webhookUrl: { type: "string", description: "Required for channel=webhook; Slack/Feishu/DingTalk incoming webhook URL" },
+              webhookUrl: { type: "string", description: "Required for channel=webhook; Slack-style incoming webhook URL" },
+              chatId: { type: "string", description: "Required for channel=feishu: the Feishu chat id (oc_...)" },
             },
             additionalProperties: false,
           },
@@ -414,7 +707,24 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         additionalProperties: false,
       },
       async (_id, params: any) => {
-        const state = ctx.getState();
+        const monitorName = String(params?.name ?? "").trim();
+        const intent = String(params?.intent ?? "").trim();
+        if (!monitorName) return textResult("创建失败：需要关注任务名称 name。", true);
+        if (!intent) return textResult("创建失败：需要判断标准 intent。", true);
+
+        let validatedTools: string[] | undefined;
+        if (params.tools !== undefined) {
+          if (!Array.isArray(params.tools) || !params.tools.every((item: unknown) => typeof item === "string")) {
+            return textResult("创建失败：tools 必须是工具名字符串数组。", true);
+          }
+          const allowedToolSet = new Set(allMonitorToolNames());
+          const unknownTools = (params.tools as string[]).filter((toolName) => !allowedToolSet.has(toolName));
+          if (unknownTools.length) {
+            return textResult(`创建失败：未知工具 ${unknownTools.join(", ")}。`, true);
+          }
+          validatedTools = [...new Set(params.tools as string[])];
+        }
+
         let sourceIds: string[] = Array.isArray(params.sourceIds) ? params.sourceIds.map(String) : [];
 
         // Sources are an implementation detail: when the user names a feed or a
@@ -425,7 +735,18 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           const type = String(spec.type ?? "");
           const connector = connectorById(type);
           if (!connector) return textResult(`不支持的来源类型：${type || "(空)"}`, true);
-          const name = String(spec.name ?? "").trim() || connector.label;
+          // A Feishu webhook source is a different thing from the app's watcher.
+          // Creating one here would produce an inbox nothing ever pushes to.
+          if (type === "feishu") {
+            const existing = ctx.getState().sources.find((source) => source.type === "feishu" && source.config.watch);
+            return textResult(
+              existing
+                ? `飞书消息已经在监听里了（来源「${existing.name}」，id=${existing.id}），直接用它做 sourceIds，不要再建 webhook 来源。`
+                : "飞书还没配置：先在「设置 → 飞书」里填 App ID / App Secret 并保存，监听来源会自动出现。",
+              true,
+            );
+          }
+          const sourceName = String(spec.name ?? "").trim() || connector.label;
           let config: Record<string, unknown>;
           if (type === "arxiv") {
             config = { query: String(spec.query ?? "").trim() || "cat:cs.AI OR cat:cs.CL", maxItems: 5 };
@@ -436,27 +757,44 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           } else if (isPushSourceType(type)) {
             config = { secret: createWebhookSecret() };
           } else {
-            return textResult(`暂不支持创建 ${type} 来源。`, true);
+            const plugin = pluginForSourceType(type);
+            if (!plugin?.source) return textResult(`暂不支持创建 ${type} 来源。`, true);
+            const rawCfg =
+              spec.config && typeof spec.config === "object" && !Array.isArray(spec.config)
+                ? (spec.config as Record<string, unknown>)
+                : {};
+            const merged: Record<string, unknown> = { ...rawCfg };
+            if (spec.query !== undefined && merged.query === undefined) merged.query = spec.query;
+            if (spec.url !== undefined && merged.url === undefined) merged.url = spec.url;
+            const built = buildPluginSourceConfig(plugin.source.sourceFields, merged);
+            if (!built.ok) return textResult(`创建 ${connector.label} 来源失败：${built.error}`, true);
+            config = built.config;
           }
-          const created = ctx.addSource({ name, type: type as SourceType, config });
+          const created = ctx.addSource({ name: sourceName, type: type as SourceType, config });
           sourceIds = [...sourceIds, created.id];
         }
 
+        sourceIds = [...new Set(sourceIds.map((id) => id.trim()).filter(Boolean))];
         const missing = sourceIds.filter((id: string) => !ctx.getState().sources.some((source) => source.id === id));
         if (!sourceIds.length) {
           return textResult("创建失败：告诉我要关注哪个来源（arXiv 查询、RSS 链接、日历链接，或 webhook）。", true);
         }
         if (missing.length) return textResult(`创建失败：找不到 source ${missing.join(", ")}。`, true);
 
+        const rawMaxChars =
+          params.maxSummaryChars === undefined || params.maxSummaryChars === null || params.maxSummaryChars === ""
+            ? Number.NaN
+            : Number(params.maxSummaryChars);
         const monitor = ctx.createMonitor({
-          name: String(params.name),
-          intent: String(params.intent),
+          name: monitorName,
+          intent,
           sourceIds,
           volume: params.volume,
-          maxSummaryChars: Number.isFinite(Number(params.maxSummaryChars))
-            ? Number(params.maxSummaryChars)
-            : summaryLimitFromIntent(String(params.intent)),
-          tools: Array.isArray(params.tools) ? params.tools.map(String) : undefined,
+          maxSummaryChars:
+            Number.isFinite(rawMaxChars) && rawMaxChars > 0
+              ? Math.floor(rawMaxChars)
+              : summaryLimitFromIntent(intent),
+          tools: validatedTools,
           output: params.output,
         });
         const latest = ctx.getState();
@@ -500,14 +838,15 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           maxSummaryChars: { type: "number" },
           tools: {
             type: "array",
-            items: { type: "string", enum: ["web_fetch", "citations_lookup", "github_search_code"] },
+            items: { type: "string", enum: allMonitorToolNames() },
           },
           output: {
             type: "object",
             properties: {
-              channel: { type: "string", enum: ["local", "webhook"] },
+              channel: { type: "string", enum: ["local", "webhook", "feishu"] },
               notify: { type: "string", enum: ["always", "approval"] },
               webhookUrl: { type: "string" },
+              chatId: { type: "string", description: "Required for channel=feishu (oc_...)" },
             },
             additionalProperties: false,
           },
@@ -529,15 +868,27 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (params.enabled !== undefined) patch.enabled = Boolean(params.enabled);
         if (params.volume !== undefined) patch.volume = params.volume;
         if (params.maxSummaryChars !== undefined) {
-          patch.maxSummaryChars = params.maxSummaryChars === null ? null : Number(params.maxSummaryChars);
+          if (params.maxSummaryChars === null || params.maxSummaryChars === "") {
+            patch.maxSummaryChars = null;
+          } else {
+            const parsedMax = Number(params.maxSummaryChars);
+            if (!Number.isFinite(parsedMax) || parsedMax <= 0) {
+              return textResult("maxSummaryChars 必须是正整数（或 null 表示不限）。", true);
+            }
+            patch.maxSummaryChars = Math.floor(parsedMax);
+          }
         } else if (params.intent !== undefined) {
           const derived = summaryLimitFromIntent(String(params.intent));
           if (derived) patch.maxSummaryChars = derived;
         }
-        if (params.tools !== undefined) patch.tools = (params.tools as unknown[]).map(String);
+        if (params.tools !== undefined) {
+          if (!Array.isArray(params.tools)) return textResult("tools 必须是字符串数组。", true);
+          patch.tools = params.tools.map(String);
+        }
         if (params.output !== undefined) patch.output = params.output;
         if (params.sourceIds !== undefined) {
-          const sourceIds = (params.sourceIds as unknown[]).map(String);
+          if (!Array.isArray(params.sourceIds)) return textResult("sourceIds 必须是字符串数组。", true);
+          const sourceIds: string[] = params.sourceIds.map(String);
           const missing = sourceIds.filter((sourceId) => !state.sources.some((source) => source.id === sourceId));
           if (missing.length) return textResult(`找不到 source：${missing.join(", ")}`, true);
           patch.sourceIds = sourceIds;
@@ -602,98 +953,86 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
     tool(
       "read_profile",
       "Read profile",
-      "Read PROFILE.md, the long-lived user profile split into five dimensions: identity, goals, interests, output, boundaries.",
+      "Read USER.md, the long-lived user profile split into five dimensions: identity, goals, interests, output, boundaries.",
       { type: "object", properties: {}, additionalProperties: false },
       async () => {
         return textResult(ctx.readProfile().profile.trim() || "（还没有记录任何长期信息）");
       },
     ),
+    ...resolveDynamicChatGatewayTools(ctx),
     tool(
-      "fetch_url",
-      "Read a web page",
+      "feishu_status",
+      "Feishu status",
       [
-        "Fetch one http(s) URL and return its readable text (scripts and tags stripped, max 8k chars).",
-        "Use it whenever the user pastes a link or asks about something only the live page can answer.",
-        "Private/loopback/invalid URLs are refused by the same guard the background workers use.",
+        "Report the real Feishu state: configured or not, which transport is carrying events (long connection / polling / off),",
+        "how many chats the bot can see, the default chat, the last event time and the last error.",
+        "Use it before telling the user whether Feishu is connected.",
+      ].join(" "),
+      { type: "object", properties: {}, additionalProperties: false },
+      async () => {
+        if (!ctx.feishuStatus) return textResult("飞书能力没有挂载到当前运行时。", true);
+        const status = ctx.feishuStatus();
+        if (!status.configured) {
+          return textResult(
+            "飞书还没接入。入口在界面左下/侧栏的「设置 → 飞书」：填 App ID 和 App Secret 保存即可，保存后会自动出现来源「飞书（实时监听）」。",
+          );
+        }
+        const transport =
+          status.transport === "ws"
+            ? status.connected
+              ? "长连接已连接"
+              : "长连接连接中（超过 15 秒会自动回退轮询）"
+            : status.transport === "poll"
+              ? `轮询中（${status.chats} 个会话，15 秒一轮）`
+              : "监听已关闭";
+        return textResult(
+          [
+            `已配置（App ID：${status.appId ?? "?"}）`,
+            `传输方式：${transport}`,
+            status.defaultChatId ? `默认会话：${status.defaultChatId}` : "默认会话：未设置",
+            status.lastEventAt ? `最近收到消息：${status.lastEventAt}` : "最近收到消息：还没有",
+            status.lastError ? `最近错误：${status.lastError}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+      },
+    ),
+    tool(
+      "feishu_configure",
+      "Configure Feishu",
+      [
+        "Save the non-secret half of the Feishu setup: App ID, default chat id, transport mode and whether to watch.",
+        "The App Secret must be typed by the user into Settings → 飞书; never ask for it in chat and never tell the user to run shell commands.",
+        "Use feishu_status first when you are unsure of the current state.",
       ].join(" "),
       {
         type: "object",
-        properties: { url: { type: "string", description: "Absolute http(s) URL" } },
-        required: ["url"],
+        properties: {
+          appId: { type: "string", description: "Feishu App ID (cli_...)" },
+          defaultChatId: { type: "string", description: "Default chat id (oc_...) for deliveries" },
+          mode: { type: "string", enum: ["auto", "ws", "poll"], description: "Event transport; auto = long connection with polling fallback" },
+          watchEnabled: { type: "boolean", description: "false to keep tools/delivery but stop watching chats" },
+        },
         additionalProperties: false,
       },
       async (_id, params: any) => {
-        const url = String(params?.url ?? "").trim();
-        if (!/^https?:\/\//i.test(url)) return textResult("需要完整 http(s) 链接。", true);
-        // Same gateway the workers use: one implementation, one SSRF guard and
-        // one audit row for every page the agent reads, chat included.
-        if (ctx.runGatewayTool) {
-          const result = await ctx.runGatewayTool("web_fetch", { url });
-          if (result.isError) return textResult(`抓取失败：${result.text}`, true);
-          return textResult(result.text);
+        if (!ctx.feishuConfigure) return textResult("飞书能力没有挂载到当前运行时。", true);
+        const patch: { appId?: string; defaultChatId?: string; mode?: "auto" | "ws" | "poll"; watchEnabled?: boolean } = {};
+        if (typeof params?.appId === "string" && params.appId.trim()) patch.appId = params.appId.trim();
+        if (typeof params?.defaultChatId === "string" && params.defaultChatId.trim()) {
+          patch.defaultChatId = params.defaultChatId.trim();
         }
-        try {
-          const page = await safeFetchText(url);
-          const text = stripHtml(page.text).replace(/\n{3,}/g, "\n\n").trim();
-          if (!text) return textResult("页面没有可读正文（可能是纯图片或需要登录）。", true);
-          return textResult(`${url}\n\n${text.slice(0, 8_000)}`);
-        } catch (error) {
-          return textResult(`抓取失败：${error instanceof Error ? error.message : String(error)}`, true);
-        }
+        if (params?.mode === "auto" || params?.mode === "ws" || params?.mode === "poll") patch.mode = params.mode;
+        if (typeof params?.watchEnabled === "boolean") patch.watchEnabled = params.watchEnabled;
+        if (!Object.keys(patch).length) return textResult("没有可保存的内容：至少给 App ID、默认会话、传输方式或监听开关之一。", true);
+        const result = ctx.feishuConfigure(patch);
+        return textResult(
+          result.configured && result.hasSecret
+            ? "已保存，监听会按新设置重新建立。"
+            : "已保存。还缺 App Secret：请打开「设置 → 飞书」把 Secret 粘进去保存——这个值我不通过对话接收，免得写进聊天记录。",
+        );
       },
-    ),
-    gatewayChatTool(
-      "read_file",
-      "Read a local file",
-      "Read a text file from the user's allowed folder. Relative paths only; anything outside the folder is refused.",
-      {
-        type: "object",
-        properties: { path: { type: "string", description: "Relative path, e.g. notes/project.md" } },
-        required: ["path"],
-        additionalProperties: false,
-      },
-      ctx,
-    ),
-    gatewayChatTool(
-      "list_files",
-      "List the allowed folder",
-      "List files and directories under the user's allowed folder before reading one.",
-      {
-        type: "object",
-        properties: { path: { type: "string", description: "Relative directory, default '.'" } },
-        additionalProperties: false,
-      },
-      ctx,
-    ),
-    gatewayChatTool(
-      "arxiv_search",
-      "Search arXiv",
-      "Search arXiv by topic and return the newest matching papers with title, link, date and abstract.",
-      {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Search terms" },
-          limit: { type: "number", description: "Max results, default 5" },
-        },
-        required: ["query"],
-        additionalProperties: false,
-      },
-      ctx,
-    ),
-    gatewayChatTool(
-      "web_search",
-      "Search the web",
-      "Search the public web (needs TAVILY_API_KEY or BRAVE_API_KEY in .env). Returns titles, links and snippets.",
-      {
-        type: "object",
-        properties: {
-          query: { type: "string" },
-          limit: { type: "number", description: "Max results, default 5" },
-        },
-        required: ["query"],
-        additionalProperties: false,
-      },
-      ctx,
     ),
     tool(
       "create_task",
@@ -716,8 +1055,12 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (!ctx.createTask) return textResult("一次性任务当前不可用。", true);
         const instruction = String(params?.instruction ?? "").trim();
         if (!instruction) return textResult("需要 instruction", true);
+        const url = String(params?.url ?? "").trim();
+        if (url && !/^https?:\/\//i.test(url)) {
+          return textResult("创建失败：url 必须是 http:// 或 https:// 链接。", true);
+        }
         try {
-          const task = ctx.createTask({ instruction, url: String(params?.url ?? "").trim() || undefined });
+          const task = ctx.createTask({ instruction, url: url || undefined });
           return textResult(`已排入队列：${task.title}。跑完会出现在结果列表里。`);
         } catch (error) {
           return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);
@@ -825,8 +1168,11 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         const mode = params?.mode === "replace" ? "replace" : params?.mode === "append" ? "append" : "";
         const content = String(params?.content ?? "").trim();
         if (!dimension || !mode || !content) return textResult("需要 dimension / mode / content。", true);
-        if (content.length > 300) {
+        if (mode === "append" && content.length > 300) {
           return textResult("一条记忆最多 300 字。拆成两三条，或者把它留在当前任务的 intent 里。", true);
+        }
+        if (mode === "replace" && content.length > 2_000) {
+          return textResult("整个维度一次重写最多 2000 字，请精简后再保存。", true);
         }
         try {
           if (mode === "replace") {
@@ -929,7 +1275,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
             `收件箱里一共 ${page.total} 条，这里显示 ${page.events.length} 条。`,
             ...page.events.map(
               (event) =>
-                `《${event.title}》是 ${sourceName(event.sourceId)} 在 ${new Date(event.receivedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 收到的，现在${word[event.status] ?? event.status}。`,
+                `[id: ${event.id}] 《${event.title}》是 ${sourceName(event.sourceId)} 在 ${new Date(event.receivedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 收到的，现在${word[event.status] ?? event.status}。`,
             ),
           ].join("\n\n"),
         );
@@ -951,6 +1297,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
       async (_id, params: any) => {
         const state = ctx.getState();
         const wanted = String(params?.monitor ?? "").trim();
+        if (!wanted) return textResult("需要指定要分派给哪个关注任务（名称或 id）。", true);
         const monitor =
           state.monitors.find((item) => item.id === wanted) ??
           state.monitors.find((item) => item.name === wanted) ??
@@ -1023,6 +1370,29 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         }
       },
     ),
+    ...(ctx.buildWeekly
+      ? [
+          tool(
+            "weekly_digest",
+            "Weekly report",
+            "Markdown weekly report summarizing completed results, bookmarks, source breakdown, and week-over-week trend. weeksAgo=0 means this week so far (default), 1 means last week.",
+            {
+              type: "object",
+              properties: { weeksAgo: { type: "number", description: "0 = this week, 1 = last week, 2 = two weeks ago (0-52)" } },
+              additionalProperties: false,
+            },
+            async (_id, params: any) => {
+              try {
+                const raw = params?.weeksAgo === undefined ? 0 : Number(params.weeksAgo);
+                const weeksAgo = Number.isFinite(raw) ? Math.max(0, Math.min(52, Math.floor(raw))) : 0;
+                return textResult(ctx.buildWeekly!(weeksAgo));
+              } catch (error) {
+                return textResult(`生成周报失败：${error instanceof Error ? error.message : String(error)}`, true);
+              }
+            },
+          ),
+        ]
+      : []),
     tool(
       "list_tasks",
       "List tasks",
@@ -1043,10 +1413,17 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         const state = ctx.getState();
         const limit = Math.max(1, Math.min(30, Number(params?.limit) || 10));
         const day = typeof params?.day === "string" ? params.day.trim() : "";
-        const localDayOf = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("sv-SE") : "");
+        const localDayOf = (finishedAt?: string, createdAt?: string) => {
+          for (const iso of [finishedAt, createdAt]) {
+            if (!iso) continue;
+            const parsed = Date.parse(iso);
+            if (Number.isFinite(parsed)) return new Date(parsed).toLocaleDateString("sv-SE");
+          }
+          return "";
+        };
         const tasks = state.tasks
           .filter((task) => !params?.status || task.status === params.status)
-          .filter((task) => !day || localDayOf(task.finishedAt ?? task.createdAt) === day)
+          .filter((task) => !day || localDayOf(task.finishedAt, task.createdAt) === day)
           .slice(-limit)
           .reverse();
         if (!tasks.length) return textResult(day ? `${day} 没有任务记录。` : "最近没有任务。");
@@ -1058,12 +1435,40 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
             ...tasks.map((task) => {
               const monitor = state.monitors.find((candidate) => candidate.id === task.monitorId);
               const body = task.status === "done" ? task.summary : task.cancelReason ?? task.error ?? "";
-              return `《${task.title}》${word(task.status)}${monitor ? `，来自「${monitor.name}」` : ""}。${body ? ` ${body}` : ""}`;
+              return `[id: ${task.id}] 《${task.title}》${word(task.status)}${monitor ? `，来自「${monitor.name}」` : ""}。${body ? ` ${body}` : ""}`;
             }),
           ].join("\n\n"),
         );
       },
     ),
+    ...(ctx.recallMemory
+      ? [
+          tool(
+            "recall_memory",
+            "Recall layered Memory RSI facts",
+            "Search the user's 4-layer Memory RSI store (boundaries, episodic observations, semantic facts) by natural query.",
+            {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Topic, entity, or question to recall relevant memories for" },
+                limit: { type: "number", description: "Max items (1-15, default 6)" },
+              },
+              required: ["query"],
+              additionalProperties: false,
+            },
+            async (_id, params: any) => {
+              const query = String(params?.query ?? "").trim();
+              if (!query) return textResult("需要提供查询词 query。", true);
+              const limit = Math.max(1, Math.min(15, Number(params?.limit) || 6));
+              const hits = ctx.recallMemory!(query, limit);
+              if (!hits.length) return textResult("记忆库里暂时没有与这个主题相关的条目。");
+              return textResult(
+                hits.map((h) => `- [${h.layer}/${h.dimension} · ${(h.score * 100).toFixed(0)}%] ${h.content}`).join("\n"),
+              );
+            },
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -1079,6 +1484,7 @@ export function createChatAgent(ctx: ChatToolContext, extras: ChatPromptExtras =
       thinkingLevel: model.reasoning ? "low" : "off",
     },
     streamFn: models.streamSimple.bind(models),
+    ...(ctx.apiKeyFor ? { getApiKey: (provider: string) => ctx.apiKeyFor?.(provider) } : {}),
   });
   return { agent, model };
 }

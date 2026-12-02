@@ -24,7 +24,7 @@ export type UsernameResult = { ok: true; username: string } | { ok: false; error
 /** Validate and normalise a raw username. Path traversal is structurally impossible. */
 export function validateUsername(raw: unknown): UsernameResult {
   if (typeof raw !== "string") return { ok: false, error: "用户名必须是字符串" };
-  const username = raw.trim();
+  const username = raw.trim().normalize("NFC");
   if (!username) return { ok: false, error: "请输入用户名" };
   if ([...username].length > USERNAME_MAX_LENGTH) {
     return { ok: false, error: `用户名最多 ${USERNAME_MAX_LENGTH} 个字符` };
@@ -81,6 +81,8 @@ export class UserRegistry {
   /** lowercased username → canonical username (Windows file names are case-insensitive). */
   private readonly canonical = new Map<string, string>();
   private anonymousInstance?: UserInstance;
+  /** User directories that exist but could not be opened at boot. */
+  private loadFailures: string[] = [];
 
   constructor(baseDir = process.env.DATA_DIR || path.resolve(process.cwd(), "data")) {
     this.baseDir = baseDir;
@@ -91,6 +93,7 @@ export class UserRegistry {
   /** Boot: initialise every valid user directory that already exists. */
   loadExisting(): string[] {
     const loaded: string[] = [];
+    this.loadFailures = [];
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(this.usersRoot, { withFileTypes: true });
@@ -113,14 +116,19 @@ export class UserRegistry {
         this.instantiate(check.username);
         loaded.push(check.username);
       } catch (error) {
+        this.loadFailures.push(check.username);
         log.error("user_load_failed", {
           name: entry.name,
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
-    log.info("users_loaded", { root: this.usersRoot, users: loaded });
+    log.info("users_loaded", { root: this.usersRoot, users: loaded, failed: this.loadFailures });
     return loaded;
+  }
+
+  failures(): string[] {
+    return [...this.loadFailures];
   }
 
   list(): string[] {
@@ -171,7 +179,7 @@ export class UserRegistry {
   shutdown(): void {
     for (const instance of this.instances.values()) {
       try {
-        instance.runtime.stop();
+        void instance.runtime.stop();
         instance.store.close();
       } catch (error) {
         log.warn("user_shutdown_failed", {
@@ -185,22 +193,77 @@ export class UserRegistry {
     this.anonymousInstance = undefined;
   }
 
+  /** Gracefully await every user's Runtime.stop() before closing SQLite databases. */
+  async shutdownAsync(): Promise<void> {
+    const entries = [...this.instances.values()];
+    this.instances.clear();
+    this.canonical.clear();
+    this.anonymousInstance = undefined;
+    for (const instance of entries) {
+      try {
+        await instance.runtime.stop();
+      } catch (error) {
+        log.warn("user_runtime_stop_failed", {
+          username: instance.username,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      try {
+        instance.store.close();
+      } catch (error) {
+        log.warn("user_store_close_failed", {
+          username: instance.username,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
   private instantiate(username: string): UserInstance {
     const dir = path.resolve(this.usersRoot, username);
     if (path.dirname(dir) !== path.resolve(this.usersRoot)) {
       throw new Error(`user directory escapes users root: ${username}`);
     }
     fs.mkdirSync(dir, { recursive: true });
-    const store = new Store(dir);
-    if (process.env.DEMO_MODE === "1") store.updateSettings({ demoMode: true });
-    ensureMemoryFiles(store);
-    const runtime = new Runtime(store);
-    runtime.start();
-    const app = buildUserApp(store, runtime);
-    const instance: UserInstance = { username, dir, store, runtime, app };
-    this.instances.set(username, instance);
-    this.canonical.set(username.toLowerCase(), username);
-    log.info("user_ready", { username, dir });
-    return instance;
+    // A user directory with config/memory but no database means the DB was
+    // deleted or moved. Creating a fresh empty DB would silently hide the data
+    // loss, so refuse to mount it and let the operator restore a backup first.
+    const dbPath = path.join(dir, "alwayson.db");
+    const configPath = path.join(dir, "config.json");
+    const memoryDir = path.join(dir, "memory");
+    const hasMemory = fs.existsSync(memoryDir) && fs.readdirSync(memoryDir).length > 0;
+    if (!fs.existsSync(dbPath) && (fs.existsSync(configPath) || hasMemory)) {
+      throw new Error("用户数据库缺失（检测到已有的配置/记忆）。请从备份恢复 alwayson.db 后再登录。");
+    }
+    let store: Store;
+    try {
+      store = new Store(dir);
+    } catch (error) {
+      log.error("user_db_open_failed", {
+        username,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw new Error("用户数据库无法打开（可能已损坏或磁盘只读）。请从备份恢复 alwayson.db 后重试。");
+    }
+    try {
+      if (process.env.DEMO_MODE === "1") store.updateSettings({ demoMode: true });
+      ensureMemoryFiles(store);
+      const runtime = new Runtime(store);
+      runtime.start();
+      const app = buildUserApp(store, runtime);
+      const instance: UserInstance = { username, dir, store, runtime, app };
+      this.instances.set(username, instance);
+      this.canonical.set(username.toLowerCase(), username);
+      this.loadFailures = this.loadFailures.filter((name) => name.toLowerCase() !== username.toLowerCase());
+      log.info("user_ready", { username, dir });
+      return instance;
+    } catch (error) {
+      try {
+        store.close();
+      } catch {
+        // ignore close error on rollback
+      }
+      throw error;
+    }
   }
 }

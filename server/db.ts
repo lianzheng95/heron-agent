@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 15;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -40,19 +40,23 @@ CREATE TABLE IF NOT EXISTS source_seen (
 );
 
 CREATE TABLE IF NOT EXISTS monitors (
-  id              TEXT PRIMARY KEY,
-  name            TEXT NOT NULL,
-  intent          TEXT NOT NULL,
-  source_ids_json TEXT NOT NULL,
-  enabled         INTEGER NOT NULL DEFAULT 1,
-  volume_json     TEXT NOT NULL,
-  output_json     TEXT,
-  tools_json      TEXT,
-  group_name      TEXT,
-  max_summary_chars INTEGER,
-  created_at      TEXT NOT NULL,
-  last_batch_at   TEXT,
-  retry_at        TEXT
+  id                     TEXT PRIMARY KEY,
+  name                   TEXT NOT NULL,
+  intent                 TEXT NOT NULL,
+  source_ids_json        TEXT NOT NULL,
+  enabled                INTEGER NOT NULL DEFAULT 1,
+  volume_json            TEXT NOT NULL,
+  output_json            TEXT,
+  tools_json             TEXT,
+  group_name             TEXT,
+  max_summary_chars      INTEGER,
+  origin_type            TEXT,
+  origin_chat_session_id TEXT,
+  origin_chat_message_id TEXT,
+  provenance_tags_json   TEXT,
+  created_at             TEXT NOT NULL,
+  last_batch_at          TEXT,
+  retry_at               TEXT
 );
 
 CREATE TABLE IF NOT EXISTS intent_history (
@@ -69,6 +73,7 @@ CREATE TABLE IF NOT EXISTS pending_items (
   monitor_id    TEXT NOT NULL,
   source_id     TEXT NOT NULL,
   source_name   TEXT NOT NULL,
+  event_id      TEXT,
   external_id   TEXT NOT NULL,
   title         TEXT NOT NULL,
   url           TEXT NOT NULL,
@@ -108,33 +113,38 @@ CREATE TABLE IF NOT EXISTS timers (
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
-  id               TEXT PRIMARY KEY,
-  monitor_id       TEXT,
-  session_id       TEXT,
-  source_id        TEXT NOT NULL,
-  source_name      TEXT NOT NULL,
-  event_id         TEXT,
-  external_id      TEXT NOT NULL,
-  title            TEXT NOT NULL,
-  url              TEXT NOT NULL,
-  abstract         TEXT,
-  published_at     TEXT,
-  status           TEXT NOT NULL,
-  summary          TEXT,
-  error            TEXT,
-  cancel_reason    TEXT,
-  priority         INTEGER NOT NULL DEFAULT 0,
-  attempts         INTEGER NOT NULL DEFAULT 0,
-  lease_owner      TEXT,
-  lease_expires_at TEXT,
-  run_id           TEXT,
-  demo             INTEGER NOT NULL DEFAULT 0,
-  bookmarked       INTEGER NOT NULL DEFAULT 0,
-  bookmarked_at    TEXT,
-  bookmark_rank    INTEGER NOT NULL DEFAULT 0,
-  created_at       TEXT NOT NULL,
-  started_at       TEXT,
-  finished_at      TEXT
+  id                     TEXT PRIMARY KEY,
+  monitor_id             TEXT,
+  session_id             TEXT,
+  source_id              TEXT NOT NULL,
+  source_name            TEXT NOT NULL,
+  event_id               TEXT,
+  trigger_kind           TEXT,
+  origin_chat_session_id TEXT,
+  schedule_id            TEXT,
+  provenance_tags_json   TEXT,
+  external_id            TEXT NOT NULL,
+  title                  TEXT NOT NULL,
+  url                    TEXT NOT NULL,
+  abstract               TEXT,
+  published_at           TEXT,
+  instruction            TEXT,
+  status                 TEXT NOT NULL,
+  summary                TEXT,
+  error                  TEXT,
+  cancel_reason          TEXT,
+  priority               INTEGER NOT NULL DEFAULT 0,
+  attempts               INTEGER NOT NULL DEFAULT 0,
+  lease_owner            TEXT,
+  lease_expires_at       TEXT,
+  run_id                 TEXT,
+  demo                   INTEGER NOT NULL DEFAULT 0,
+  bookmarked             INTEGER NOT NULL DEFAULT 0,
+  bookmarked_at          TEXT,
+  bookmark_rank          INTEGER NOT NULL DEFAULT 0,
+  created_at             TEXT NOT NULL,
+  started_at             TEXT,
+  finished_at            TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS tasks_monitor_external
@@ -168,6 +178,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   monitor_id        TEXT,
   channel           TEXT NOT NULL DEFAULT 'local',
   target            TEXT,
+  reply_to          TEXT,
   title             TEXT NOT NULL,
   body              TEXT NOT NULL,
   status            TEXT NOT NULL DEFAULT 'draft',
@@ -215,7 +226,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   thinking   TEXT,
   tools_json TEXT,
   usage_json TEXT,
-  context_json TEXT
+  context_json TEXT,
+  probe_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS chat_created ON chat_messages (created_at);
@@ -239,6 +251,63 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS sessions_created ON sessions (created_at);
 CREATE INDEX IF NOT EXISTS sessions_monitor ON sessions (monitor_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_items (
+  id                     TEXT PRIMARY KEY,
+  layer                  TEXT NOT NULL,
+  dimension              TEXT NOT NULL,
+  status                 TEXT NOT NULL DEFAULT 'active',
+  content                TEXT NOT NULL,
+  content_hash           TEXT NOT NULL,
+  entity_keys_json       TEXT NOT NULL DEFAULT '[]',
+  tags_json              TEXT NOT NULL DEFAULT '[]',
+  source_kind            TEXT NOT NULL DEFAULT 'observation',
+  monitor_id             TEXT,
+  origin_chat_session_id TEXT,
+  task_id                TEXT,
+  schedule_id            TEXT,
+  event_id               TEXT,
+  provenance_tags_json   TEXT NOT NULL DEFAULT '[]',
+  confidence             REAL NOT NULL DEFAULT 0.6,
+  salience               REAL NOT NULL DEFAULT 0.6,
+  decay_rate             REAL NOT NULL DEFAULT 0.03,
+  access_count           INTEGER NOT NULL DEFAULT 1,
+  evidence_count         INTEGER NOT NULL DEFAULT 1,
+  pinned                 INTEGER NOT NULL DEFAULT 0,
+  superseded_by          TEXT,
+  merged_from_json       TEXT NOT NULL DEFAULT '[]',
+  embedding_json         TEXT,
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL,
+  last_accessed_at       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS memory_items_status_layer ON memory_items (status, layer, updated_at);
+CREATE INDEX IF NOT EXISTS memory_items_hash ON memory_items (content_hash);
+CREATE INDEX IF NOT EXISTS memory_items_monitor ON memory_items (monitor_id, status);
+
+CREATE TABLE IF NOT EXISTS memory_retrievals (
+  id                TEXT PRIMARY KEY,
+  query             TEXT NOT NULL,
+  monitor_id        TEXT,
+  returned_ids_json TEXT NOT NULL,
+  strategy          TEXT NOT NULL,
+  latency_ms        REAL NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS memory_retrievals_created ON memory_retrievals (created_at);
+
+CREATE TABLE IF NOT EXISTS memory_feedback (
+  id           TEXT PRIMARY KEY,
+  memory_id    TEXT NOT NULL,
+  retrieval_id TEXT,
+  signal       TEXT NOT NULL,
+  note         TEXT,
+  created_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS memory_feedback_memory ON memory_feedback (memory_id, created_at);
 `;
 
 export type Row = Record<string, unknown>;
@@ -262,6 +331,7 @@ export class Db {
   readonly file: string;
   readonly handle: DatabaseSync;
   private statements = new Map<string, StatementSync>();
+  private txDepth = 0;
 
   constructor(file: string) {
     this.file = file;
@@ -303,6 +373,31 @@ export class Db {
       this.addColumnIfMissing("tasks", "bookmarked_at", "TEXT");
       this.addColumnIfMissing("tasks", "bookmark_rank", "INTEGER NOT NULL DEFAULT 0");
     }
+    if (version < 8) {
+      this.addColumnIfMissing("monitors", "max_summary_chars", "INTEGER");
+      this.addColumnIfMissing("tasks", "session_id", "TEXT");
+      this.addColumnIfMissing("runs", "trace_path", "TEXT");
+      this.addColumnIfMissing("chat_messages", "usage_json", "TEXT");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS tasks_session ON tasks (session_id)");
+    }
+    if (version < 9) {
+      this.handle.exec("CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+      this.addColumnIfMissing("chat_messages", "session_id", "TEXT");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS chat_messages_session ON chat_messages (session_id, created_at)");
+      const existing = this.handle.prepare("SELECT id, text, created_at FROM chat_messages ORDER BY created_at ASC LIMIT 1").get() as
+        | { id: string; text: string; created_at: string }
+        | undefined;
+      const sessionId = "chat_default";
+      const now = new Date().toISOString();
+      this.handle
+        .prepare("INSERT OR IGNORE INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
+        .run(sessionId, "新对话", existing?.created_at ?? now, existing?.created_at ?? now);
+      this.handle.prepare("UPDATE chat_messages SET session_id = ? WHERE session_id IS NULL").run(sessionId);
+    }
+    if (version < 10) {
+      this.addColumnIfMissing("chat_sessions", "pinned", "INTEGER NOT NULL DEFAULT 0");
+      this.addColumnIfMissing("chat_messages", "context_json", "TEXT");
+    }
     if (version < 11) {
       // One-off and scheduled work: a task can carry its own instruction, and a
       // schedule holds an instruction plus when it should fire next.
@@ -322,30 +417,95 @@ export class Db {
       );
       this.handle.exec("CREATE INDEX IF NOT EXISTS schedules_due ON schedules (enabled, next_at)");
     }
-    if (version < 10) {
-      this.addColumnIfMissing("chat_sessions", "pinned", "INTEGER NOT NULL DEFAULT 0");
-      this.addColumnIfMissing("chat_messages", "context_json", "TEXT");
+    if (version < 12) {
+      // A Feishu result can be delivered as a threaded reply to the message that
+      // triggered the task, so the outbox has to remember that message id.
+      this.addColumnIfMissing("outbox", "reply_to", "TEXT");
     }
-    if (version < 9) {
-      this.handle.exec("CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
-      this.addColumnIfMissing("chat_messages", "session_id", "TEXT");
-      this.handle.exec("CREATE INDEX IF NOT EXISTS chat_messages_session ON chat_messages (session_id, created_at)");
-      const existing = this.handle.prepare("SELECT id, text, created_at FROM chat_messages ORDER BY created_at ASC LIMIT 1").get() as
-        | { id: string; text: string; created_at: string }
-        | undefined;
-      const sessionId = "chat_default";
-      const now = new Date().toISOString();
-      this.handle
-        .prepare("INSERT OR IGNORE INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
-        .run(sessionId, "新对话", existing?.created_at ?? now, existing?.created_at ?? now);
-      this.handle.prepare("UPDATE chat_messages SET session_id = ? WHERE session_id IS NULL").run(sessionId);
+    if (version < 13) {
+      // Periodic profile questions are attached to the assistant turn that
+      // triggered them, so they survive a reload and can be answered later.
+      this.addColumnIfMissing("chat_messages", "probe_json", "TEXT");
     }
-    if (version < 8) {
-      this.addColumnIfMissing("monitors", "max_summary_chars", "INTEGER");
-      this.addColumnIfMissing("tasks", "session_id", "TEXT");
-      this.addColumnIfMissing("runs", "trace_path", "TEXT");
-      this.addColumnIfMissing("chat_messages", "usage_json", "TEXT");
-      this.handle.exec("CREATE INDEX IF NOT EXISTS tasks_session ON tasks (session_id)");
+    if (version < 14) {
+      this.handle.exec(
+        `CREATE TABLE IF NOT EXISTS memory_items (
+           id               TEXT PRIMARY KEY,
+           layer            TEXT NOT NULL,
+           dimension        TEXT NOT NULL,
+           status           TEXT NOT NULL DEFAULT 'active',
+           content          TEXT NOT NULL,
+           content_hash     TEXT NOT NULL,
+           entity_keys_json TEXT NOT NULL DEFAULT '[]',
+           tags_json        TEXT NOT NULL DEFAULT '[]',
+           source_kind      TEXT NOT NULL DEFAULT 'observation',
+           monitor_id       TEXT,
+           confidence       REAL NOT NULL DEFAULT 0.6,
+           salience         REAL NOT NULL DEFAULT 0.6,
+           decay_rate       REAL NOT NULL DEFAULT 0.03,
+           access_count     INTEGER NOT NULL DEFAULT 1,
+           evidence_count   INTEGER NOT NULL DEFAULT 1,
+           pinned           INTEGER NOT NULL DEFAULT 0,
+           superseded_by    TEXT,
+           merged_from_json TEXT NOT NULL DEFAULT '[]',
+           embedding_json   TEXT,
+           created_at       TEXT NOT NULL,
+           updated_at       TEXT NOT NULL,
+           last_accessed_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS memory_items_status_layer ON memory_items (status, layer, updated_at);
+         CREATE INDEX IF NOT EXISTS memory_items_hash ON memory_items (content_hash);
+         CREATE INDEX IF NOT EXISTS memory_items_monitor ON memory_items (monitor_id, status);
+         CREATE TABLE IF NOT EXISTS memory_retrievals (
+           id                TEXT PRIMARY KEY,
+           query             TEXT NOT NULL,
+           monitor_id        TEXT,
+           returned_ids_json TEXT NOT NULL,
+           strategy          TEXT NOT NULL,
+           latency_ms        REAL NOT NULL DEFAULT 0,
+           created_at        TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS memory_retrievals_created ON memory_retrievals (created_at);
+         CREATE TABLE IF NOT EXISTS memory_feedback (
+           id           TEXT PRIMARY KEY,
+           memory_id    TEXT NOT NULL,
+           retrieval_id TEXT,
+           signal       TEXT NOT NULL,
+           note         TEXT,
+           created_at   TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS memory_feedback_memory ON memory_feedback (memory_id, created_at);`,
+      );
+    }
+    if (version < 15) {
+      // End-to-end provenance & lineage links across chats, monitors, schedules,
+      // inbox events, task results, and Memory RSI items.
+      this.addColumnIfMissing("monitors", "origin_type", "TEXT");
+      this.addColumnIfMissing("monitors", "origin_chat_session_id", "TEXT");
+      this.addColumnIfMissing("monitors", "origin_chat_message_id", "TEXT");
+      this.addColumnIfMissing("monitors", "provenance_tags_json", "TEXT");
+
+      this.addColumnIfMissing("schedules", "origin_type", "TEXT");
+      this.addColumnIfMissing("schedules", "origin_chat_session_id", "TEXT");
+      this.addColumnIfMissing("schedules", "provenance_tags_json", "TEXT");
+
+      this.addColumnIfMissing("pending_items", "event_id", "TEXT");
+
+      this.addColumnIfMissing("tasks", "trigger_kind", "TEXT");
+      this.addColumnIfMissing("tasks", "origin_chat_session_id", "TEXT");
+      this.addColumnIfMissing("tasks", "schedule_id", "TEXT");
+      this.addColumnIfMissing("tasks", "provenance_tags_json", "TEXT");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS tasks_origin_chat ON tasks (origin_chat_session_id)");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS tasks_schedule ON tasks (schedule_id)");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS tasks_event ON tasks (event_id)");
+
+      this.addColumnIfMissing("memory_items", "origin_chat_session_id", "TEXT");
+      this.addColumnIfMissing("memory_items", "task_id", "TEXT");
+      this.addColumnIfMissing("memory_items", "schedule_id", "TEXT");
+      this.addColumnIfMissing("memory_items", "event_id", "TEXT");
+      this.addColumnIfMissing("memory_items", "provenance_tags_json", "TEXT NOT NULL DEFAULT '[]'");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS memory_items_chat ON memory_items (origin_chat_session_id)");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS memory_items_task ON memory_items (task_id)");
     }
     this.handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
@@ -383,14 +543,41 @@ export class Db {
   }
 
   transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}`;
+      this.txDepth += 1;
+      this.handle.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = fn();
+        this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (error) {
+        try {
+          this.handle.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
+        } catch {
+          // keep the original error
+        }
+        throw error;
+      } finally {
+        this.txDepth -= 1;
+      }
+    }
+    this.txDepth = 1;
     this.handle.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
       this.handle.exec("COMMIT");
       return result;
     } catch (error) {
-      this.handle.exec("ROLLBACK");
+      try {
+        this.handle.exec("ROLLBACK");
+      } catch {
+        // preserve original error even if SQLite already aborted the transaction
+      }
       throw error;
+    } finally {
+      this.txDepth = 0;
     }
   }
 

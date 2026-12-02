@@ -42,6 +42,8 @@ export function titleSimilarity(left: string, right: string): number {
  * id always count as related; otherwise titles must overlap enough.
  */
 export function findRelatedTasks(store: Store, task: Task, limit = 3, minScore = 0.3): RelatedTask[] {
+  // Always include exact external_id matches (even older than the 80-row
+  // recent window) so long-horizon same-item history is never lost.
   const candidates = store.db.all<{
     id: string;
     monitor_id: string | null;
@@ -54,13 +56,25 @@ export function findRelatedTasks(store: Store, task: Task, limit = 3, minScore =
     `SELECT id, monitor_id, external_id, title, status, summary, finished_at
        FROM tasks
       WHERE id != ? AND status IN ('done', 'cancelled')
-      ORDER BY finished_at DESC LIMIT 80`,
+        AND (
+          (external_id = ? AND external_id != '')
+          OR id IN (
+            SELECT id FROM tasks
+             WHERE id != ? AND status IN ('done', 'cancelled')
+             ORDER BY finished_at DESC LIMIT 80
+          )
+        )
+      ORDER BY finished_at DESC`,
+    task.id,
+    task.externalId ?? "",
     task.id,
   );
 
+  const taskExternalId = (task.externalId ?? "").trim();
   const scored: RelatedTask[] = [];
   for (const candidate of candidates) {
-    const sameItem = candidate.external_id === task.externalId;
+    const candidateExternalId = (candidate.external_id ?? "").trim();
+    const sameItem = Boolean(taskExternalId) && candidateExternalId === taskExternalId;
     const score = sameItem ? 1 : titleSimilarity(candidate.title, task.title);
     if (!sameItem && score < minScore) continue;
     scored.push({

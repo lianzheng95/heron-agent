@@ -1,3 +1,7 @@
+import { connectorById } from "./connectors.js";
+import { GATEWAY_TOOLS } from "./gateway.js";
+import { BUILTIN_PLUGINS, pluginForSourceType } from "./plugins/registry.js";
+import { buildPluginSourceConfig } from "./plugins/source-config.js";
 import type { Monitor, MonitorOutput, Source, SourceConfig, SourceType, VolumePolicy } from "./types.js";
 import type { Store } from "./store.js";
 
@@ -17,14 +21,52 @@ export interface MonitorBundle {
     output: MonitorOutput;
     tools?: string[];
     group?: string;
+    maxSummaryChars?: number;
   };
   sources: SourceSpec[];
-  /** Sources that cannot be shared (e.g. webhook secrets) are omitted. */
+  /** Sources that cannot be shared (e.g. webhook secrets or local paths) are omitted. */
   omittedSources: string[];
 }
 
-const IMPORTABLE_SOURCE_TYPES = new Set<SourceType>(["arxiv", "rss", "calendar"]);
+const LEGACY_PORTABLE_TYPES = new Set<SourceType>(["arxiv", "rss", "calendar"]);
+const SECRET_KEY_RE = /(secret|token|password|apikey|api_key|cookie|auth)/i;
 const MAX_TOOLS = 4;
+
+function isPortableSourceType(type: SourceType): boolean {
+  if (LEGACY_PORTABLE_TYPES.has(type)) return true;
+  const plugin = pluginForSourceType(type);
+  if (!plugin?.source || plugin.source.observe !== "poll") return false;
+  const connector = connectorById(type);
+  if (!connector || connector.observe !== "poll" || connector.auth === "path") return false;
+  return true;
+}
+
+function allAllowedBundleTools(): Set<string> {
+  const names = new Set<string>(GATEWAY_TOOLS as readonly string[]);
+  for (const plugin of BUILTIN_PLUGINS) {
+    for (const tool of plugin.tools ?? []) names.add(tool.name);
+  }
+  return names;
+}
+
+function exportableSourceConfig(source: Source): SourceConfig {
+  if (LEGACY_PORTABLE_TYPES.has(source.type)) {
+    return {
+      ...(source.config.query ? { query: source.config.query } : {}),
+      ...(source.config.url ? { url: source.config.url } : {}),
+      ...(source.config.maxItems ? { maxItems: source.config.maxItems } : {}),
+    };
+  }
+  const fields = pluginForSourceType(source.type)?.source?.sourceFields ?? [];
+  const raw = source.config as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (field.secret || SECRET_KEY_RE.test(field.key)) continue;
+    const val = raw[field.key];
+    if (val !== undefined && val !== "") out[field.key] = val;
+  }
+  return out as SourceConfig;
+}
 
 /** Portable, human-editable description of one monitor and its sources. */
 export function buildMonitorBundle(store: Store, monitorId: string, now = new Date()): MonitorBundle {
@@ -34,16 +76,12 @@ export function buildMonitorBundle(store: Store, monitorId: string, now = new Da
     .map((id) => store.getSource(id))
     .filter((source): source is Source => Boolean(source));
   const sources = allSources
-    .filter((source) => IMPORTABLE_SOURCE_TYPES.has(source.type))
+    .filter((source) => isPortableSourceType(source.type))
     .map((source) => ({
       name: source.name,
       type: source.type,
-      // Only non-secret fields; push sources may carry tokens.
-      config: {
-        ...(source.config.query ? { query: source.config.query } : {}),
-        ...(source.config.url ? { url: source.config.url } : {}),
-        ...(source.config.maxItems ? { maxItems: source.config.maxItems } : {}),
-      },
+      // Only non-secret fields; push sources & local-path archives are omitted.
+      config: exportableSourceConfig(source),
     }));
   return {
     version: 1,
@@ -55,9 +93,10 @@ export function buildMonitorBundle(store: Store, monitorId: string, now = new Da
       output: monitor.output ?? { channel: "local", notify: "always" },
       tools: monitor.tools,
       ...(monitor.group ? { group: monitor.group } : {}),
+      ...(monitor.maxSummaryChars ? { maxSummaryChars: monitor.maxSummaryChars } : {}),
     },
     sources,
-    omittedSources: allSources.filter((source) => !IMPORTABLE_SOURCE_TYPES.has(source.type)).map((source) => source.name),
+    omittedSources: allSources.filter((source) => !isPortableSourceType(source.type)).map((source) => source.name),
   };
 }
 
@@ -65,21 +104,31 @@ function cleanSource(raw: unknown): SourceSpec {
   if (!raw || typeof raw !== "object") throw new Error("来源格式不对");
   const input = raw as Record<string, unknown>;
   const type = input.type as SourceType;
-  if (!IMPORTABLE_SOURCE_TYPES.has(type)) throw new Error(`不支持导入的来源类型：${String(input.type)}`);
+  if (!isPortableSourceType(type)) throw new Error(`不支持导入的来源类型：${String(input.type)}`);
   const name = String(input.name ?? "").trim().slice(0, 120);
   if (!name) throw new Error("来源需要名称");
-  const rawConfig = (input.config ?? {}) as Record<string, unknown>;
-  const config: SourceConfig = {};
-  if (typeof rawConfig.query === "string" && rawConfig.query.trim()) config.query = rawConfig.query.trim().slice(0, 200);
-  if (typeof rawConfig.url === "string" && rawConfig.url.trim()) {
-    const url = rawConfig.url.trim();
-    if (!/^https?:\/\//i.test(url)) throw new Error("来源地址必须是 http(s)");
-    config.url = url.slice(0, 500);
+  const rawConfig = (input.config && typeof input.config === "object" ? input.config : {}) as Record<string, unknown>;
+
+  if (LEGACY_PORTABLE_TYPES.has(type)) {
+    const config: SourceConfig = {};
+    if (typeof rawConfig.query === "string" && rawConfig.query.trim()) config.query = rawConfig.query.trim().slice(0, 200);
+    if (typeof rawConfig.url === "string" && rawConfig.url.trim()) {
+      const url = rawConfig.url.trim();
+      if (!/^https?:\/\//i.test(url)) throw new Error("来源地址必须是 http(s)");
+      config.url = url.slice(0, 500);
+    } else if (type === "rss" || type === "calendar") {
+      throw new Error(`${type} 来源缺少 http(s) 地址`);
+    }
+    if (typeof rawConfig.maxItems === "number" && Number.isFinite(rawConfig.maxItems)) {
+      config.maxItems = Math.max(1, Math.min(50, Math.floor(rawConfig.maxItems)));
+    }
+    return { name, type, config };
   }
-  if (typeof rawConfig.maxItems === "number" && Number.isFinite(rawConfig.maxItems)) {
-    config.maxItems = Math.max(1, Math.min(50, Math.floor(rawConfig.maxItems)));
-  }
-  return { name, type, config };
+
+  const plugin = pluginForSourceType(type);
+  const built = buildPluginSourceConfig(plugin?.source?.sourceFields ?? [], rawConfig);
+  if (!built.ok) throw new Error(built.error);
+  return { name, type, config: built.config as SourceConfig };
 }
 
 /** Copy one monitor locally (same sources/settings) under a new unique name. */
@@ -100,6 +149,8 @@ export function cloneMonitor(store: Store, monitorId: string, suffix = "（副�
     volume: monitor.volume,
     output: monitor.output ?? { channel: "local", notify: "always" },
     tools: monitor.tools,
+    ...(monitor.group ? { group: monitor.group } : {}),
+    ...(monitor.maxSummaryChars ? { maxSummaryChars: monitor.maxSummaryChars } : {}),
   });
 }
 
@@ -128,6 +179,27 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
   }
 
   const volume = (rawMonitor.volume ?? {}) as VolumePolicy;
+  const rawOutput = (rawMonitor.output ?? {}) as Record<string, unknown>;
+  const notify = ["always", "relevant", "approval", "never"].includes(String(rawOutput.notify))
+    ? (String(rawOutput.notify) as MonitorOutput["notify"])
+    : "always";
+  const chatId = typeof rawOutput.chatId === "string" ? rawOutput.chatId.trim().slice(0, 120) : "";
+  let channel: MonitorOutput["channel"] =
+    rawOutput.channel === "webhook" ? "webhook" : rawOutput.channel === "feishu" && chatId ? "feishu" : "local";
+  let webhookUrl: string | undefined;
+  if (channel === "webhook") {
+    const url = typeof rawOutput.webhookUrl === "string" ? rawOutput.webhookUrl.trim() : "";
+    // A webhook output without a target used to be silently downgraded to local;
+    // fail loudly instead so a shared bundle cannot quietly lose its delivery.
+    if (!/^https?:\/\//i.test(url)) throw new Error("webhook 输出缺少有效的 webhookUrl");
+    webhookUrl = url.slice(0, 500);
+  }
+  if (channel === "feishu" && !chatId) channel = "local";
+  const rawTools = Array.isArray(rawMonitor.tools) ? rawMonitor.tools.map(String) : [];
+  const allowedTools = allAllowedBundleTools();
+  const unknownTools = rawTools.filter((tool) => !allowedTools.has(tool));
+  if (unknownTools.length) throw new Error(`未知工具：${unknownTools.join(", ")}`);
+
   const monitor = store.addMonitor({
     name,
     intent,
@@ -142,16 +214,20 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
       maxTasksPerDay: Math.max(1, Math.min(200, Number(volume.maxTasksPerDay) || 50)),
     },
     output: {
-      channel: rawMonitor.output && (rawMonitor.output as MonitorOutput).channel === "webhook" ? "webhook" : "local",
-      notify:
-        rawMonitor.output && ["always", "relevant", "approval", "never"].includes((rawMonitor.output as MonitorOutput).notify)
-          ? (rawMonitor.output as MonitorOutput).notify
-          : "always",
+      channel,
+      notify,
+      ...(webhookUrl ? { webhookUrl } : {}),
+      ...(channel === "feishu" && chatId ? { chatId } : {}),
     },
-    tools: Array.isArray(rawMonitor.tools)
-      ? rawMonitor.tools.map(String).filter((tool) => /^[a-z_]+$/.test(tool)).slice(0, MAX_TOOLS)
-      : undefined,
+    tools: rawTools.length ? [...new Set(rawTools)].slice(0, MAX_TOOLS) : undefined,
     group: typeof rawMonitor.group === "string" ? rawMonitor.group.trim().slice(0, 40) : undefined,
+    maxSummaryChars:
+      typeof rawMonitor.maxSummaryChars === "number" &&
+      Number.isFinite(rawMonitor.maxSummaryChars) &&
+      rawMonitor.maxSummaryChars >= 1 &&
+      rawMonitor.maxSummaryChars <= 4_000
+        ? Math.round(rawMonitor.maxSummaryChars)
+        : undefined,
   });
 
   return { monitor, sources };

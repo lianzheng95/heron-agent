@@ -38,14 +38,14 @@ export function originGuard(req: Request, res: Response, next: NextFunction): vo
     next();
     return;
   }
-  let hostname = "";
+  let parsed: URL;
   try {
-    hostname = new URL(origin).hostname;
+    parsed = new URL(origin);
   } catch {
     res.status(403).json({ ok: false, code: "bad_origin", error: "Origin 无法解析" });
     return;
   }
-  if (LOCAL_HOSTNAMES.has(hostname)) {
+  if ((parsed.protocol === "http:" || parsed.protocol === "https:") && LOCAL_HOSTNAMES.has(parsed.hostname)) {
     next();
     return;
   }
@@ -74,5 +74,26 @@ export function errorHandler(
     res.end();
     return;
   }
-  res.status(500).json({ ok: false, code: "internal", error: "服务器内部错误" });
+  // body-parser tags client faults with a numeric status (400 bad JSON, 413
+  // over the 1 MB limit, 415 unsupported charset). Reporting those as 500 made
+  // a malformed webhook look like a server outage to the sender, so keep the
+  // 4xx status while still hiding internals behind a stable message.
+  const rawStatus = Number(
+    (error as { status?: number; statusCode?: number }).status ??
+      (error as { statusCode?: number }).statusCode,
+  );
+  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 500 ? rawStatus : 500;
+  const message =
+    status === 413
+      ? "请求体过大（上限 1 MB）"
+      : status === 415
+        ? "不支持的请求体编码"
+        : status === 400
+          ? "请求体不是合法的 JSON"
+          : "服务器内部错误";
+  res.status(status).json({
+    ok: false,
+    code: status === 413 ? "payload_too_large" : status === 500 ? "internal" : "bad_request",
+    error: message,
+  });
 }

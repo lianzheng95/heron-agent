@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
-import type { Bootstrap, ChatMessage, ChatToolTrace, Monitor, SearchResults, Source, Task, TaskStatus } from "./types";
+import type { ChangeEvent, ReactNode } from "react";
+import type {
+  Bootstrap,
+  ChatMessage,
+  ChatToolTrace,
+  MemoryDoc,
+  MemoryEntry,
+  Monitor,
+  ProfileProbeAction,
+  ProfileProbeQuestion,
+  ProfileProbeStatus,
+  SearchResults,
+  Source,
+  Task,
+  TaskStatus,
+} from "./types";
 import {
   addCalendarSource,
   addRssSource,
@@ -18,16 +32,36 @@ import {
   getMe,
   getSystem,
   getTemplates,
+  getFeishuChats,
+  pollFeishu,
   importMonitor,
   login,
   logout,
   pinChatSession,
   retryTask,
+  saveFeishuConfig,
+  diagnoseFeishu,
+  saveOnboarding,
+  saveOwner,
   saveSettings,
+  startFeishuVerification,
+  cancelFeishuVerification,
+  exportIdentity,
+  importIdentity,
+  getMemory,
+  getOnboarding,
+  updateMemoryEntry,
+  deleteMemoryEntry,
+  updateProfileProbeConfig,
+  answerOnboarding,
+  skipOnboarding,
+  unbindOwnerIdentity,
+  type OnboardingView,
   setCurrentUser,
   searchAll,
   setMonitorsEnabled,
   streamChat,
+  testFeishu,
   updateMonitor,
   type WebhookPlatform,
 } from "./api";
@@ -38,9 +72,14 @@ import { JsonView } from "./JsonView";
 import { OpsModal } from "./OpsModal";
 import { DigestModal } from "./DigestModal";
 import { Markdown } from "./Markdown";
-import { Sidebar, type WorkspaceView } from "./Sidebar";
-import { InboxWorkspace, MonitorWorkspace, ResultsWorkspace, SavedWorkspace, SearchWorkspace } from "./WorkspaceViews";
-import { buildChatNotes, discussedTaskIds } from "./thread-model";
+import { Sidebar, type BriefingPeriod, type MonitorSubTab, type WorkspaceView } from "./Sidebar";
+import { HeronGlyph } from "./HeronGlyph";
+import { BriefingWorkspace, InboxWorkspace, MonitorWorkspace, ResultsWorkspace, SavedWorkspace, SearchWorkspace } from "./WorkspaceViews";
+import { buildChatNotes, discussedTaskIds, discussedTaskSessions, shouldSyncBootstrapChat } from "./thread-model";
+import { ProfileProbeCard, ProfileProbeResolved } from "./ProfileProbeCard";
+import { PluginsView } from "./PluginsView";
+import { EvolutionView } from "./EvolutionView";
+import { CommandPalette, type CommandItem } from "./CommandPalette";
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: "排队中",
@@ -107,6 +146,23 @@ function nextTurnSuggestion(messages: ChatMessage[], monitorCount: number): stri
 
 function uid(prefix: string) {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const PROBE_OUTCOMES_KEY = "alwayson:probe:outcomes";
+
+/** Which questions this browser already resolved, so a reload doesn't re-ask them. */
+function loadProbeOutcomes(): Record<string, ProfileProbeAction> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PROBE_OUTCOMES_KEY) ?? "{}") as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const outcomes: Record<string, ProfileProbeAction> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (value === "answer" || value === "skip" || value === "dismiss") outcomes[key] = value;
+    }
+    return outcomes;
+  } catch {
+    return {};
+  }
 }
 
 function timeLabel(iso?: string) {
@@ -193,6 +249,8 @@ function toolMeta(tool: ChatToolTrace): ToolMeta {
       return { icon: "▤", label: "读取了用户画像" };
     case "update_profile":
       return { icon: "✎", label: "写入了用户画像" };
+    case "recall_memory":
+      return { icon: "◎", label: "检索了长期记忆", detail: text("query") };
     case "list_tasks":
       return { icon: "▤", label: "查看了处理结果" };
     case "get_task":
@@ -205,6 +263,8 @@ function toolMeta(tool: ChatToolTrace): ToolMeta {
       return { icon: "▦", label: "查询了运行记录" };
     case "daily_digest":
       return { icon: "☰", label: "生成了今日摘要" };
+    case "weekly_digest":
+      return { icon: "▦", label: "生成了本周周报" };
     case "web_fetch":
       return { icon: "↗", label: "访问了网页", detail: text("url").replace(/^https?:\/\//, "").slice(0, 48) };
     case "citations_lookup":
@@ -334,11 +394,19 @@ function ProcessTrace({ message, contextStats }: { message: ChatMessage; context
   );
 }
 
-function MessageBubble({ message, contextStats }: { message: ChatMessage; contextStats: { monitors: number; sources: number } }) {
+function MessageBubble({
+  message,
+  contextStats,
+  probeNode,
+}: {
+  message: ChatMessage;
+  contextStats: { monitors: number; sources: number };
+  probeNode?: ReactNode;
+}) {
   const isUser = message.role === "user";
   return (
     <div className={`message ${isUser ? "message-user" : "message-agent"}`}>
-      {!isUser && <div className="message-mark">AO</div>}
+      {!isUser && <div className="message-mark" aria-label="Heron"><HeronGlyph /></div>}
       <div className="message-body">
         {!isUser && (message.thinking || (message.tools && message.tools.length > 0)) && (
           <ProcessTrace message={message} contextStats={contextStats} />
@@ -348,6 +416,7 @@ function MessageBubble({ message, contextStats }: { message: ChatMessage; contex
         ) : (
           <Markdown text={message.text} />
         )}
+        {!isUser && probeNode}
       </div>
     </div>
   );
@@ -384,8 +453,17 @@ function ChatPanel({
   mentions,
   suggestion,
   home,
+  sessionId,
+  createdMonitors = [],
+  createdStandaloneTasks = [],
+  createdSchedules = [],
+  onOpenMonitor,
+  onOpenStandalone,
+  probeEnabled,
+  probeOutcomes,
   onSend,
   onSlash,
+  onProbeResolved,
 }: {
   messages: ChatMessage[];
   streaming: boolean;
@@ -394,12 +472,23 @@ function ChatPanel({
   mentions: Array<{ kind: string; label: string }>;
   suggestion: string;
   home: HomeContext;
+  sessionId?: string;
+  createdMonitors?: Monitor[];
+  createdStandaloneTasks?: Task[];
+  createdSchedules?: Array<{ id: string; instruction: string; timeOfDay: string }>;
+  onOpenMonitor?: (id: string, tab?: MonitorSubTab) => void;
+  onOpenStandalone?: () => void;
+  /** False once the user dismissed profile probing, so old questions stay quiet. */
+  probeEnabled: boolean;
+  probeOutcomes: Record<string, ProfileProbeAction>;
   onSend: (text: string) => void;
   onSlash: (command: string) => void;
+  onProbeResolved: (question: ProfileProbeQuestion, action: ProfileProbeAction) => void;
 }) {
   const [input, setInput] = useState("");
   const [showJump, setShowJump] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
+  const [menuDismissed, setMenuDismissed] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Follow streaming output only while the user is already at the bottom.
@@ -444,6 +533,14 @@ function ChatPanel({
   };
   const lastMessage = messages[messages.length - 1];
   const showCaret = streaming && lastMessage?.role === "assistant" && Boolean(lastMessage.text);
+  // The probe only belongs to the current turn: once the user says something
+  // newer, an unanswered old question stops being the active one.
+  const lastUserIndex = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "user") return index;
+    }
+    return -1;
+  }, [messages]);
   const slashHint = input.trimStart().startsWith("/");
   const stats = useMemo(() => {
     let turns = 0;
@@ -461,9 +558,13 @@ function ChatPanel({
     return { turns, toolCalls, tokens: inputTokens + outputTokens, inputTokens, outputTokens, costUsd };
   }, [messages]);
 
-  const slashToken = input.trimStart().startsWith("/") ? input.trim().split(/\s+/)[0] : "";
-  const slashMatches = slashToken ? SLASH_COMMANDS.filter((command) => command.name.startsWith(slashToken)) : [];
-  const mentionMatch = input.match(/(^|\s)@([^\s@]*)$/);
+  const trimmedStart = input.trimStart();
+  // Only show slash autocomplete while still typing the command token (before the first space),
+  // otherwise pressing Enter on `/pause MyMonitor` would overwrite the argument with `/pause `.
+  const slashToken = trimmedStart.startsWith("/") && !/\s/.test(trimmedStart) ? trimmedStart : "";
+  const slashMatches =
+    !menuDismissed && slashToken ? SLASH_COMMANDS.filter((command) => command.name.startsWith(slashToken)) : [];
+  const mentionMatch = !menuDismissed ? input.match(/(^|\s)@([^\s@]*)$/) : null;
   const mentionQuery = mentionMatch ? mentionMatch[2] : "";
   const mentionMatches = mentionMatch
     ? mentions.filter((item) => item.label.toLowerCase().includes(mentionQuery.toLowerCase())).slice(0, 8)
@@ -484,14 +585,74 @@ function ChatPanel({
   };
 
   const isEmpty = messages.length === 0;
+  const hasDownstream =
+    createdMonitors.length > 0 || createdStandaloneTasks.length > 0 || createdSchedules.length > 0;
   return (
     <section className={`chat-panel ${isEmpty ? "is-empty" : ""}`}>
+      {!isEmpty && hasDownstream && (
+        <div className="chat-lineage-bar" aria-label="本对话产生的任务">
+          <span className="chat-lineage-label">本对话产生</span>
+          <div className="provenance-bar">
+            {createdMonitors.map((monitor) => (
+              <button
+                key={monitor.id}
+                type="button"
+                className="prov-chip prov-monitor"
+                onClick={() => onOpenMonitor?.(monitor.id, "results")}
+                title={`打开关注任务「${monitor.name}」`}
+              >
+                任务：{monitor.name} ↗
+              </button>
+            ))}
+            {createdSchedules.map((schedule) => (
+              <button
+                key={schedule.id}
+                type="button"
+                className="prov-chip prov-schedule"
+                onClick={() => onOpenStandalone?.()}
+                title={schedule.instruction}
+              >
+                计划：{schedule.timeOfDay} {schedule.instruction.slice(0, 18)}
+              </button>
+            ))}
+            {createdStandaloneTasks.slice(0, 4).map((task) => (
+              <button
+                key={task.id}
+                type="button"
+                className="prov-chip prov-trigger"
+                onClick={() => onOpenStandalone?.()}
+                title={task.title}
+              >
+                一次性：{task.title.slice(0, 18)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="chat-scroll" ref={listRef} onScroll={handleScroll}>
         <div className="chat-inner">
           {!isEmpty && <div className="chat-day">你的 always-on workspace</div>}
-          {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} contextStats={contextStats} />
-          ))}
+          {messages.map((message, index) => {
+            const probe = message.probe;
+            const outcome = probe ? probeOutcomes[probe.id] : undefined;
+            const showProbe = Boolean(probe) && probeEnabled && index > lastUserIndex;
+            return (
+              <MessageBubble
+                key={message.id}
+                message={message}
+                contextStats={contextStats}
+                probeNode={
+                  showProbe && probe ? (
+                    outcome ? (
+                      <ProfileProbeResolved action={outcome} />
+                    ) : (
+                      <ProfileProbeCard question={probe} sessionId={sessionId} onResolved={onProbeResolved} />
+                    )
+                  ) : undefined
+                }
+              />
+            );
+          })}
           {showCaret && <div className="stream-caret" aria-hidden />}
         </div>
       </div>
@@ -503,7 +664,7 @@ function ChatPanel({
       <div className={`composer-wrap ${isEmpty ? "is-home" : ""}`}>
         {isEmpty && (
           <div className="home-hero">
-            <div className="home-orb" aria-hidden />
+            <div className="brand-glyph large home-brand"><HeronGlyph /></div>
             <h1 className="home-wordmark">Heron</h1>
             <p className="home-lede">一直在，只关于你。盯着你关心的来源，挑出值得看的，把结果讲清楚。</p>
           </div>
@@ -588,8 +749,16 @@ function ChatPanel({
             onChange={(event) => {
               setInput(event.target.value);
               setMenuIndex(0);
+              setMenuDismissed(false);
             }}
             onKeyDown={(event) => {
+              // Never intercept Enter/Tab/Arrow while a CJK IME composition session is active.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (menuLength > 0 && event.key === "Escape") {
+                event.preventDefault();
+                setMenuDismissed(true);
+                return;
+              }
               if (event.key === "Tab" && !input && suggestion && menuLength === 0) {
                 event.preventDefault();
                 setInput(suggestion);
@@ -681,18 +850,32 @@ function MonitorsModal({
   onClose,
   refresh,
   onOpenChat,
+  onOpenFeishu,
 }: {
   bootstrap: Bootstrap;
   onClose: () => void;
   refresh: () => void;
   onOpenChat: () => void;
+  onOpenFeishu: () => void;
 }) {
+  const selectableSources = useMemo(
+    () => bootstrap.state.sources.filter((source) => source.type !== "digest"),
+    [bootstrap.state.sources],
+  );
   const [monitorName, setMonitorName] = useState("");
   const [monitorIntent, setMonitorIntent] = useState("");
-  const [monitorSources, setMonitorSources] = useState<string[]>([bootstrap.state.sources[0]?.id ?? ""]);
+  const [monitorSources, setMonitorSources] = useState<string[]>(() =>
+    selectableSources[0] ? [selectableSources[0].id] : [],
+  );
+  const validMonitorSources = useMemo(
+    () => monitorSources.filter((id) => Boolean(id) && selectableSources.some((source) => source.id === id)),
+    [monitorSources, selectableSources],
+  );
   const [sourceName, setSourceName] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [webhookName, setWebhookName] = useState("");
+  const [createError, setCreateError] = useState("");
+  const [sourceError, setSourceError] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [webhookPlatform, setWebhookPlatform] = useState<WebhookPlatform>("webhook");
   const [webhookError, setWebhookError] = useState("");
@@ -703,34 +886,56 @@ function MonitorsModal({
   const [templateNotice, setTemplateNotice] = useState("");
   const [importNotice, setImportNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const webhookSources = bootstrap.state.sources.filter((source) => PUSH_SOURCE_TYPES.has(source.type));
-  const previewVolume = monitorSources.some(
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const webhookSources = bootstrap.state.sources.filter(
+    (source) => PUSH_SOURCE_TYPES.has(source.type) && !source.config?.watch,
+  );
+  const previewVolume = validMonitorSources.some(
     (id) => bootstrap.state.sources.find((source) => source.id === id)?.type === "arxiv",
   )
     ? { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 50 }
     : { mode: "immediate", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 50 };
 
   const create = async () => {
-    if (!monitorName.trim() || !monitorIntent.trim() || !monitorSources.length) return;
+    if (!monitorName.trim() || !monitorIntent.trim() || !validMonitorSources.length) return;
     setBusy(true);
+    setCreateError("");
     try {
-      await createMonitor(monitorName.trim(), monitorIntent.trim(), monitorSources);
+      await createMonitor(monitorName.trim(), monitorIntent.trim(), validMonitorSources);
       setMonitorName("");
       setMonitorIntent("");
       refresh();
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
   };
 
   const addSource = async () => {
-    if (!sourceName.trim() || !/^https?:\/\//i.test(sourceUrl.trim())) return;
+    if (!sourceName.trim()) {
+      setSourceError("请填写来源名称。");
+      return;
+    }
+    if (!/^https?:\/\//i.test(sourceUrl.trim())) {
+      setSourceError("请填写合法的 http(s):// 订阅地址。");
+      return;
+    }
     setBusy(true);
+    setSourceError("");
     try {
       await addRssSource(sourceName.trim(), sourceUrl.trim());
       setSourceName("");
       setSourceUrl("");
       refresh();
+    } catch (error) {
+      setSourceError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -758,7 +963,14 @@ function MonitorsModal({
   };
 
   const addCalendar = async () => {
-    if (!calendarName.trim() || !/^https?:\/\//i.test(calendarUrl.trim())) return;
+    if (!calendarName.trim()) {
+      setCalendarError("请填写日历来源名称。");
+      return;
+    }
+    if (!/^https?:\/\//i.test(calendarUrl.trim())) {
+      setCalendarError("请填写合法的 http(s):// ICS 订阅地址。");
+      return;
+    }
     setBusy(true);
     setCalendarError("");
     try {
@@ -925,6 +1137,19 @@ function MonitorsModal({
                   ))
                 )}
               </div>
+              {bootstrap.state.sources.some((source) => source.type === "feishu" && source.config.watch) ? (
+                <div className="form-hint">
+                  飞书已接入：来源「飞书（实时监听）」在上面的勾选里，勾上就能盯着群里新消息。
+                </div>
+              ) : (
+                <div className="form-hint">
+                  想让 Heron 盯着飞书群的消息？
+                  <button type="button" className="link-btn" onClick={onOpenFeishu}>
+                    接入飞书机器人
+                  </button>
+                  （填 App ID / Secret 就行，长连接收事件，不需要公网地址）
+                </div>
+              )}
               <details className="config-preview">
                 <summary>预览 config</summary>
                 <JsonView
@@ -932,7 +1157,7 @@ function MonitorsModal({
                     id: "<created automatically>",
                     name: monitorName.trim() || "<name>",
                     enabled: true,
-                    sourceIds: monitorSources,
+                    sourceIds: validMonitorSources,
                     intent: monitorIntent.trim() || "<intent>",
                     createdAt: "<created automatically>",
                     volume: previewVolume,
@@ -943,10 +1168,11 @@ function MonitorsModal({
               <button
                 className="primary-btn"
                 onClick={create}
-                disabled={busy || !monitorName.trim() || !monitorIntent.trim() || !monitorSources.length}
+                disabled={busy || !monitorName.trim() || !monitorIntent.trim() || !validMonitorSources.length}
               >
                 <Icon name="plus" /> 创建关注任务
               </button>
+              {createError && <div className="config-error" role="alert">{createError}</div>}
             </div>
             <details className="source-add">
               <summary>添加 RSS / Atom 来源</summary>
@@ -958,7 +1184,8 @@ function MonitorsModal({
                     <Icon name="plus" /> 添加
                   </button>
                 </div>
-                <div className="form-hint">来源是底层连接；关注任务订阅哪些来源，由上方的勾选决定。</div>
+                <div className="form-hint">来源是底层连接；更多信息源（高德、IMAP 邮箱、GitHub、Todoist、汇率、Steam 等 46 个插件）可在左侧「插件」页一键接入。</div>
+                {sourceError && <div className="config-error" role="alert">{sourceError}</div>}
               </div>
             </details>
             <details className="source-add">
@@ -1004,7 +1231,7 @@ function MonitorsModal({
                   </button>
                 </div>
                 <div className="form-hint">
-                  JSON POST。预设支持飞书/Slack/Email/WeCom/DingTalk/Ruliu；Email 是入站 webhook（IMAP 邮箱轮询未接入），个人微信/QQ 非官方监控不支持。外部服务需要用 PUBLIC_BASE_URL 暴露地址。
+                  JSON POST。预设支持飞书/Slack/Email/WeCom/DingTalk/Ruliu；实时 IMAP 邮箱、高德、钉钉/企业微信/Telegram/Slack 双向应用等可在左侧「插件」页直接接入。外部服务推送需配置 PUBLIC_BASE_URL。
                 </div>
                 {webhookError && <div className="config-error" role="alert">{webhookError}</div>}
                 {webhookSources.length > 0 && (
@@ -1028,7 +1255,7 @@ function MonitorsModal({
                 )}
                 {webhookSources.some((source) => source.type !== "webhook") && (
                   <div className="form-hint">
-                    平台型来源（Feishu / Slack / WeCom / DingTalk / Ruliu / Email）同样使用上面的地址：填到对应开放平台的事件订阅里。
+                     平台型来源（Feishu / Slack / WeCom / DingTalk / Ruliu / Email）同样使用上面的地址：填到对应开放平台的事件订阅里。
                     地址默认是本机 127.0.0.1，外部服务访问需要配置 PUBLIC_BASE_URL 或隧道。
                   </div>
                 )}
@@ -1041,6 +1268,821 @@ function MonitorsModal({
   );
 }
 
+/**
+ * First-run interview.
+ *
+ * A personal agent that knows nothing about you is just a chat box. These
+ * answers go to two different places on purpose: the name/timezone become the
+ * Heron-level identity (the fallback when an app has no name for you), the rest
+ * becomes USER.md, which is what actually shapes its judgement.
+ */
+/**
+ * The first-run interview, as a conversation instead of a form.
+ *
+ * Scripted server-side (so it works without a model, never wanders, and saves
+ * each answer as it is given); rendered here with the same bubbles and composer
+ * as the normal chat, so it feels like talking to Heron rather than filling in a
+ * profile. Everything recorded is editable afterwards in Settings → 我的资料.
+ */
+function OnboardingChat({ onDone }: { onDone: () => void }) {
+  const [view, setView] = useState<OnboardingView | null>(null);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getOnboarding()
+      .then((next) => {
+        if (alive) setView(next);
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [view]);
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setError("");
+    setInput("");
+    try {
+      const next = await answerOnboarding(text);
+      setView(next);
+    } catch (err) {
+      setInput(text);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const skipAll = async () => {
+    setBusy(true);
+    try {
+      await skipOnboarding();
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const history = view?.history ?? [];
+
+  return (
+    <main className="main-single">
+      <div className="chat-panel">
+        <div className="chat-scroll" ref={listRef}>
+          <div className="chat-inner">
+            <div className="chat-day">第一次见面</div>
+            {history.map((message, index) => (
+              <div key={index} className={`message ${message.role === "user" ? "message-user" : "message-agent"}`}>
+                {message.role === "agent" && <div className="message-mark" aria-label="Heron"><HeronGlyph /></div>}
+                <div className="message-body">
+                  {message.role === "agent" ? <Markdown text={message.text} /> : <p>{message.text}</p>}
+                </div>
+              </div>
+            ))}
+            {busy && <div className="stream-caret" aria-hidden />}
+          </div>
+        </div>
+        {error && <div className="banner error">{error}</div>}
+        <div className="composer-wrap">
+          {view?.done ? (
+            <div className="composer-hint" style={{ pointerEvents: "auto", textAlign: "center" }}>
+              <button className="primary-btn" onClick={onDone} disabled={busy}>
+                开始使用
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="composer">
+                <textarea
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void send();
+                    }
+                  }}
+                  placeholder={view?.question?.optional ? "回答，或者回「跳过」" : "回答后按 Enter"}
+                  rows={1}
+                  disabled={busy}
+                />
+                <button className="send-btn" onClick={() => void send()} disabled={busy || !input.trim()} aria-label="发送">
+                  <Icon name="send" />
+                </button>
+              </div>
+              <button className="text-btn" style={{ pointerEvents: "auto" }} onClick={() => void skipAll()} disabled={busy}>
+                整个先跳过
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+/**
+ * "我的资料": everything the agent believes about its owner, editable.
+ *
+ * The interview records as it goes; this is the review surface. It reads the
+ * same USER.md the prompts use, so editing here changes behaviour on the next
+ * turn — and each change is versioned by the memory layer.
+ */
+/**
+ * "我的资料": everything the agent believes about its owner, editable.
+ *
+ * The interview records as it goes; this is the review surface. It reads the
+ * same USER.md the prompts use, so editing here changes behaviour on the next
+ * turn — and each change is versioned by the memory layer.
+ */
+function ProfileEditor({ refresh, reloadKey = 0 }: { refresh: () => void; reloadKey?: number }) {
+  const [memory, setMemory] = useState<MemoryDoc | null>(null);
+  const [editing, setEditing] = useState<{ dimension: string; line: number; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = async () => {
+    try {
+      setMemory(await getMemory());
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [reloadKey]);
+
+  const save = async () => {
+    if (!editing || !editing.text.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await updateMemoryEntry(editing.dimension, editing.line, editing.text.trim());
+      setEditing(null);
+      await load();
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (entry: MemoryEntry) => {
+    setBusy(true);
+    setError("");
+    try {
+      await deleteMemoryEntry(entry.dimension, entry.line);
+      await load();
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="settings-block" id="profile-settings">
+      <div className="settings-block-head">
+        <strong>我的资料</strong>
+        <small>Heron 记下的、关于你的事。改完下一条消息就生效；也可以在对话里说「记一下……」。</small>
+      </div>
+      {!memory && <div className="settings-note">读取中…</div>}
+      {memory?.entries.length === 0 && <div className="settings-note">还没有任何记录。</div>}
+      {memory?.dimensions.map((dimension) => {
+        const entries = (memory.entries ?? []).filter((entry) => entry.dimension === dimension.id);
+        if (!entries.length) return null;
+        return (
+          <div key={dimension.id} className="settings-subblock">
+            <div className="settings-block-head">
+              <strong>{dimension.title}</strong>
+            </div>
+            {entries.map((entry) => {
+              const isEditing = editing?.dimension === entry.dimension && editing.line === entry.line;
+              return isEditing ? (
+                <div key={`${entry.dimension}:${entry.line}`} className="settings-entry">
+                  <input
+                    value={editing.text}
+                    onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void save();
+                      if (event.key === "Escape") setEditing(null);
+                    }}
+                    autoFocus
+                  />
+                  <div className="settings-actions">
+                    <button className="text-btn" disabled={busy || !editing.text.trim()} onClick={() => void save()}>
+                      保存
+                    </button>
+                    <button className="text-btn" onClick={() => setEditing(null)}>
+                      取消
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div key={`${entry.dimension}:${entry.line}`} className="settings-entry">
+                  <p>{entry.text}</p>
+                  <div className="settings-actions">
+                    <button
+                      className="text-btn"
+                      onClick={() => setEditing({ dimension: entry.dimension, line: entry.line, text: entry.text })}
+                    >
+                      编辑
+                    </button>
+                    <button className="text-btn danger" disabled={busy} onClick={() => void remove(entry)}>
+                      删除
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+      {error && <div className="config-error" role="alert">{error}</div>}
+    </section>
+  );
+}
+
+/** The agent has to know who it works for; this is the one place that says so. */
+/**
+ * Heron-level identity: what to call the owner and their timezone.
+ *
+ * App-specific names (what Feishu shows, how to prove that account is theirs)
+ * live in that app's own block — this one deliberately says nothing about Feishu
+ * so the two sections cannot restate each other.
+ */
+function OwnerSettings({
+  bootstrap,
+  refresh,
+  onProfileChanged,
+}: {
+  bootstrap: Bootstrap;
+  refresh: () => void;
+  onProfileChanged?: () => void;
+}) {
+  const owner = bootstrap.settings.owner;
+  const account = bootstrap.settings.account;
+  const [name, setName] = useState(owner?.name ?? "");
+  const [timezone, setTimezone] = useState(owner?.timezone ?? "");
+  const [busy, setBusy] = useState<"" | "save" | "card" | "unbind">("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const save = async () => {
+    setBusy("save");
+    setError("");
+    try {
+      await saveOwner({ name: name.trim(), timezone: timezone.trim() });
+      setNote("已保存，之后的对话和任务都会按这个来。");
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const exportCard = async () => {
+    setBusy("card");
+    setError("");
+    try {
+      const card = await exportIdentity();
+      const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = `heron-identity-${card.account.username}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(href);
+      setNote("身份卡已导出（不含 API Key 与应用 Secret）。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const importCard = async (file: File) => {
+    setBusy("card");
+    setError("");
+    try {
+      const card = JSON.parse(await file.text()) as unknown;
+      const imported = await importIdentity(card, true);
+      setName(imported.name ?? "");
+      setTimezone(imported.timezone ?? "");
+      setNote("身份卡已导入：称呼、时区、绑定与画像都已覆盖。");
+      onProfileChanged?.();
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const removeBinding = async (kind: Parameters<typeof unbindOwnerIdentity>[0], id: string) => {
+    if (busy) return;
+    setBusy("unbind");
+    setError("");
+    try {
+      await unbindOwnerIdentity(kind, id);
+      setNote("已移除该外部身份绑定。");
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const bindings = owner?.bindings ?? [];
+
+  return (
+    <section className="settings-block" id="owner-settings">
+      <div className="settings-block-head">
+        <strong>我是谁</strong>
+        <small>Heron 层面的身份。飞书里的名字和验证在下面「飞书 / Lark」里。</small>
+      </div>
+
+      <div className="settings-row">
+        <label htmlFor="owner-name">称呼</label>
+        <input id="owner-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 老王" autoComplete="off" />
+      </div>
+      <div className="settings-row">
+        <label htmlFor="owner-timezone">时区</label>
+        <input
+          id="owner-timezone"
+          value={timezone}
+          onChange={(event) => setTimezone(event.target.value)}
+          placeholder="Asia/Shanghai（可留空，按本机时区）"
+          autoComplete="off"
+        />
+      </div>
+      <div className="settings-row">
+        <label>本地账号</label>
+        <span className="settings-value">
+          {account ? `${account.username} · ${account.userId.slice(0, 12)}…` : "本地账号"}
+        </span>
+      </div>
+      <div className="settings-row">
+        <label>已绑定</label>
+        <div className="settings-chips">
+          {bindings.length === 0 && <span className="settings-note">还没有绑定外部身份</span>}
+          {bindings.map((binding) => (
+            <span key={`${binding.kind}:${binding.id}`} className="settings-chip">
+              {binding.kind === "feishu" ? "飞书" : binding.kind === "email" ? "邮箱" : binding.kind}·
+              {binding.displayName || binding.label || binding.id}
+              <em>{binding.verified ? "已验证" : "未验证"}</em>
+              <button
+                className="text-btn"
+                disabled={busy !== ""}
+                onClick={() => void removeBinding(binding.kind, binding.id)}
+              >
+                移除
+              </button>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="settings-actions">
+        <button className="primary-btn" disabled={busy !== ""} onClick={() => void save()}>
+          {busy === "save" ? "保存中…" : "保存"}
+        </button>
+        <button className="secondary-btn" disabled={busy !== ""} onClick={() => void exportCard()}>
+          导出身份卡
+        </button>
+        <label className="secondary-btn settings-file">
+            导入身份卡
+          <input
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void importCard(file);
+              event.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+      {note && <div className="settings-note">{note}</div>}
+      {error && <div className="config-error" role="alert">{error}</div>}
+    </section>
+  );
+}
+
+/** Feishu is configured once and then runs as a standing capability. */
+/**
+ * Feishu connection + this person's Feishu identity, in one block.
+ *
+ * Credentials configure the app; the sub-block below binds the human behind it
+ * (claim, then prove with a code) so Heron knows who "@me" is in a group.
+ */
+function FeishuSettings({ bootstrap, refresh }: { bootstrap: Bootstrap; refresh: () => void }) {
+  const status = bootstrap.settings.feishu;
+  const owner = bootstrap.settings.owner;
+  const recent = bootstrap.settings.recentSender;
+  const pending = bootstrap.settings.pendingVerify;
+  const binding = owner?.bindings?.find((item) => item.kind === "feishu");
+
+  const [appId, setAppId] = useState(status?.appId ?? "");
+  const [secret, setSecret] = useState("");
+  const [chatId, setChatId] = useState(status?.defaultChatId ?? "");
+  const [mode, setMode] = useState<"auto" | "ws" | "poll">(status?.mode ?? "auto");
+  const [chats, setChats] = useState<Array<{ chatId: string; name: string }> | null>(null);
+  const [busy, setBusy] = useState<"save" | "test" | "chats" | "poll" | "diagnose" | "identity" | "">("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const run = async (kind: "save" | "test" | "chats" | "poll" | "diagnose" | "identity", work: () => Promise<string>) => {
+    setBusy(kind);
+    setError("");
+    try {
+      setMessage(await work());
+    } catch (err) {
+      setMessage("");
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const transport =
+    status?.transport === "ws"
+      ? status.connected
+        ? "长连接已连接"
+        : "长连接连接中"
+      : status?.transport === "poll"
+        ? `轮询中（${status.chats} 个会话）`
+         : "监听已关闭";
+
+  return (
+    <section className="settings-block" id="feishu-settings">
+      <div className="settings-block-head">
+        <strong>飞书 / Lark</strong>
+        <small>
+          {status?.configured ? `已配置 ${status.appId ?? ""} · ${transport}` : "未配置：填开放平台「凭证与基础信息」里的 App ID / App Secret"}
+        </small>
+      </div>
+
+      <div className="settings-row">
+        <label htmlFor="feishu-app-id">App ID</label>
+        <input id="feishu-app-id" value={appId} onChange={(event) => setAppId(event.target.value)} placeholder="cli_..." autoComplete="off" />
+      </div>
+      <div className="settings-row">
+        <label htmlFor="feishu-secret">App Secret</label>
+        <input
+          id="feishu-secret"
+          type="password"
+          value={secret}
+          onChange={(event) => setSecret(event.target.value)}
+          placeholder={status?.hasSecret ? "已保存；留空则不修改" : "App Secret"}
+          autoComplete="off"
+        />
+      </div>
+      <div className="settings-row">
+        <label htmlFor="feishu-chat">默认会话</label>
+        {chats && chats.length > 0 ? (
+          <select id="feishu-chat" value={chatId} onChange={(event) => setChatId(event.target.value)}>
+            <option value="">不设默认会话</option>
+            {chats.map((chat) => (
+              <option key={chat.chatId} value={chat.chatId}>
+                {chat.name || chat.chatId}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            id="feishu-chat"
+            value={chatId}
+            onChange={(event) => setChatId(event.target.value)}
+            placeholder="oc_...（留空则用第一个会话）"
+            autoComplete="off"
+          />
+        )}
+      </div>
+      <div className="settings-row">
+        <label htmlFor="feishu-mode">事件传输</label>
+        <select id="feishu-mode" value={mode} onChange={(event) => setMode(event.target.value as "auto" | "ws" | "poll")}>
+          <option value="auto">自动（优先长连接，失败回退轮询）</option>
+          <option value="ws">只用长连接</option>
+          <option value="poll">只用轮询</option>
+        </select>
+      </div>
+
+      <div className="settings-actions">
+        <button
+          className="primary-btn"
+          disabled={busy !== ""}
+          onClick={() =>
+            run("save", async () => {
+              const saved = await saveFeishuConfig({
+                appId: appId.trim(),
+                defaultChatId: chatId.trim(),
+                mode,
+                ...(secret.trim() ? { appSecret: secret.trim() } : {}),
+              });
+              setSecret("");
+              refresh();
+              return saved.configured ? "已保存，监听立即生效。" : "已保存；还需要 App ID 和 App Secret 才能连上。";
+            })
+          }
+        >
+          {busy === "save" ? "保存中…" : "保存配置"}
+        </button>
+        <button
+          className="secondary-btn"
+          disabled={busy !== ""}
+          onClick={() =>
+            run("test", async () => {
+              const result = await testFeishu();
+              return result.ok
+                 ? `连通：机器人「${result.bot ?? "?"}」，可见 ${result.chats ?? 0} 个会话。`
+                 : `连接失败：${result.error ?? "未知错误"}`;
+            })
+          }
+        >
+          {busy === "test" ? "测试中…" : "测试连接"}
+        </button>
+        <button
+          className="secondary-btn"
+          disabled={busy !== ""}
+          onClick={() =>
+            run("diagnose", async () => {
+              const diagnosis = await diagnoseFeishu();
+              return diagnosis.canReadMessages
+                 ? `权限正常：机器人「${diagnosis.bot ?? "?"}」可以读消息（${diagnosis.chats} 个会话）。`
+                 : `权限不足：${diagnosis.error ?? diagnosis.hint ?? "读不到消息"}`;
+            })
+          }
+        >
+          {busy === "diagnose" ? "检查中…" : "检查权限"}
+        </button>
+        <button
+          className="secondary-btn"
+          disabled={busy !== ""}
+          onClick={() =>
+            run("chats", async () => {
+              const list = await getFeishuChats();
+              setChats(list);
+              return list.length ? `读到 ${list.length} 个会话，选一个作为默认。` : "机器人还不在任何会话里。";
+            })
+          }
+        >
+          {busy === "chats" ? "读取中…" : "读取会话"}
+        </button>
+        <button
+          className="secondary-btn"
+          disabled={busy !== ""}
+          onClick={() =>
+            run("poll", async () => {
+              const result = await pollFeishu();
+              refresh();
+              return `已拉取 ${result.chats} 个会话，新增 ${result.newMessages} 条消息。`;
+            })
+          }
+        >
+          {busy === "poll" ? "拉取中…" : "立即拉取"}
+        </button>
+      </div>
+      {message && <div className="settings-note">{message}</div>}
+      {error && <div className="config-error" role="alert">{error}</div>}
+      {status?.lastError && <div className="settings-note">最近错误：{status.lastError}</div>}
+
+      <div className="settings-subblock">
+        <div className="settings-block-head">
+          <strong>我的飞书身份</strong>
+          <small>绑定后 Heron 才知道群里哪句话是你说的、谁在 @ 你。</small>
+        </div>
+        <div className="settings-row">
+          <label>当前绑定</label>
+          <span className="settings-value">
+            {binding
+              ? `${binding.displayName || binding.label || binding.id} · ${binding.verified ? "已验证" : "未验证（仅认领）"}`
+              : "未绑定"}
+          </span>
+        </div>
+        {pending ? (
+          <div className="settings-row">
+            <label>验证码</label>
+            <div className="settings-verify">
+              <span className="settings-code">{pending.code}</span>
+              <span className="settings-note">在飞书里私聊机器人，把这 6 位数字发过去（10 分钟内有效）</span>
+              <button
+                className="text-btn"
+                onClick={async () => {
+                  await cancelFeishuVerification();
+                  refresh();
+                }}
+              >
+                取消验证
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="settings-actions">
+            {recent?.openId && !binding && (
+              <button
+                className="secondary-btn"
+                disabled={busy !== ""}
+                onClick={() =>
+                  run("identity", async () => {
+                    await saveOwner({ feishuOpenId: recent.openId, displayName: recent.name });
+                    refresh();
+                    return `已认领「${recent.name ?? recent.openId}」，建议再点「验证飞书身份」确认是你本人。`;
+                  })
+                }
+              >
+                {busy === "identity" ? "认领中…" : `认领最近发言人（${recent.name ?? "未知"}）`}
+              </button>
+            )}
+            <button
+              className="secondary-btn"
+              disabled={busy !== ""}
+              onClick={() =>
+                run("identity", async () => {
+                  const created = await startFeishuVerification();
+                  refresh();
+                  return `验证码 ${created.code} 已生成，10 分钟内有效。`;
+                })
+              }
+            >
+              验证飞书身份
+            </button>
+          </div>
+        )}
+        {binding && (
+          <button
+            className="text-btn danger"
+            disabled={busy !== ""}
+            onClick={() =>
+              void run("identity", async () => {
+                await unbindOwnerIdentity("feishu", binding.id);
+                refresh();
+                return "已解除飞书身份绑定。";
+              })
+            }
+          >
+            解除飞书绑定
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * "定时询问": every K user turns Heron asks one multiple-choice question about
+ * the owner and folds the answer into 我的资料. The switch lives here so the
+ * in-chat 关闭询问 button always has a documented way back.
+ */
+function ProfileProbeSettings({ status, refresh }: { status?: ProfileProbeStatus; refresh: () => void }) {
+  const enabled = status?.enabled ?? true;
+  const currentK = status?.everyK ?? 5;
+  const [enabledDraft, setEnabledDraft] = useState(enabled);
+  const [kDraft, setKDraft] = useState(String(currentK));
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setEnabledDraft(enabled);
+    setKDraft(String(currentK));
+  }, [enabled, currentK]);
+
+  const save = async (patch: { enabled?: boolean; everyK?: number }, message: string) => {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      await updateProfileProbeConfig(patch);
+      setNote(message);
+      refresh();
+    } catch (err) {
+      setEnabledDraft(enabled);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const parsedK = Number(kDraft);
+  const kValid = Number.isInteger(parsedK) && parsedK >= 2 && parsedK <= 50;
+  const kDirty = kValid && parsedK !== currentK;
+
+  return (
+    <section className="settings-block" id="profile-probe-settings">
+      <div className="settings-block-head">
+        <strong>画像询问</strong>
+        <small>每隔 K 轮对话问一个关于你的选择题，用来完善用户画像。答案只写进「我的资料」，也可以随时关掉。</small>
+      </div>
+      <div className="settings-row">
+        <label>启用</label>
+        <div className="settings-actions">
+          <button
+            type="button"
+            className={`toggle ${enabledDraft ? "on" : ""}`}
+            aria-pressed={enabledDraft}
+            aria-label={enabledDraft ? "关闭画像询问" : "开启画像询问"}
+            disabled={busy}
+            onClick={() => {
+              const next = !enabledDraft;
+              setEnabledDraft(next);
+              void save({ enabled: next }, next ? "已开启画像询问。" : "已关闭画像询问，之后可随时重新开启。");
+            }}
+          >
+            <span />
+          </button>
+          <span className="settings-value">
+            {enabledDraft ? "开启：合适的时候会问一个选择题" : "关闭：对话里不再出现询问"}
+          </span>
+          {!enabledDraft && (
+            <button
+              className="secondary-btn"
+              disabled={busy}
+              onClick={() => {
+                setEnabledDraft(true);
+                void save({ enabled: true }, "已重新开启画像询问。");
+              }}
+            >
+              重新开启
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="settings-row">
+        <label htmlFor="profile-probe-k">间隔 K</label>
+        <div className="settings-actions">
+          <input
+            id="profile-probe-k"
+            type="number"
+            min={2}
+            max={50}
+            value={kDraft}
+            onChange={(event) => setKDraft(event.target.value)}
+            disabled={busy || !enabledDraft}
+            style={{ width: 88 }}
+          />
+          <span className="settings-note">每隔 K 轮对话问一个关于你的选择题，用来完善用户画像（2–50，默认 5）。</span>
+          {!kValid && kDraft.trim() !== "" && <span className="settings-note">K 需为 2–50 的整数。</span>}
+          {kDirty && (
+            <button
+              className="secondary-btn"
+              disabled={busy}
+              onClick={() => void save({ everyK: parsedK }, `已改为每 ${parsedK} 轮询问一次。`)}
+            >
+              保存间隔
+            </button>
+          )}
+        </div>
+      </div>
+      {status && status.enabled && !status.askable && (
+        <div className="settings-note">
+          当前没有可用模型，暂时无法生成问题{status.disabledReason ? `（${status.disabledReason}）` : ""}。
+        </div>
+      )}
+      {status && !status.enabled && status.disabledReason && (
+        <div className="settings-note">关闭原因：{status.disabledReason}</div>
+      )}
+      {status && (
+        <div className="settings-note">
+          已回答 {status.answered} · 已跳过 {status.skipped} · 已关闭 {status.dismissed}
+          {status.lastAskedAt ? ` · 上次询问 ${relativeTime(status.lastAskedAt)}` : ""}
+        </div>
+      )}
+      {note && <div className="settings-note">{note}</div>}
+      {error && (
+        <div className="config-error" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function SettingsModal({
   bootstrap,
   username,
@@ -1049,6 +2091,7 @@ function SettingsModal({
   onSwitchAccount,
   refresh,
   embedded = false,
+  focus,
 }: {
   bootstrap: Bootstrap;
   username: string;
@@ -1057,11 +2100,35 @@ function SettingsModal({
   onSwitchAccount: () => void;
   refresh: () => void;
   embedded?: boolean;
+  focus?: "feishu";
 }) {
+  useEffect(() => {
+    if (focus !== "feishu") return;
+    const target = document.getElementById("feishu-settings");
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focus]);
   const [apiKey, setApiKey] = useState("");
   const [provider, setProvider] = useState(bootstrap.settings.provider);
   const [model, setModel] = useState(bootstrap.settings.model);
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [profileVersion, setProfileVersion] = useState(0);
+  const lastSettingsRef = useRef({ provider: bootstrap.settings.provider, model: bootstrap.settings.model });
+  useEffect(() => {
+    const prev = lastSettingsRef.current;
+    if (prev.provider === bootstrap.settings.provider && prev.model === bootstrap.settings.model) return;
+    lastSettingsRef.current = { provider: bootstrap.settings.provider, model: bootstrap.settings.model };
+    setProvider(bootstrap.settings.provider);
+    setModel(bootstrap.settings.model);
+  }, [bootstrap.settings.provider, bootstrap.settings.model]);
+  useEffect(() => {
+    if (embedded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [embedded, onClose]);
   const providerInfo =
     bootstrap.settings.providers.find((item) => item.id === provider) ??
     bootstrap.settings.providers[0];
@@ -1070,10 +2137,29 @@ function SettingsModal({
 
   const save = async () => {
     setBusy(true);
+    setSaveError("");
     try {
       await saveSettings({ apiKey: apiKey.trim() || undefined, provider, model });
       onClose();
       refresh();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearSavedKey = async () => {
+    if (busy) return;
+    setBusy(true);
+    setSaveError("");
+    try {
+      await saveSettings({ clearKey: true, provider });
+      setApiKey("");
+      refresh();
+      onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -1095,11 +2181,15 @@ function SettingsModal({
           </button>
         </div>
         <div className="modal-body form-grid">
-          <label className="field">
-            <span>当前用户</span>
-            <div className="settings-user-row">
-              <strong>{username}</strong>
-              <div className="settings-user-actions">
+          <section className="settings-block">
+            <div className="settings-block-head">
+              <strong>当前用户</strong>
+              <small>数据保存在本地 data/users/{username}/ 目录；退出后回到登录页。</small>
+            </div>
+            <div className="settings-row">
+              <label>账号</label>
+              <div className="settings-actions">
+                <strong>{username}</strong>
                 <button className="text-btn" onClick={onSwitchAccount}>
                   切换账号
                 </button>
@@ -1108,55 +2198,67 @@ function SettingsModal({
                 </button>
               </div>
             </div>
-            <small>数据保存在本地 data/users/{username}/ 目录；退出后回到登录页。</small>
-          </label>
-          <label className="field">
-            <span>Provider</span>
-            <select
-              value={provider}
-              onChange={(event) => {
-                const next = bootstrap.settings.providers.find((item) => item.id === event.target.value);
-                setProvider(event.target.value);
-                if (next) setModel(next.models[0]);
-              }}
-            >
-              {bootstrap.settings.providers.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>{providerInfo?.label ?? provider} API Key</span>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-              placeholder={hasSavedKey ? "已配置；留空则不修改" : provider === "deepseek" ? "sk-..." : "sk-ant-..."}
-              autoComplete="off"
-            />
-            <small>Key 存在本地 data/config.json（已 gitignore）；后续改用 OS Keychain。</small>
-          </label>
-          <label className="field">
-            <span>模型</span>
-            <select value={model} onChange={(event) => setModel(event.target.value)}>
-              {(providerInfo?.models ?? bootstrap.settings.models).map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-          </label>
+          </section>
+          <section className="settings-block">
+            <div className="settings-block-head">
+              <strong>模型</strong>
+              <small>对话和后台任务都用它。Key 存在本地 data/config.json（已 gitignore），后续改用 OS Keychain。</small>
+            </div>
+            <div className="settings-row">
+              <label htmlFor="settings-provider">Provider</label>
+              <select
+                id="settings-provider"
+                value={provider}
+                onChange={(event) => {
+                  const next = bootstrap.settings.providers.find((item) => item.id === event.target.value);
+                  setProvider(event.target.value);
+                  if (next) setModel(next.models[0]);
+                }}
+              >
+                {bootstrap.settings.providers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="settings-row">
+              <label htmlFor="settings-key">{providerInfo?.label ?? provider} Key</label>
+              <input
+                id="settings-key"
+                type="password"
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                placeholder={hasSavedKey ? "已配置；留空则不修改" : provider === "deepseek" ? "sk-..." : "sk-ant-..."}
+                autoComplete="off"
+              />
+            </div>
+            <div className="settings-row">
+              <label htmlFor="settings-model">模型</label>
+              <select id="settings-model" value={model} onChange={(event) => setModel(event.target.value)}>
+                {(providerInfo?.models ?? bootstrap.settings.models).map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+          <OwnerSettings
+            bootstrap={bootstrap}
+            refresh={refresh}
+            onProfileChanged={() => setProfileVersion((version) => version + 1)}
+          />
+          <ProfileEditor refresh={refresh} reloadKey={profileVersion} />
+          <ProfileProbeSettings status={bootstrap.settings.profileProbe} refresh={refresh} />
+          <FeishuSettings bootstrap={bootstrap} refresh={refresh} />
+          {saveError && <div className="config-error" role="alert">保存失败：{saveError}</div>}
           <div className="modal-foot">
             {hasSavedKey && (
               <button
                 className="text-btn danger"
-                onClick={async () => {
-                  await saveSettings({ clearKey: true, provider });
-                  refresh();
-                  onClose();
-                }}
+                disabled={busy}
+                onClick={() => void clearSavedKey()}
               >
                 清除 Key
               </button>
@@ -1198,7 +2300,7 @@ function LoginScreen({ onDone, initial }: { onDone: (username: string) => void; 
 
   return (
     <div className="boot-screen login-screen">
-      <div className="brand-orb large" />
+      <div className="brand-glyph large"><HeronGlyph /></div>
       <h1>Heron</h1>
       <p>输入用户名即可，未注册会自动创建</p>
       <form
@@ -1234,33 +2336,107 @@ function App() {
   const [user, setUser] = useState<string | null>(() => getCurrentUser());
   const [loginSeed, setLoginSeed] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  /** Questions this browser already answered/skipped/dismissed, keyed by question id. */
+  const [probeOutcomes, setProbeOutcomes] = useState<Record<string, ProfileProbeAction>>(loadProbeOutcomes);
   const [chatSessionId, setChatSessionId] = useState<string | undefined>(undefined);
   const chatSessionRef = useRef<string | undefined>(undefined);
   const pendingNewChatRef = useRef(false);
+  const slashOverlayRef = useRef(false);
   const [streaming, setStreaming] = useState(false);
   const [modal, setModal] = useState<"monitors" | "settings" | "ops" | "digest" | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
+  /** Which settings block to scroll to when the user is sent there from elsewhere. */
+  const [settingsFocus, setSettingsFocus] = useState<"feishu" | undefined>(undefined);
+  /** First run: the interview takes over the chat surface until the user dismisses it. */
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);  const openSettings = (focus?: "feishu") => {
+    setSettingsFocus(focus);
+    setView("settings");
+  };
   const [resultStatus, setResultStatus] = useState<TaskStatus | "all">("all");
-  const discussed = useMemo(() => discussedTaskIds(messages), [messages]);
-  const chatNotes = useMemo(() => buildChatNotes(messages), [messages]);
+  const [resultMonitorFilter, setResultMonitorFilter] = useState<string>("all");
+  const [briefingPeriod, setBriefingPeriod] = useState<BriefingPeriod>("day");
+  const [activeMonitorTab, setActiveMonitorTab] = useState<MonitorSubTab>("results");
+  const [inboxHighlightEventId, setInboxHighlightEventId] = useState<string | undefined>(undefined);
+  const allKnownMessages = useMemo(
+    () => [...(bootstrap?.state.chat ?? []), ...messages],
+    [bootstrap?.state.chat, messages],
+  );
+  const discussed = useMemo(() => discussedTaskIds(allKnownMessages), [allKnownMessages]);
+  const discussedSessions = useMemo(() => discussedTaskSessions(allKnownMessages), [allKnownMessages]);
+  const chatNotes = useMemo(() => buildChatNotes(allKnownMessages), [allKnownMessages]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem("heron:theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "system";
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") {
+      root.removeAttribute("data-theme");
+      try {
+        localStorage.removeItem("heron:theme");
+      } catch {
+        // ignore
+      }
+    } else {
+      root.dataset.theme = theme;
+      try {
+        localStorage.setItem("heron:theme", theme);
+      } catch {
+        // ignore
+      }
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCmdkOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const cycleTheme = () =>
+    setTheme((current) => (current === "dark" ? "light" : current === "light" ? "system" : "dark"));
 
   useEffect(() => {
     const query = searchQuery.trim();
     if (!query) {
       setSearchResults(null);
+      setSearchLoading(false);
       return;
     }
+    let cancelled = false;
     setSearchLoading(true);
     const timer = window.setTimeout(() => {
       void searchAll(query)
-        .then((results) => setSearchResults(results))
-        .catch(() => setSearchResults(null))
-        .finally(() => setSearchLoading(false));
+        .then((results) => {
+          if (!cancelled) setSearchResults(results);
+        })
+        .catch(() => {
+          if (!cancelled) setSearchResults(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false);
+        });
     }, 250);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [searchQuery]);
   const [activeMonitorId, setActiveMonitorId] = useState<string | undefined>(undefined);
   const [seen, setSeen] = useState<Record<string, string>>(() => {
@@ -1282,11 +2458,34 @@ function App() {
     });
   };
 
-  const openMonitor = (id: string) => {
+  const openMonitor = (id: string, tab: MonitorSubTab = "results", eventId?: string) => {
     setOpenBaseline((current) => ({ ...current, [id]: seen[id] ?? "" }));
     setActiveMonitorId(id);
+    setActiveMonitorTab(tab);
+    setInboxHighlightEventId(eventId);
     markMonitorSeen(id);
     setView("monitor");
+  };
+
+  const openInboxFor = (monitorId?: string, eventId?: string) => {
+    if (monitorId) {
+      openMonitor(monitorId, "inbox", eventId);
+      return;
+    }
+    setInboxHighlightEventId(eventId);
+    setView("inbox");
+  };
+
+  const openSavedTask = (task: Task) => {
+    if (task.monitorId) {
+      openMonitor(task.monitorId, "results");
+      return;
+    }
+    if (task.originChatSessionId) {
+      void openChat(task.originChatSessionId);
+      return;
+    }
+    setView("saved");
   };
 
   const discussTask = (task: Task) => {
@@ -1352,7 +2551,23 @@ function App() {
       taskStatusRef.current = new Map(next.state.tasks.map((task) => [task.id, task.status]));
       initializedRef.current = true;
       setBootstrap(next);
-      if (!streamingRef.current) setMessages(next.state.chat);
+      const bootstrapSessionId =
+        next.state.chat[next.state.chat.length - 1]?.sessionId ?? next.state.chatSessions[0]?.id;
+      if (
+        shouldSyncBootstrapChat({
+          streaming: streamingRef.current,
+          pendingNewChat: pendingNewChatRef.current,
+          hasLocalSlash: slashOverlayRef.current,
+          activeSessionId: chatSessionRef.current,
+          bootstrapSessionId,
+        })
+      ) {
+        setMessages(next.state.chat);
+        if (!chatSessionRef.current && bootstrapSessionId) {
+          chatSessionRef.current = bootstrapSessionId;
+          setChatSessionId(bootstrapSessionId);
+        }
+      }
       setError("");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -1369,6 +2584,23 @@ function App() {
     }
   }, []);
 
+  /** Remember a resolved question so the card stays gone after a reload. */
+  const markProbeResolved = useCallback(
+    (question: ProfileProbeQuestion, action: ProfileProbeAction) => {
+      setProbeOutcomes((current) => {
+        const next = { ...current, [question.id]: action };
+        try {
+          localStorage.setItem(PROBE_OUTCOMES_KEY, JSON.stringify(next));
+        } catch {
+          // storage can be unavailable in private modes; in-memory state still works
+        }
+        return next;
+      });
+      void refresh();
+    },
+    [refresh],
+  );
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -1381,6 +2613,14 @@ function App() {
     const timer = setInterval(() => void refresh(), 2500);
     return () => clearInterval(timer);
   }, [refresh, user]);
+
+  // Open the interview once the owner record has no answers yet. It stays open
+  // until the user dismisses it, so the summary is readable after the last
+  // answer already flipped `onboardedAt` on the server.
+  useEffect(() => {
+    if (!bootstrap || onboardingDismissed) return;
+    if (!bootstrap.settings.owner?.onboardedAt) setOnboardingOpen(true);
+  }, [bootstrap, onboardingDismissed]);
 
   // A username saved in localStorage may point at a directory that no longer
   // exists (e.g. data was archived). Verify it once, then fall back to login.
@@ -1408,6 +2648,27 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const resetSessionState = () => {
+    setUser(null);
+    setBootstrap(null);
+    setMessages([]);
+    setChatSessionId(undefined);
+    chatSessionRef.current = undefined;
+    pendingNewChatRef.current = false;
+    slashOverlayRef.current = false;
+    setView("chat");
+    setActiveMonitorId(undefined);
+    setOnboardingOpen(false);
+    setOnboardingDismissed(false);
+    setSearchQuery("");
+    setSearchResults(null);
+    setSearchLoading(false);
+    initializedRef.current = false;
+    taskStatusRef.current = new Map();
+    setError("");
+    setLoading(true);
+  };
+
   const handleLogout = async () => {
     setModal(null);
     try {
@@ -1415,15 +2676,7 @@ function App() {
     } catch {
       setCurrentUser(null);
     } finally {
-      setUser(null);
-      setBootstrap(null);
-      setMessages([]);
-      setChatSessionId(undefined);
-      chatSessionRef.current = undefined;
-      initializedRef.current = false;
-      taskStatusRef.current = new Map();
-      setError("");
-      setLoading(true);
+      resetSessionState();
     }
   };
 
@@ -1434,6 +2687,8 @@ function App() {
       await logout();
     } catch {
       setCurrentUser(null);
+    } finally {
+      resetSessionState();
     }
   };
 
@@ -1456,6 +2711,7 @@ function App() {
     const [command, ...rest] = raw.trim().split(/\s+/);
     const argument = rest.join(" ").trim();
     const push = (text: string, user?: string) => {
+      slashOverlayRef.current = true;
       setMessages((current) => [
         ...current,
         ...(user ? [{ id: uid("msg"), role: "user" as const, text: user, createdAt: new Date().toISOString() }] : []),
@@ -1548,6 +2804,8 @@ function App() {
   };
 
   const send = async (text: string) => {
+    if (!text.trim() || streamingRef.current) return;
+    slashOverlayRef.current = false;
     if (pendingNewChatRef.current) {
       pendingNewChatRef.current = false;
       try {
@@ -1576,8 +2834,29 @@ function App() {
       setStreaming(false);
       streamingRef.current = false;
     };
+    const syncActiveSession = () => {
+      const activeId = chatSessionRef.current;
+      if (activeId) {
+        void getChatMessages(activeId)
+          .then((list) => {
+            if (chatSessionRef.current === activeId && !streamingRef.current && !pendingNewChatRef.current && !slashOverlayRef.current) {
+              setMessages(list);
+            }
+          })
+          .catch(() => {
+            // keep streamed messages on transient failure
+          });
+      }
+      void refresh();
+    };
     try {
       await streamChat(text, {
+        onSession: (id) => {
+          if (id && chatSessionRef.current !== id) {
+            chatSessionRef.current = id;
+            setChatSessionId(id);
+          }
+        },
         onDelta: (delta) => {
           updateAssistant((message) => ({ ...message, text: message.text + delta }));
         },
@@ -1616,11 +2895,29 @@ function App() {
             return { ...message, tools };
           });
         },
+        onProbe: (question) => {
+          // Attach the question to the turn it belongs to so the card shows up
+          // immediately after the streamed text, without another round-trip.
+          setMessages((current) => {
+            if (current.some((message) => message.probe?.id === question.id)) return current;
+            const index = current.findIndex((message) => message.id === assistantId);
+            if (index >= 0) {
+              const next = [...current];
+              next[index] = { ...next[index], probe: question };
+              return next;
+            }
+            return [
+              ...current,
+              { id: uid("msg"), role: "assistant" as const, text: "", createdAt: new Date().toISOString(), probe: question },
+            ];
+          });
+        },
         onDone: () => {
           stopStreaming();
-          void refresh();
+          syncActiveSession();
         },
         onError: (message) => {
+          slashOverlayRef.current = true;
           updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
           stopStreaming();
           void refresh();
@@ -1628,17 +2925,24 @@ function App() {
       }, chatSessionRef.current);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      slashOverlayRef.current = true;
       updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
+    } finally {
       stopStreaming();
     }
   };
 
   const openChat = async (id: string) => {
+    pendingNewChatRef.current = false;
+    slashOverlayRef.current = false;
     chatSessionRef.current = id;
     setChatSessionId(id);
     setView("chat");
     try {
-      setMessages(await getChatMessages(id));
+      const list = await getChatMessages(id);
+      if (chatSessionRef.current === id && !pendingNewChatRef.current) {
+        setMessages(list);
+      }
     } catch {
       // keep the current messages if the fetch fails
     }
@@ -1656,6 +2960,7 @@ function App() {
   const newChat = () => {
     // Do not create a server session yet: an empty conversation is created on
     // the first message, so clicking "+" repeatedly cannot litter the sidebar.
+    slashOverlayRef.current = false;
     chatSessionRef.current = undefined;
     setChatSessionId(undefined);
     pendingNewChatRef.current = true;
@@ -1685,7 +2990,7 @@ function App() {
   if (loading) {
     return (
       <div className="boot-screen">
-        <div className="brand-orb large" />
+        <div className="brand-glyph large"><HeronGlyph /></div>
         <div>正在唤醒 Heron…</div>
       </div>
     );
@@ -1694,9 +2999,19 @@ function App() {
   if (!bootstrap) {
     return (
       <div className="boot-screen">
-        <div className="brand-orb large" />
+        <div className="brand-glyph large"><HeronGlyph /></div>
         <h1>连不上本地服务</h1>
-        <p>{error || "请确认 server 已启动：npm run dev"}</p>
+        <p>请确认 Heron 服务已启动（npm run dev），然后点「重试」。如果仍失败，检查端口是否被占用或重启服务。</p>
+        <button
+          className="primary-btn"
+          onClick={() => {
+            setError("");
+            setLoading(true);
+            void refresh();
+          }}
+        >
+          重试
+        </button>
       </div>
     );
   }
@@ -1705,13 +3020,22 @@ function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className={`brand-orb ${activeMonitors > 0 ? "running" : ""}`} />
+          <div className={`brand-glyph ${activeMonitors > 0 ? "running" : ""}`}><HeronGlyph /></div>
           <div>
             <div className="brand-name">Heron</div>
             <div className="brand-sub">personal agent · v{bootstrap.server.version}</div>
           </div>
         </div>
         <div className="topbar-actions">
+          <button
+            type="button"
+            className={`topbar-status-pill ${activeMonitors > 0 ? "active" : ""}`}
+            onClick={() => setView("ops")}
+            title="打开运行台查看实时状态"
+          >
+            <span className="topbar-status-dot" aria-hidden="true" />
+            <span>{activeMonitors > 0 ? `监控中 · ${activeMonitors}` : "待命"}</span>
+          </button>
           <input
             className="topbar-search"
             value={searchQuery}
@@ -1723,6 +3047,25 @@ function App() {
             placeholder="搜索"
             aria-label="全局搜索"
           />
+          <button
+            type="button"
+            className="topbar-cmdk"
+            onClick={() => setCmdkOpen(true)}
+            title="打开快捷命令面板 (Ctrl+K)"
+            aria-label="快捷命令"
+          >
+            <span>快捷跳转</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            className="topbar-theme-btn"
+            onClick={cycleTheme}
+            title="切换主题（自动 / 浅色 / 深色）"
+            aria-label="切换主题"
+          >
+            {theme === "dark" ? "🌙 深色" : theme === "light" ? "☀️ 浅色" : "◐ 自动"}
+          </button>
         </div>
       </header>
 
@@ -1730,8 +3073,11 @@ function App() {
         <Sidebar
           view={view}
           activeMonitorId={activeMonitorId}
+          activeMonitorTab={activeMonitorTab}
+          briefingPeriod={briefingPeriod}
           monitors={bootstrap.state.monitors}
           tasks={tasks}
+          schedules={bootstrap.state.schedules}
           sessions={bootstrap.state.sessions}
           chatSessions={bootstrap.state.chatSessions}
           activeChatId={chatSessionId}
@@ -1741,22 +3087,27 @@ function App() {
           onSelectChat={(id) => void openChat(id)}
           onNewChat={() => void newChat()}
           onPinChat={(id, pinned) => void pinChat(id, pinned)}
-          onSelectResults={(status) => {
+          onSelectResults={(status, monitorFilter) => {
             setResultStatus(status ?? "all");
+            setResultMonitorFilter(monitorFilter ?? "all");
             setView("results");
           }}
+          onSelectBriefing={(period) => {
+            setBriefingPeriod(period);
+            setView("briefing");
+          }}
           onSelectSaved={() => setView("saved")}
+          onOpenSavedTask={openSavedTask}
           onToggleGroup={(ids, enabled) => void toggleMonitorGroup(ids, enabled)}
           onBulkIntent={bulkAppendGroupIntent}
-          onSelectMonitor={openMonitor}
-          onSelectInbox={(id) => {
-            if (id) setActiveMonitorId(id);
-            setView("inbox");
-          }}
+          onSelectMonitor={(id) => openMonitor(id, "results")}
+          onSelectMonitorTab={(id, tab) => openMonitor(id, tab)}
+          onSelectInbox={(id) => openInboxFor(id)}
           onNewMonitor={() => setModal("monitors")}
-          onOpenDigest={() => setModal("digest")}
+          onOpenPlugins={() => setView("plugins")}
+          onOpenEvolution={() => setView("evolution")}
           onOpenOps={() => setView("ops")}
-          onOpenSettings={() => setView("settings")}
+          onOpenSettings={() => openSettings()}
         />
 
         <div className="workspace-main">
@@ -1764,7 +3115,7 @@ function App() {
             <div className="banner warn">
               <span>还没配置模型 API Key。对话和处理内容都需要模型。</span>
               <div className="banner-actions">
-                <button onClick={() => setView("settings")}>配置 Key</button>
+                <button onClick={() => openSettings()}>配置 Key</button>
               </div>
             </div>
           )}
@@ -1776,8 +3127,17 @@ function App() {
           )}
           {error && <div className="banner error">{error}</div>}
 
-          {view === "chat" && (
-            <main className="main-single">
+      {view === "chat" && onboardingOpen && (
+        <OnboardingChat
+          onDone={() => {
+            setOnboardingDismissed(true);
+            setOnboardingOpen(false);
+            void refresh();
+          }}
+        />
+      )}
+      {view === "chat" && !onboardingOpen && (
+        <main className="main-single">
               <ChatPanel
                 messages={messages}
                 streaming={streaming}
@@ -1792,6 +3152,31 @@ function App() {
                   ...bootstrap.state.sources.map((source) => ({ kind: "来源", label: source.name })),
                 ]}
                 suggestion={nextTurnSuggestion(messages, bootstrap.state.monitors.length)}
+                sessionId={chatSessionId}
+                createdMonitors={
+                  chatSessionId
+                    ? bootstrap.state.monitors.filter((monitor) => monitor.originChatSessionId === chatSessionId)
+                    : []
+                }
+                createdStandaloneTasks={
+                  chatSessionId
+                    ? tasks.filter((task) => !task.monitorId && task.originChatSessionId === chatSessionId)
+                    : []
+                }
+                createdSchedules={
+                  chatSessionId
+                    ? bootstrap.state.schedules.filter((schedule) => schedule.originChatSessionId === chatSessionId)
+                    : []
+                }
+                onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+                onOpenStandalone={() => {
+                  setResultStatus("all");
+                  setResultMonitorFilter("__standalone__");
+                  setView("results");
+                }}
+                probeEnabled={bootstrap.settings.profileProbe?.enabled !== false}
+                probeOutcomes={probeOutcomes}
+                onProbeResolved={markProbeResolved}
                 home={{
                   user: user ?? "local",
                   workspace: bootstrap.system?.db.path ?? "",
@@ -1831,9 +3216,17 @@ function App() {
                 sessions={bootstrap.state.sessions}
                 monitors={bootstrap.state.monitors}
                 sources={bootstrap.state.sources}
+                chatSessions={bootstrap.state.chatSessions}
+                schedules={bootstrap.state.schedules}
+                initialTab={activeMonitorTab}
+                highlightEventId={inboxHighlightEventId}
                 seenAt={openBaseline[activeMonitor.id] === "" ? undefined : openBaseline[activeMonitor.id]}
                 discussed={discussed}
+                discussedSessions={discussedSessions}
                 chatNotes={chatNotes}
+                onTabChange={setActiveMonitorTab}
+                onOpenChat={(id) => void openChat(id)}
+                onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
                 onDiscuss={discussTask}
                 onToggle={async () => {
                   await updateMonitor(activeMonitor.id, { enabled: !activeMonitor.enabled });
@@ -1852,6 +3245,8 @@ function App() {
             <InboxWorkspace
               monitors={bootstrap.state.monitors}
               sources={bootstrap.state.sources}
+              initialEventId={inboxHighlightEventId}
+              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
               onChanged={refresh}
             />
           )}
@@ -1861,12 +3256,35 @@ function App() {
               tasks={tasks}
               sessions={bootstrap.state.sessions}
               monitors={bootstrap.state.monitors}
+              schedules={bootstrap.state.schedules}
+              chatSessions={bootstrap.state.chatSessions}
               status={resultStatus}
+              initialMonitorFilter={resultMonitorFilter}
               onStatusChange={setResultStatus}
               discussed={discussed}
+              discussedSessions={discussedSessions}
               chatNotes={chatNotes}
-              onOpenMonitor={openMonitor}
+              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenChat={(id) => void openChat(id)}
+              onOpenInbox={openInboxFor}
               onChanged={refresh}
+              onDiscuss={discussTask}
+            />
+          )}
+
+          {view === "briefing" && (
+            <BriefingWorkspace
+              period={briefingPeriod}
+              onPeriodChange={setBriefingPeriod}
+              monitors={bootstrap.state.monitors}
+              chatSessions={bootstrap.state.chatSessions}
+              schedules={bootstrap.state.schedules}
+              tasks={tasks}
+              discussed={discussed}
+              discussedSessions={discussedSessions}
+              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenChat={(id) => void openChat(id)}
+              onOpenInbox={openInboxFor}
               onDiscuss={discussTask}
             />
           )}
@@ -1875,13 +3293,22 @@ function App() {
             <SavedWorkspace
               tasks={tasks}
               monitors={bootstrap.state.monitors}
+              chatSessions={bootstrap.state.chatSessions}
+              schedules={bootstrap.state.schedules}
               discussed={discussed}
+              discussedSessions={discussedSessions}
               chatNotes={chatNotes}
-              onOpenMonitor={openMonitor}
+              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenChat={(id) => void openChat(id)}
+              onOpenInbox={openInboxFor}
               onChanged={refresh}
               onDiscuss={discussTask}
             />
           )}
+
+          {view === "plugins" && <PluginsView refresh={refresh} />}
+
+          {view === "evolution" && <EvolutionView onOpenPlugins={() => setView("plugins")} />}
 
           {view === "ops" && (
             <OpsModal
@@ -1897,7 +3324,11 @@ function App() {
               embedded
               bootstrap={bootstrap}
               username={user}
-              onClose={() => setView("chat")}
+              focus={settingsFocus}
+              onClose={() => {
+                setSettingsFocus(undefined);
+                setView("chat");
+              }}
               onLogout={() => void handleLogout()}
               onSwitchAccount={() => void handleSwitchAccount()}
               refresh={refresh}
@@ -1908,10 +3339,17 @@ function App() {
             <SearchWorkspace
               results={searchResults ?? { query: "", tasks: [], events: [], messages: [] }}
               monitors={bootstrap.state.monitors}
+              chatSessions={bootstrap.state.chatSessions}
+              schedules={bootstrap.state.schedules}
               loading={searchLoading}
-              onOpenMonitor={openMonitor}
-              onOpenInbox={() => setView("inbox")}
+              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenInbox={openInboxFor}
               onOpenChat={(id) => void openChat(id)}
+              onOpenResults={(status, monitorFilter) => {
+                setResultStatus(status ?? "all");
+                setResultMonitorFilter(monitorFilter ?? "all");
+                setView("results");
+              }}
             />
           )}
 
@@ -1951,6 +3389,10 @@ function App() {
           bootstrap={bootstrap}
           onClose={() => setModal(null)}
           refresh={refresh}
+          onOpenFeishu={() => {
+            setModal(null);
+            openSettings("feishu");
+          }}
           onOpenChat={() => {
             setModal(null);
             setView("chat");
@@ -1961,7 +3403,11 @@ function App() {
         <SettingsModal
           bootstrap={bootstrap}
           username={user}
-          onClose={() => setModal(null)}
+          focus={settingsFocus}
+          onClose={() => {
+            setSettingsFocus(undefined);
+            setModal(null);
+          }}
           onLogout={() => void handleLogout()}
           onSwitchAccount={() => void handleSwitchAccount()}
           refresh={refresh}
@@ -1971,6 +3417,34 @@ function App() {
         <OpsModal bootstrap={bootstrap} onClose={() => setModal(null)} refresh={refresh} />
       )}
       {modal === "digest" && <DigestModal onClose={() => setModal(null)} />}
+      <CommandPalette
+        open={cmdkOpen}
+        onClose={() => setCmdkOpen(false)}
+        items={
+          [
+            { id: "nav-chat", group: "导航", label: "回到对话编排器", hint: "实时问答与任务派发", keywords: "chat 对话", action: () => setView("chat") },
+            { id: "act-new-chat", group: "操作", label: "新建对话", hint: "开启一段全新会话", keywords: "new chat", action: () => void newChat() },
+            { id: "nav-daily", group: "简报", label: "打开日报（每日摘要）", hint: "按天查看结果汇总与导出", keywords: "digest daily 日报 摘要", action: () => { setBriefingPeriod("day"); setView("briefing"); } },
+            { id: "nav-weekly", group: "简报", label: "打开周报（每周汇总）", hint: "查看本周趋势、分布与收藏精选", keywords: "weekly 周报 汇总 趋势", action: () => { setBriefingPeriod("week"); setView("briefing"); } },
+            { id: "nav-saved", group: "导航", label: "收藏夹", hint: "查看已收藏的高价值结果", keywords: "saved bookmarks", action: () => setView("saved") },
+            { id: "nav-plugins", group: "Agent 能力", label: "插件中心（46 个内置插件）", hint: "热插拔信息源与工具授权", keywords: "plugin 插件 amap imap todoist", action: () => setView("plugins") },
+            { id: "nav-evolution", group: "Agent 能力", label: "自进化（RSI）", hint: "查看与合入实验提案", keywords: "evolution rsi", action: () => setView("evolution") },
+            { id: "nav-ops", group: "系统", label: "运行台（Ops）", hint: "队列、定时器、审计与指标", keywords: "ops metrics", action: () => setView("ops") },
+            { id: "nav-settings", group: "系统", label: "设置与记忆画像", hint: "API Key、USER.md 与偏好", keywords: "settings memory", action: () => openSettings() },
+            { id: "nav-inbox", group: "任务", label: "全部收件箱", hint: "查看所有来源捕获的原始事件", keywords: "inbox events", action: () => setView("inbox") },
+            { id: "nav-results", group: "任务", label: "全部结果", hint: "查看已完成的 Worker 交付报告", keywords: "results tasks", action: () => { setResultMonitorFilter("all"); setView("results"); } },
+            { id: "act-theme", group: "外观", label: "切换浅色 / 深色 / 自动主题", hint: `当前：${theme}`, keywords: "theme dark light 主题", action: cycleTheme },
+            ...bootstrap.state.monitors.map((m) => ({
+              id: `mon-${m.id}`,
+              group: "关注任务",
+              label: m.name,
+              hint: m.enabled ? "运行中" : "已暂停",
+              keywords: m.intent,
+              action: () => openMonitor(m.id),
+            })),
+          ] satisfies CommandItem[]
+        }
+      />
     </div>
   );
 }

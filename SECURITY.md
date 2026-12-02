@@ -6,13 +6,13 @@ The project is pre-1.0. Only the latest release receives security fixes.
 
 | Version | Supported |
 |---|---|
-| 0.5.x | ✅ |
-| < 0.5 | ❌ |
+| 0.7.x | ✅ |
+| < 0.7 | ❌ |
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Email the maintainer at `lianzheng.work@gmail.com`
-(replace this address with the project's real security contact before publishing)
+Please **do not open a public issue**. Report vulnerabilities privately via
+GitHub Security Advisories (**Security → Advisories → Report a vulnerability**)
 with:
 
 - what you found and where (file, route, or behaviour),

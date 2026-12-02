@@ -441,3 +441,76 @@ test("update_monitor changes delivery policy and validates ids", async () => {
   const prompt = chatSystemPrompt(state);
   assert.match(prompt, /应用内结果列表/);
 });
+
+test("chat can report Feishu state and save the non-secret half of the setup", async () => {
+  const state = createDefaultState();
+  let status: {
+    configured: boolean;
+    appId?: string;
+    hasSecret: boolean;
+    defaultChatId?: string;
+    transport: "ws" | "poll" | "off";
+    mode: "auto" | "ws" | "poll";
+    connected: boolean;
+    lastEventAt?: string;
+    lastError?: string;
+    chats: number;
+  } = {
+    configured: false,
+    hasSecret: false,
+    transport: "off",
+    mode: "auto",
+    connected: false,
+    chats: 0,
+  };
+  const patches: Array<Record<string, unknown>> = [];
+
+  const tools = chatTools({
+    getState: () => state,
+    save: () => {},
+    createMonitor: () => {
+      throw new Error("not used");
+    },
+    updateMonitor: () => {
+      throw new Error("not used");
+    },
+    addSource: () => {
+      throw new Error("not used");
+    },
+    listPendingApprovals: () => [],
+    decideApproval: () => undefined,
+    readProfile: () => ({ profile: "" }),
+    updateProfile: () => "",
+    buildDigest: () => "",
+    getTask: () => undefined,
+    feishuStatus: () => status,
+    feishuConfigure: (patch) => {
+      patches.push(patch as Record<string, unknown>);
+      if (typeof patch.appId === "string") status = { ...status, configured: true, appId: patch.appId };
+      if (patch.mode) status = { ...status, mode: patch.mode };
+      return { configured: status.configured, hasSecret: status.hasSecret };
+    },
+  });
+
+  const statusTool = tools.find((item) => item.name === "feishu_status");
+  assert.ok(statusTool);
+  const before = (await statusTool.execute("call-1", {})) as { content: Array<{ text: string }> };
+  assert.match(before.content[0].text, /设置 → 飞书/);
+
+  const configure = tools.find((item) => item.name === "feishu_configure");
+  assert.ok(configure);
+  const saved = (await configure.execute("call-2", { appId: "cli_demo", mode: "ws" })) as {
+    content: Array<{ text: string }>;
+  };
+  assert.deepEqual(patches[0], { appId: "cli_demo", mode: "ws" });
+  assert.match(saved.content[0].text, /App Secret/);
+  assert.match(saved.content[0].text, /设置 → 飞书/);
+
+  status = { ...status, hasSecret: true, transport: "ws", connected: true, chats: 3 };
+  const after = (await statusTool.execute("call-3", {})) as { content: Array<{ text: string }> };
+  assert.match(after.content[0].text, /长连接已连接/);
+  assert.match(after.content[0].text, /cli_demo/);
+
+  const empty = (await configure.execute("call-4", {})) as { isError?: boolean };
+  assert.equal(empty.isError, true);
+});

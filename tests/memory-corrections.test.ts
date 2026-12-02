@@ -86,7 +86,7 @@ test("prompt rendering keeps the newest entries and every dimension", () => {
     writeProfile(
       store,
       [
-        "# PROFILE.md",
+        "# USER.md",
         "## 身份与场景",
         "- 工程师",
         "## 长期目标与项目",
@@ -138,7 +138,7 @@ test("an oversized entry is still bounded on disk", () => {
     const entry = readProfileEntries(store).find((item) => item.dimension === "identity");
     assert.ok(entry);
     assert.ok(Array.from(entry.text).length <= 300);
-    assert.ok(readMemoryFile(store, path.join(dir, "memory", "PROFILE.md")).includes("很长"));
+    assert.ok(readMemoryFile(store, path.join(dir, "memory", "USER.md")).includes("很长"));
   } finally {
     close(store, dir);
   }

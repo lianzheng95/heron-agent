@@ -2,7 +2,7 @@ import { uid } from "./clock.js";
 import { MAX_NEW_TASKS_PER_POLL } from "./core.js";
 import { isBatchDue, selectBatch } from "./volume.js";
 import type { Store } from "./store.js";
-import type { EventRecord, EventStatus, Monitor, Source, SourceItem } from "./types.js";
+import type { EventRecord, EventRoutedTask, EventStatus, Monitor, Source, SourceItem, TaskStatus } from "./types.js";
 
 export interface IngestResult {
   accepted: number;
@@ -39,8 +39,18 @@ function eventFromRow(row: EventRow): EventRecord {
   };
 }
 
+const UNSAFE_EVENT_URL_SCHEME = /^(?:javascript|data|vbscript|blob):/i;
+
+/** Strip dangerous executable URL schemes at the central inbox ingress while preserving http(s) and benign plugin URIs (e.g. imap://). */
+export function sanitizeEventUrl(raw: unknown): string {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return "";
+  if (UNSAFE_EVENT_URL_SCHEME.test(value)) return "";
+  return value;
+}
+
 function dedupeKeyFor(item: SourceItem): string {
-  return (item.externalId || item.url || item.title).trim();
+  return (item.externalId || sanitizeEventUrl(item.url) || item.title).trim();
 }
 
 export interface EventQuery {
@@ -59,8 +69,10 @@ export interface EventPage {
 
 /** Filtered, paginated inbox query. `total` is the count before pagination. */
 export function queryEvents(store: Store, query: EventQuery = {}): EventPage {
-  const limit = Math.max(1, Math.min(200, Number(query.limit ?? 50)));
-  const offset = Math.max(0, Number(query.offset ?? 0));
+  const rawLimit = Number(query.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
+  const rawOffset = Number(query.offset);
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const where: string[] = [];
   const params: unknown[] = [];
 
@@ -74,13 +86,15 @@ export function queryEvents(store: Store, query: EventQuery = {}): EventPage {
   }
   if (query.monitorId) {
     where.push(
-      "(dedupe_key IN (SELECT external_id FROM tasks WHERE monitor_id = ?) OR dedupe_key IN (SELECT external_id FROM pending_items WHERE monitor_id = ?))",
+      "(EXISTS (SELECT 1 FROM tasks t WHERE t.monitor_id = ? AND t.source_id = events.source_id AND t.external_id = events.dedupe_key) OR EXISTS (SELECT 1 FROM pending_items p WHERE p.monitor_id = ? AND p.source_id = events.source_id AND p.external_id = events.dedupe_key))",
     );
     params.push(query.monitorId, query.monitorId);
   }
   if (query.q?.trim()) {
-    where.push("(title LIKE ? OR abstract LIKE ?)");
-    params.push(`%${query.q.trim().slice(0, 100)}%`, `%${query.q.trim().slice(0, 100)}%`);
+    // Keep `%` and `_` literal so a query cannot turn into a match-all wildcard.
+    const pattern = `%${query.q.trim().slice(0, 100).replace(/[!%_]/g, "!$&")}%`;
+    where.push("(title LIKE ? ESCAPE '!' OR abstract LIKE ? ESCAPE '!')");
+    params.push(pattern, pattern);
   }
 
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -93,7 +107,56 @@ export function queryEvents(store: Store, query: EventQuery = {}): EventPage {
     limit,
     offset,
   );
-  return { events: rows.map(eventFromRow), total };
+  const events = rows.map(eventFromRow);
+  if (events.length) {
+    const taskLookup = store.db.all<{
+      id: string;
+      event_id: string | null;
+      source_id: string;
+      external_id: string;
+      monitor_id: string | null;
+      monitor_name: string | null;
+      status: string;
+      finished_at: string | null;
+    }>(
+      `SELECT t.id, t.event_id, t.source_id, t.external_id, t.monitor_id, m.name AS monitor_name, t.status, t.finished_at
+         FROM tasks t
+         LEFT JOIN monitors m ON m.id = t.monitor_id
+        WHERE t.event_id IN (${events.map(() => "?").join(",")})
+           OR (t.source_id IN (${events.map(() => "?").join(",")}) AND t.external_id IN (${events.map(() => "?").join(",")}))
+        ORDER BY t.created_at DESC`,
+      ...events.map((item) => item.id),
+      ...events.map((item) => item.sourceId),
+      ...events.map((item) => item.dedupeKey),
+    );
+    const byEventId = new Map<string, EventRoutedTask[]>();
+    const byKey = new Map<string, EventRoutedTask[]>();
+    for (const t of taskLookup) {
+      const ref: EventRoutedTask = {
+        taskId: t.id,
+        monitorId: t.monitor_id ?? undefined,
+        monitorName: t.monitor_name ?? undefined,
+        status: t.status as TaskStatus,
+        finishedAt: t.finished_at ?? undefined,
+      };
+      if (t.event_id) {
+        const list = byEventId.get(t.event_id) ?? [];
+        list.push(ref);
+        byEventId.set(t.event_id, list);
+      }
+      const key = `${t.source_id}::${t.external_id}`;
+      const list = byKey.get(key) ?? [];
+      list.push(ref);
+      byKey.set(key, list);
+    }
+    for (const ev of events) {
+      const merged = new Map<string, EventRoutedTask>();
+      for (const ref of byEventId.get(ev.id) ?? []) merged.set(ref.taskId, ref);
+      for (const ref of byKey.get(`${ev.sourceId}::${ev.dedupeKey}`) ?? []) merged.set(ref.taskId, ref);
+      if (merged.size > 0) ev.routedTasks = [...merged.values()];
+    }
+  }
+  return { events, total };
 }
 
 export function listEvents(store: Store, limit = 50): EventRecord[] {
@@ -119,6 +182,7 @@ export function ingestItems(store: Store, source: Source, items: SourceItem[], n
   store.db.transaction(() => {
     for (const item of items) {
       const key = dedupeKeyFor(item);
+      const safeUrl = sanitizeEventUrl(item.url);
       const inserted = store.db.run(
         `INSERT OR IGNORE INTO events
           (id, source_id, dedupe_key, title, url, abstract, published_at, received_at, status, routed_count)
@@ -127,7 +191,7 @@ export function ingestItems(store: Store, source: Source, items: SourceItem[], n
         source.id,
         key,
         item.title,
-        item.url,
+        safeUrl,
         item.abstract ?? null,
         item.publishedAt ?? null,
         at,
@@ -260,6 +324,7 @@ function routeToMonitor(
     store.addPending(monitor.id, {
       sourceId: source.id,
       sourceName: source.name,
+      eventId: event.id,
       externalId: item.externalId,
       title: item.title,
       url: item.url,
@@ -275,6 +340,8 @@ function routeToMonitor(
     sourceId: source.id,
     sourceName: source.name,
     eventId: event.id,
+    triggerKind: "monitor",
+    originChatSessionId: monitor.originChatSessionId,
     externalId: event.dedupe_key,
     title: event.title,
     url: event.url,
@@ -334,10 +401,20 @@ export function flushPendingMonitors(store: Store, now = new Date()): number {
     const createdIds: string[] = [];
 
     for (const item of selected) {
+      const resolvedEventId =
+        item.eventId ??
+        store.db.get<{ id: string }>(
+          "SELECT id FROM events WHERE source_id = ? AND dedupe_key = ? LIMIT 1",
+          item.sourceId,
+          item.externalId,
+        )?.id;
       const task = store.insertTask({
         monitorId: monitor.id,
         sourceId: item.sourceId,
         sourceName: sourceNameById.get(item.sourceId) ?? item.sourceId,
+        eventId: resolvedEventId,
+        triggerKind: "monitor",
+        originChatSessionId: monitor.originChatSessionId,
         externalId: item.externalId,
         title: item.title,
         url: item.url,
@@ -360,9 +437,9 @@ export function flushPendingMonitors(store: Store, now = new Date()): number {
     }
 
     store.removePending(monitor.id, consumed);
-    // Only a batch that actually produced work consumes the interval. A batch
-    // that was entirely deduplicated should retry on the next tick.
-    if (monitor.volume.mode === "rate_limited" && created > 0) {
+    // Only a batch that actually produced work for THIS monitor consumes its
+    // interval. A batch that was entirely deduplicated should retry on the next tick.
+    if (monitor.volume.mode === "rate_limited" && createdIds.length > 0) {
       store.updateMonitor(monitor.id, { lastBatchAt: now.toISOString(), retryAt: null });
     }
   }
@@ -399,6 +476,7 @@ export function routeEventsToMonitor(
   store: Store,
   eventIds: string[],
   monitorId: string,
+  options: { originChatSessionId?: string } = {},
 ): { created: number; skipped: number; missing: number } {
   const monitor = store.getMonitor(monitorId);
   if (!monitor) throw new Error("monitor not found");
@@ -424,6 +502,8 @@ export function routeEventsToMonitor(
       sourceId: source.id,
       sourceName: source.name,
       eventId: event.id,
+      triggerKind: "inbox_route",
+      originChatSessionId: options.originChatSessionId ?? monitor.originChatSessionId,
       externalId: event.dedupe_key,
       title: event.title,
       url: event.url,
@@ -437,6 +517,7 @@ export function routeEventsToMonitor(
     }
     created += 1;
     createdIds.push(task.id);
+    store.removePending(monitorId, [{ sourceId: source.id, externalId: event.dedupe_key }]);
     store.db.run("UPDATE events SET status = 'routed', routed_count = routed_count + 1 WHERE id = ?", event.id);
   }
 

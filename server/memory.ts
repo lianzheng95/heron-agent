@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { MemoryPack } from "./core.js";
 import { nowIso } from "./clock.js";
+import { buildRsiMemoryContext } from "./memory-rsi.js";
 import type { Store } from "./store.js";
 
 /**
@@ -23,7 +24,13 @@ export const PROFILE_DIMENSIONS = [
 
 export type ProfileDimension = (typeof PROFILE_DIMENSIONS)[number]["id"];
 
-const PROFILE_FILE = "PROFILE.md";
+/**
+ * The durable profile lives in `memory/USER.md` ("user profile"), the file the
+ * onboarding interview and the periodic profile questions write to. Older
+ * installs used `PROFILE.md`; it is migrated on first read, never lost.
+ */
+const PROFILE_FILE = "USER.md";
+const LEGACY_PROFILE_FILE = "PROFILE.md";
 const LIMITS = { profile: 2_400, progress: 1_200 } as const;
 const MAX_PROGRESS_LINES = 12;
 /** One durable fact is one sentence. Long entries are rejected, never silently cut. */
@@ -44,7 +51,7 @@ const DIMENSION_QUOTA: Record<ProfileDimension, number> = {
 };
 
 export const PROFILE_TEMPLATE = [
-  "# PROFILE.md — 长期画像",
+  "# USER.md — 用户画像",
   "",
   "<!-- 只记录跨会话稳定的事实：身份、长期目标、关注领域、输出偏好、边界。一次任务的字数/格式、某条结论都不要写在这里。 -->",
   "",
@@ -53,7 +60,7 @@ export const PROFILE_TEMPLATE = [
 
 export interface ProfileEntry {
   dimension: ProfileDimension;
-  /** 0-based line number in PROFILE.md. */
+  /** 0-based line number in USER.md. */
   line: number;
   text: string;
 }
@@ -67,7 +74,11 @@ function profilePath(store: Store): string {
 }
 
 function progressPath(store: Store, monitorId: string): string {
-  return path.join(memoryRoot(store), "monitor", monitorId, "PROGRESS.md");
+  const clean = monitorId.trim();
+  if (!clean || !/^[A-Za-z0-9._-]+$/.test(clean) || clean === "." || clean === "..") {
+    throw new Error("monitorId 不合法");
+  }
+  return path.join(memoryRoot(store), "monitor", clean, "PROGRESS.md");
 }
 
 export function readMemoryFile(store: Store, file: string): string {
@@ -167,7 +178,25 @@ export function restoreProfileRevision(store: Store, name: string): string {
 }
 
 export function ensureMemoryFiles(store: Store): void {
-  if (!fs.existsSync(profilePath(store))) writeFile(profilePath(store), PROFILE_TEMPLATE);
+  const target = profilePath(store);
+  if (fs.existsSync(target)) return;
+  const legacy = path.join(memoryRoot(store), LEGACY_PROFILE_FILE);
+  if (fs.existsSync(legacy)) {
+    // One-time rename, not a copy: there is exactly one source of truth.
+    try {
+      fs.renameSync(legacy, target);
+      return;
+    } catch {
+      // Cross-device rename can fail; copy then.
+      try {
+        fs.copyFileSync(legacy, target);
+        return;
+      } catch {
+        // fall through to a fresh template
+      }
+    }
+  }
+  writeFile(target, PROFILE_TEMPLATE);
 }
 
 export function readProfile(store: Store): string {
@@ -203,9 +232,19 @@ export function profileHasContent(store: Store): boolean {
 function normalizeProfileText(text: string): string {
   return text
     .replace(/（[^）]*）|\([^)]*\)/g, "")
-    .replace(/[a-zA-Z0-9]/g, "")
     .replace(/[\s，。；、,.!?！？：:【】\[\]"'“”]/g, "")
     .toLowerCase();
+}
+
+function extractNumbers(text: string): string[] {
+  return text.match(/\d+(?:\.\d+)?/g) ?? [];
+}
+
+function hasDifferentNumbers(left: string, right: string): boolean {
+  const a = extractNumbers(left);
+  const b = extractNumbers(right);
+  if (!a.length || !b.length) return false;
+  return a.join(",") !== b.join(",");
 }
 
 function bigrams(text: string): Set<string> {
@@ -254,7 +293,9 @@ export function isProfileCorrection(previous: string, next: string): boolean {
 export function findSimilarProfileEntry(store: Store, content: string): ProfileEntry | undefined {
   const target = normalizeProfileText(content);
   if (target.length < 6) return undefined;
+  const isCorrection = CORRECTION_PATTERN.test(content);
   for (const entry of parseProfileEntries(readProfile(store))) {
+    if (!isCorrection && hasDifferentNumbers(entry.text, content)) continue;
     if (isSimilarText(normalizeProfileText(entry.text), target)) return entry;
   }
   return undefined;
@@ -267,7 +308,12 @@ export function findSimilarProfileEntry(store: Store, content: string): ProfileE
 export function dedupeProfile(store: Store, dimension: ProfileDimension, content: string): number {
   const target = normalizeProfileText(content);
   const duplicates = parseProfileEntries(readProfile(store))
-    .filter((entry) => entry.dimension !== dimension && isSimilarText(normalizeProfileText(entry.text), target))
+    .filter(
+      (entry) =>
+        entry.dimension !== dimension &&
+        !hasDifferentNumbers(entry.text, content) &&
+        isSimilarText(normalizeProfileText(entry.text), target),
+    )
     .sort((left, right) => right.line - left.line);
   for (const entry of duplicates) deleteProfileEntry(store, entry.dimension, entry.line);
   return duplicates.length;
@@ -276,7 +322,7 @@ export function dedupeProfile(store: Store, dimension: ProfileDimension, content
 function dimensionRange(lines: string[], dimension: ProfileDimension): { start: number; end: number } {
   const title = PROFILE_DIMENSIONS.find((item) => item.id === dimension)?.title;
   const start = lines.findIndex((line) => line.trim() === `## ${title}`);
-  if (start < 0) throw new Error(`PROFILE.md 缺少「${title}」小节`);
+  if (start < 0) throw new Error(`USER.md 缺少「${title}」小节`);
   let end = lines.length;
   for (let index = start + 1; index < lines.length; index += 1) {
     if (/^##\s+/.test(lines[index])) {
@@ -333,12 +379,14 @@ export function appendProfileEntry(store: Store, dimension: ProfileDimension, co
 export function replaceProfileSection(store: Store, dimension: ProfileDimension, content: string): string {
   const clean = content.replace(/\r\n/g, "\n").trim();
   if (!clean) throw new Error("记忆内容不能为空");
-  const lines = readProfile(store).split("\n");
-  const { start, end } = dimensionRange(lines, dimension);
   const body = clean
     .split("\n")
-    .map((line) => (line.startsWith("- ") ? line : `- ${line.trim()}`))
-    .filter((line) => line.trim() !== "-");
+    .map((line) => line.trim().replace(/^-\s*/, "").replace(/\s+/g, " ").trim().slice(0, MAX_ENTRY_CHARS))
+    .filter(Boolean)
+    .map((line) => `- ${line}`);
+  if (!body.length) throw new Error("记忆内容不能为空");
+  const lines = readProfile(store).split("\n");
+  const { start, end } = dimensionRange(lines, dimension);
   const next = [...lines.slice(0, start + 1), "", ...body, "", ...lines.slice(end)]
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -385,7 +433,7 @@ export function deleteProfileEntry(store: Store, dimension: ProfileDimension, li
 /** Replace the whole document, validating that the five sections survive. */
 export function writeProfile(store: Store, raw: string): string {
   const text = raw.replace(/\r\n/g, "\n").trim();
-  if (!text) throw new Error("PROFILE.md 不能为空");
+  if (!text) throw new Error("USER.md 不能为空");
   const lines = text.split("\n");
   for (const dimension of PROFILE_DIMENSIONS) {
     if (!lines.some((line) => line.trim() === `## ${dimension.title}`)) {
@@ -452,7 +500,7 @@ export function renderProfileForPrompt(raw: string): string {
  */
 export function memoryPack(
   store: Store,
-  options: { monitorId?: string; budgetTokens?: number } = {},
+  options: { monitorId?: string; query?: string; entityKeys?: string[]; budgetTokens?: number } = {},
 ): MemoryPack {
   ensureMemoryFiles(store);
   const sections: string[] = [];
@@ -460,7 +508,7 @@ export function memoryPack(
 
   const profile = readProfile(store);
   if (parseProfileEntries(profile).length > 0) {
-    sections.push(`[PROFILE.md]\n${clip(renderProfileForPrompt(profile), LIMITS.profile)}`);
+    sections.push(`[USER.md]\n${clip(renderProfileForPrompt(profile), LIMITS.profile)}`);
     files.push(PROFILE_FILE);
   }
 
@@ -469,6 +517,20 @@ export function memoryPack(
     if (progress) {
       sections.push(`[PROGRESS.md]\n${progress}`);
       files.push(`monitor/${options.monitorId}/PROGRESS.md`);
+    }
+  }
+
+  if (options.query || options.entityKeys?.length) {
+    const rsiText = buildRsiMemoryContext(store, {
+      query: options.query,
+      monitorId: options.monitorId,
+      entityKeys: options.entityKeys,
+      limit: 6,
+      maxChars: 900,
+    });
+    if (rsiText) {
+      sections.push(`[MEMORY_RSI]\n${rsiText}`);
+      files.push("memory_rsi");
     }
   }
 
@@ -485,18 +547,123 @@ export function appendMonitorProgress(
   monitorId: string,
   line: string,
   now = new Date(),
+  provenanceTags?: string[],
 ): void {
   const stamp = nowIso(now).slice(5, 16).replace("T", " ");
   const single = line.replace(/\s+/g, " ").trim();
   const short = Array.from(single).slice(0, 90).join("");
+  const tagSuffix = provenanceTags?.length ? ` [${provenanceTags.slice(0, 5).join(" | ")}]` : "";
   const file = progressPath(store, monitorId);
   const existing = readMemoryFile(store, file).split("\n").filter(Boolean);
-  const next = [...existing, `- ${stamp} ${short}`].slice(-MAX_PROGRESS_LINES);
+  const next = [...existing, `- ${stamp} ${short}${tagSuffix}`].slice(-MAX_PROGRESS_LINES);
   writeFile(file, `${next.join("\n")}\n`);
 }
 
 export function readMonitorProgress(store: Store, monitorId: string): string {
   return readMemoryFile(store, progressPath(store, monitorId));
+}
+
+// ------------------------------------------------ provenance history journal
+
+export type HistoryJournalKind =
+  | "chat_turn"
+  | "monitor_created"
+  | "monitor_updated"
+  | "schedule_created"
+  | "schedule_fired"
+  | "inbox_routed"
+  | "task_created"
+  | "task_finished"
+  | "bookmark";
+
+export interface HistoryJournalEntry {
+  kind: HistoryJournalKind;
+  title: string;
+  detail?: string;
+  provenanceTags?: string[];
+  chatSessionId?: string;
+  monitorId?: string;
+  scheduleId?: string;
+  taskId?: string;
+  eventId?: string;
+  now?: Date;
+}
+
+function journalDir(store: Store): string {
+  return path.join(memoryRoot(store), "journal");
+}
+
+function localJournalDay(now: Date): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Append-only daily ledger persisted under `memory/journal/YYYY-MM-DD.md`.
+ * Records the complete lifecycle of chats, monitors, schedules, inbox routes,
+ * task results, and bookmarks together with their provenance tags so nothing is
+ * lost and every artifact can be traced back to its upstream origin on disk.
+ */
+export function appendHistoryJournal(store: Store, entry: HistoryJournalEntry): string {
+  const now = entry.now ?? new Date();
+  const day = localJournalDay(now);
+  const file = path.join(journalDir(store), `${day}.md`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  const tags = [
+    ...new Set([
+      ...(entry.provenanceTags ?? []),
+      ...(entry.chatSessionId ? [`chat:${entry.chatSessionId}`] : []),
+      ...(entry.monitorId ? [`monitor:${entry.monitorId}`] : []),
+      ...(entry.scheduleId ? [`schedule:${entry.scheduleId}`] : []),
+      ...(entry.taskId ? [`task:${entry.taskId}`] : []),
+      ...(entry.eventId ? [`event:${entry.eventId}`] : []),
+    ]),
+  ]
+    .map((t) => t.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const title = entry.title.replace(/\s+/g, " ").trim().slice(0, 140);
+  const detail = entry.detail ? entry.detail.replace(/\s+/g, " ").trim().slice(0, 260) : "";
+  const tagText = tags.length ? ` [${tags.join(" | ")}]` : "";
+  const line = `- ${hh}:${mm}:${ss} (${entry.kind}) ${title}${detail ? ` — ${detail}` : ""}${tagText}\n`;
+
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, `# Heron 历史与来源日志 · ${day}\n\n${line}`, "utf8");
+  } else {
+    fs.appendFileSync(file, line, "utf8");
+  }
+  return file;
+}
+
+export function readHistoryJournal(store: Store, date?: string): { date: string; content: string; file: string } {
+  const day = (date ?? localJournalDay(new Date())).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("日期格式应为 YYYY-MM-DD");
+  const file = path.join(journalDir(store), `${day}.md`);
+  return { date: day, content: readMemoryFile(store, file), file };
+}
+
+export function listHistoryJournals(store: Store): Array<{ date: string; bytes: number }> {
+  const dir = journalDir(store);
+  try {
+    return fs
+      .readdirSync(dir)
+      .filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
+      .sort()
+      .reverse()
+      .map((name) => ({
+        date: name.slice(0, 10),
+        bytes: fs.statSync(path.join(dir, name)).size,
+      }));
+  } catch {
+    return [];
+  }
 }
 
 function clip(text: string, max: number): string {

@@ -29,7 +29,9 @@ function summaryParagraphs(monitor: Monitor, sources: Source[]): string[] {
     `「${monitor.name}」${monitor.enabled ? "正在运行" : "已暂停"}，关注 ${names.join("、") || "还没有订阅来源"}。${monitor.group ? `归在「${monitor.group}」这组里。` : ""}`,
     `${cadence}，每天最多 ${monitor.volume.maxTasksPerDay} 条；${formatCostEstimate(monitor.volume)}。`,
     `每条内容值不值得看，不在这里判断，而是交给一次独立处理，按这段标准来：${monitor.intent}`,
-    `处理时可以用 ${monitor.tools?.length ? monitor.tools.join("、") : "全部只读工具"}；结果${channel === "webhook" ? "会发到你配置的 webhook" : "会进应用内的结果列表"}${approval}。`,
+    `处理时可以用 ${monitor.tools?.length ? monitor.tools.join("、") : "全部工具"}；结果${
+      channel === "webhook" ? "会发到你配置的 webhook" : channel === "feishu" ? "会发到指定的飞书会话" : "会进应用内的结果列表"
+    }${approval}。`,
     monitor.pending && monitor.pending.length > 0 ? `现在还有 ${monitor.pending.length} 条排着队等处理。` : "目前没有排队的条目。",
   ];
 }
@@ -53,14 +55,19 @@ export function MonitorConfigCard({
   const [diffFor, setDiffFor] = useState<string | null>(null);
 
   const toggleHistory = async () => {
+    if (busy) return;
     if (history) {
       setHistory(null);
       return;
     }
+    setBusy(true);
+    setError("");
     try {
       setHistory(await getIntentHistory(monitor.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -189,9 +196,11 @@ export function MonitorConfigCard({
           {mode === "view" && (
             <button
               className="text-btn"
+              disabled={busy}
               onClick={() => {
+                setError("");
                 void downloadFile(`/api/monitors/${encodeURIComponent(monitor.id)}/config`, `${monitor.name}.json`).catch(
-                  (error: Error) => window.alert(`导出失败：${error.message}`),
+                  (err: Error) => setError(`导出失败：${err.message}`),
                 );
               }}
               title="导出为 JSON 配置，别人导入即可复用"
@@ -231,6 +240,12 @@ export function MonitorConfigCard({
               if (error) setError("");
             }}
             onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelEditing();
+                return;
+              }
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 void saveJson();

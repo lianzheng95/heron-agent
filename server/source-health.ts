@@ -29,7 +29,9 @@ interface SourceRow {
 
 /** Per-source health: last check/error, recent volume, and total produced tasks. */
 export function buildSourceHealth(store: Store, now = new Date(), days = 7): SourceHealth[] {
-  const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
+  const safeDays = Number.isFinite(days) && days > 0 ? Math.min(365, Math.max(1, Math.floor(days))) : 7;
+  const baseMs = Number.isFinite(now.getTime()) ? now.getTime() : Date.now();
+  const cutoff = new Date(baseMs - safeDays * 86_400_000).toISOString();
   const rows = store.db.all<SourceRow>(
     `SELECT s.id, s.name, s.type, s.last_checked_at, s.last_error, s.consecutive_failures,
             (SELECT COUNT(*) FROM events e WHERE e.source_id = s.id) AS events_total,

@@ -31,10 +31,12 @@ export function decideRestart(info: ExitInfo): RestartDecision {
   if (info.code === 0) {
     return { restart: false, delayMs: 0, nextAttempt: 0, reason: "clean_exit" };
   }
-  const nextAttempt = info.ranMs < HEALTHY_RUN_MS ? info.attempt + 1 : 1;
+  const attempt = Number.isFinite(info.attempt) ? Math.max(0, Math.floor(info.attempt)) : 0;
+  const ranMs = Number.isFinite(info.ranMs) ? Math.max(0, info.ranMs) : 0;
+  const nextAttempt = ranMs < HEALTHY_RUN_MS ? attempt + 1 : 1;
   const delayMs =
-    info.ranMs < CRASH_LOOP_MS
-      ? Math.min(MAX_BACKOFF_MS, 500 * 2 ** Math.min(info.attempt, 6))
+    ranMs < CRASH_LOOP_MS
+      ? Math.min(MAX_BACKOFF_MS, 500 * 2 ** Math.min(attempt, 6))
       : 1_000;
   return {
     restart: true,

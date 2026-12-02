@@ -3,18 +3,22 @@ import path from "node:path";
 import { Db } from "./db.js";
 import { nowIso, uid } from "./clock.js";
 import { MAX_PENDING_ITEMS, defaultVolumePolicy, normalizeVolumePolicy } from "./volume.js";
-import { defaultModel, defaultProvider, getProvider, hasProviderEnv, setProviderEnv } from "./providers.js";
+import { defaultModel, defaultProvider, getProvider, hasProviderEnv } from "./providers.js";
 import { appendIntentLine } from "./intent-note.js";
 import { nextOccurrence, parseFrequency, parseTimeOfDay } from "./schedules.js";
 import type {
+  AccountRecord,
   AppConfig,
   AppSettings,
   AppState,
   ChatMessage,
   ChatSession,
+  IdentityBinding,
   IntentHistoryEntry,
   Monitor,
+  MonitorOriginType,
   MonitorOutput,
+  OwnerProfile,
   PendingItem,
   Schedule,
   ScheduleFrequency,
@@ -24,9 +28,11 @@ import type {
   SourceType,
   Task,
   TaskStatus,
+  TaskTriggerKind,
   ToolCallRecord,
   VolumePolicy,
 } from "./types.js";
+import { normalizeOwner } from "./identity.js";
 
 export { nowIso } from "./clock.js";
 export { uid } from "./clock.js";
@@ -44,11 +50,14 @@ export const DEFAULT_MONITOR_OUTPUT: MonitorOutput = { channel: "local", notify:
 export function normalizeMonitorOutput(input: unknown): MonitorOutput {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return { ...DEFAULT_MONITOR_OUTPUT };
   const value = input as Record<string, unknown>;
-  const channel = value.channel === "webhook" ? "webhook" : "local";
   const notify = value.notify === "approval" ? "approval" : "always";
+  if (value.channel === "feishu") {
+    const chatId = typeof value.chatId === "string" ? value.chatId.trim() : "";
+    return chatId ? { channel: "feishu", chatId, notify } : { channel: "local", notify };
+  }
   const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
-  if (!webhookUrl) return { channel: "local", notify };
-  return { channel, webhookUrl, notify };
+  const channel = value.channel === "webhook" && webhookUrl ? "webhook" : "local";
+  return webhookUrl ? { channel, webhookUrl, notify } : { channel: "local", notify };
 }
 
 export function defaultSources(): Source[] {
@@ -125,6 +134,10 @@ interface MonitorRow {
   tools_json: string | null;
   group_name: string | null;
   max_summary_chars: number | null;
+  origin_type: string | null;
+  origin_chat_session_id: string | null;
+  origin_chat_message_id: string | null;
+  provenance_tags_json: string | null;
   created_at: string;
   last_batch_at: string | null;
   retry_at: string | null;
@@ -137,6 +150,10 @@ export interface TaskRow {
   source_id: string;
   source_name: string;
   event_id: string | null;
+  trigger_kind: string | null;
+  origin_chat_session_id: string | null;
+  schedule_id: string | null;
+  provenance_tags_json: string | null;
   external_id: string;
   title: string;
   url: string;
@@ -170,10 +187,20 @@ interface ScheduleRow {
   enabled: number;
   next_at: string;
   last_run_at: string | null;
+  origin_type: string | null;
+  origin_chat_session_id: string | null;
+  provenance_tags_json: string | null;
   created_at: string;
 }
 
+function normalizeProvenanceTags(tags?: readonly string[]): string[] | undefined {
+  if (!tags?.length) return undefined;
+  const clean = [...new Set(tags.map((item) => item.trim()).filter(Boolean))].slice(0, 16);
+  return clean.length ? clean : undefined;
+}
+
 function scheduleFromRow(row: ScheduleRow): Schedule {
+  const provenanceTags = normalizeProvenanceTags(parseJson<string[]>(row.provenance_tags_json, []));
   return {
     id: row.id,
     instruction: row.instruction,
@@ -183,6 +210,9 @@ function scheduleFromRow(row: ScheduleRow): Schedule {
     enabled: Boolean(row.enabled),
     nextAt: row.next_at,
     lastRunAt: row.last_run_at ?? undefined,
+    originType: row.origin_type === "chat" || row.origin_type === "manual" ? row.origin_type : undefined,
+    originChatSessionId: row.origin_chat_session_id ?? undefined,
+    provenanceTags,
     createdAt: row.created_at,
   };
 }
@@ -196,6 +226,7 @@ interface ChatRow {  id: string;
   tools_json: string | null;
   usage_json: string | null;
   context_json: string | null;
+  probe_json: string | null;
 }
 
 interface SessionRow {
@@ -244,6 +275,23 @@ function parseJson<T>(text: string | null | undefined, fallback: T): T {
 }
 
 export function taskFromRow(row: TaskRow): Task {
+  const provenanceTags = normalizeProvenanceTags(parseJson<string[]>(row.provenance_tags_json, []));
+  const triggerKind =
+    row.trigger_kind === "monitor" ||
+    row.trigger_kind === "inbox_route" ||
+    row.trigger_kind === "chat_oneoff" ||
+    row.trigger_kind === "schedule" ||
+    row.trigger_kind === "manual"
+      ? (row.trigger_kind as TaskTriggerKind)
+      : row.monitor_id
+        ? "monitor"
+        : row.schedule_id
+          ? "schedule"
+          : row.origin_chat_session_id
+            ? "chat_oneoff"
+            : row.source_id === "manual"
+              ? "manual"
+              : undefined;
   return {
     id: row.id,
     monitorId: row.monitor_id ?? undefined,
@@ -251,6 +299,10 @@ export function taskFromRow(row: TaskRow): Task {
     sourceId: row.source_id,
     sourceName: row.source_name,
     eventId: row.event_id ?? undefined,
+    triggerKind,
+    originChatSessionId: row.origin_chat_session_id ?? undefined,
+    scheduleId: row.schedule_id ?? undefined,
+    provenanceTags,
     externalId: row.external_id,
     title: row.title,
     url: row.url,
@@ -305,20 +357,89 @@ export class Store {
   readonly dir: string;
   readonly dbPath: string;
   readonly configPath: string;
+  readonly accountPath: string;
   readonly db: Db;
   config: AppConfig;
+  /** Immutable local identity behind this data directory. */
+  readonly account: AccountRecord;
 
   constructor(dir = process.env.DATA_DIR || path.resolve(process.cwd(), "data")) {
     this.dir = dir;
     this.dbPath = path.join(dir, "alwayson.db");
     this.configPath = path.join(dir, "config.json");
+    this.accountPath = path.join(dir, "account.json");
     fs.mkdirSync(dir, { recursive: true });
     this.db = new Db(this.dbPath);
     this.config = this.readConfig();
+    // Old configs carry a bare feishuOpenId; normalising on read means every
+    // consumer sees bindings without a migration step.
+    this.config.owner = normalizeOwner(this.config.owner);
+    this.account = this.readAccount();
     this.importLegacyState();
     this.ensureDefaults();
     this.backfillSessions();
     this.applyConfig();
+  }
+
+  /**
+   * The local account: a stable `userId` plus the directory name for display.
+   *
+   * The username can change (rename the directory); the userId is what history
+   * should refer to, so it is created once and never derived from the name.
+   */
+  private readAccount(): AccountRecord {
+    const username = path.basename(this.dir);
+    try {
+      if (fs.existsSync(this.accountPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.accountPath, "utf8")) as Partial<AccountRecord>;
+        if (parsed.userId) {
+          return {
+            userId: parsed.userId,
+            username: parsed.username || username,
+            createdAt: parsed.createdAt || nowIso(),
+          };
+        }
+      }
+    } catch {
+      // A broken file is replaced; losing the id only affects cross-device links.
+    }
+    const created: AccountRecord = { userId: uid("usr"), username, createdAt: nowIso() };
+    this.writeAccount(created);
+    return created;
+  }
+
+  private writeAccount(account: AccountRecord): void {
+    const tmp = `${this.accountPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(account, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, this.accountPath);
+  }
+
+  /** Owner profile with bindings normalised (and legacy fields dropped). */
+  get owner(): OwnerProfile {
+    return this.config.owner ?? {};
+  }
+
+  /** Merge a patch into the owner profile; bindings are replaced wholesale. */
+  setOwner(patch: Partial<OwnerProfile>): OwnerProfile {
+    const next = normalizeOwner({ ...this.owner, ...patch });
+    this.config.owner = next;
+    this.saveConfig();
+    return next;
+  }
+
+  /** Add or replace one external identity binding. */
+  bindIdentity(binding: IdentityBinding): OwnerProfile {
+    const others = (this.owner.bindings ?? []).filter(
+      (item) => !(item.kind === binding.kind && item.id === binding.id),
+    );
+    return this.setOwner({ bindings: [...others, binding] });
+  }
+
+  unbindIdentity(kind: IdentityBinding["kind"], id?: string): OwnerProfile {
+    const bindings = (this.owner.bindings ?? []).filter(
+      (item) => !(item.kind === kind && (!id || item.id === id)),
+    );
+    return this.setOwner({ bindings });
   }
 
   /**
@@ -382,6 +503,7 @@ export class Store {
   getSettings(): AppSettings {
     const rows = this.db.all<{ key: string; value: string }>("SELECT key, value FROM settings");
     const map = new Map(rows.map((row) => [row.key, row.value]));
+    const rawCap = Number(map.get("dailyCostCapUsd") ?? 0);
     return {
       provider: map.get("provider") ?? DEFAULT_PROVIDER,
       model: map.get("model") ?? DEFAULT_MODEL,
@@ -389,12 +511,24 @@ export class Store {
       paused: map.get("paused") === "1",
       quietStart: map.get("quietStart") ?? "",
       quietEnd: map.get("quietEnd") ?? "",
-      dailyCostCapUsd: Number(map.get("dailyCostCapUsd") ?? 0) || 0,
+      dailyCostCapUsd: Number.isFinite(rawCap) && rawCap > 0 ? rawCap : 0,
     };
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
-    const next = { ...this.getSettings(), ...patch };
+    const normalizeQuiet = (value: unknown): string => {
+      if (typeof value !== "string" || !value.trim()) return "";
+      const parsed = parseTimeOfDay(value);
+      return parsed.ok && parsed.value ? parsed.value : "";
+    };
+    const merged = { ...this.getSettings(), ...patch };
+    const rawCap = Number(merged.dailyCostCapUsd);
+    const next: AppSettings = {
+      ...merged,
+      quietStart: normalizeQuiet(merged.quietStart),
+      quietEnd: normalizeQuiet(merged.quietEnd),
+      dailyCostCapUsd: Number.isFinite(rawCap) && rawCap > 0 ? rawCap : 0,
+    };
     const put = (key: string, value: string) =>
       this.db.run(
         "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -433,16 +567,13 @@ export class Store {
     if (next.provider !== settings.provider || next.model !== settings.model || next.demoMode !== settings.demoMode) {
       this.updateSettings(next);
     }
-    if (this.config.keys) {
-      for (const [provider, key] of Object.entries(this.config.keys)) {
-        if (key) setProviderEnv(provider, key);
-      }
-    }
-    // Legacy single-key config: attach it to the configured/current provider.
+    // Legacy single-key config: attach it to the configured/current provider
+    // inside this store only — never mutate process.env across multi-user stores.
     if (this.config.apiKey) {
       this.config.keys ??= {};
-      this.config.keys[next.provider] = this.config.apiKey;
-      setProviderEnv(next.provider, this.config.apiKey);
+      if (!this.config.keys[next.provider]) {
+        this.config.keys[next.provider] = this.config.apiKey;
+      }
     }
   }
 
@@ -453,7 +584,17 @@ export class Store {
   }
 
   apiKeyFor(provider: string): string | undefined {
-    return this.config.keys?.[provider] || process.env[getProvider(provider).env] || undefined;
+    const info = getProvider(provider);
+    if (this.config.keys?.[info.id]) return this.config.keys[info.id];
+    if (info.id === "anthropic") {
+      return (
+        process.env.ANTHROPIC_API_KEY ||
+        process.env.ANTHROPIC_AUTH_TOKEN ||
+        process.env.ANTHROPIC_OAUTH_TOKEN ||
+        undefined
+      );
+    }
+    return process.env[info.env] || undefined;
   }
 
   hasApiKey(provider: string = this.getSettings().provider): boolean {
@@ -571,6 +712,16 @@ export class Store {
   }
 
   private monitorFromRow(row: MonitorRow, pending: PendingItem[]): Monitor {
+    const validOrigin =
+      row.origin_type === "chat" ||
+      row.origin_type === "manual" ||
+      row.origin_type === "onboarding" ||
+      row.origin_type === "import" ||
+      row.origin_type === "clone" ||
+      row.origin_type === "template"
+        ? (row.origin_type as MonitorOriginType)
+        : undefined;
+    const provenanceTags = normalizeProvenanceTags(parseJson<string[]>(row.provenance_tags_json, []));
     return {
       id: row.id,
       name: row.name,
@@ -583,6 +734,10 @@ export class Store {
       tools: parseJson<string[] | undefined>(row.tools_json, undefined),
       output: normalizeMonitorOutput(parseJson<unknown>(row.output_json, undefined)),
       group: row.group_name ?? undefined,
+      originType: validOrigin,
+      originChatSessionId: row.origin_chat_session_id ?? undefined,
+      originChatMessageId: row.origin_chat_message_id ?? undefined,
+      provenanceTags,
       pending: pending.length ? pending : undefined,
       lastBatchAt: row.last_batch_at ?? undefined,
       retryAt: row.retry_at ?? undefined,
@@ -603,12 +758,38 @@ export class Store {
       tools?: string[];
       output?: unknown;
       group?: string;
+      originType?: MonitorOriginType;
+      originChatSessionId?: string;
+      originChatMessageId?: string;
+      provenanceTags?: string[];
       /** Seed the intent history (default manual). */
       intentSource?: string;
     },
   ): Monitor {
     const sourceIds = input.sourceIds;
-    const volume = normalizeVolumePolicy(input.volume, sourceIds, this.listSources());
+    const allSources = this.listSources();
+    const volume = normalizeVolumePolicy(input.volume, sourceIds, allSources);
+    const originType: MonitorOriginType =
+      input.originType ??
+      (input.originChatSessionId || input.intentSource === "chat"
+        ? "chat"
+        : input.intentSource === "import"
+          ? "import"
+          : input.intentSource === "clone"
+            ? "clone"
+            : input.intentSource === "template"
+              ? "template"
+              : "manual");
+    const autoTags: string[] = [
+      `origin:${originType}`,
+      ...(input.originChatSessionId ? [`chat:${input.originChatSessionId}`] : []),
+      ...sourceIds.map((sid) => {
+        const src = allSources.find((s) => s.id === sid);
+        return `source:${src?.type ?? sid}`;
+      }),
+      ...(input.provenanceTags ?? []),
+    ];
+    const provenanceTags = normalizeProvenanceTags(autoTags);
     const monitor: Monitor = {
       id: input.id ?? uid("mon"),
       name: input.name,
@@ -621,10 +802,17 @@ export class Store {
       tools: input.tools,
       output: normalizeMonitorOutput(input.output),
       group: input.group?.trim() || undefined,
+      originType,
+      originChatSessionId: input.originChatSessionId,
+      originChatMessageId: input.originChatMessageId,
+      provenanceTags,
       pending: [],
     };
     this.db.run(
-      "INSERT INTO monitors (id, name, intent, source_ids_json, enabled, volume_json, output_json, tools_json, group_name, max_summary_chars, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO monitors
+        (id, name, intent, source_ids_json, enabled, volume_json, output_json, tools_json, group_name,
+         max_summary_chars, origin_type, origin_chat_session_id, origin_chat_message_id, provenance_tags_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       monitor.id,
       monitor.name,
       monitor.intent,
@@ -635,9 +823,13 @@ export class Store {
       monitor.tools ? JSON.stringify(monitor.tools) : null,
       monitor.group ?? null,
       monitor.maxSummaryChars ?? null,
+      monitor.originType ?? null,
+      monitor.originChatSessionId ?? null,
+      monitor.originChatMessageId ?? null,
+      monitor.provenanceTags ? JSON.stringify(monitor.provenanceTags) : null,
       monitor.createdAt,
     );
-    this.recordIntentHistory(monitor.id, monitor.intent, input.intentSource ?? "manual");
+    this.recordIntentHistory(monitor.id, monitor.intent, input.intentSource ?? originType);
     return monitor;
   }
 
@@ -761,6 +953,7 @@ export class Store {
       monitor_id: string;
       source_id: string;
       source_name: string;
+      event_id: string | null;
       external_id: string;
       title: string;
       url: string;
@@ -774,6 +967,7 @@ export class Store {
       list.push({
         sourceId: row.source_id,
         sourceName: row.source_name,
+        eventId: row.event_id ?? undefined,
         externalId: row.external_id,
         title: row.title,
         url: row.url,
@@ -796,11 +990,12 @@ export class Store {
   addPending(monitorId: string, item: PendingItem): boolean {
     const result = this.db.run(
       `INSERT OR IGNORE INTO pending_items
-        (monitor_id, source_id, source_name, external_id, title, url, abstract, published_at, discovered_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (monitor_id, source_id, source_name, event_id, external_id, title, url, abstract, published_at, discovered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       monitorId,
       item.sourceId,
       item.sourceName,
+      item.eventId ?? null,
       item.externalId,
       item.title,
       item.url,
@@ -860,16 +1055,23 @@ export class Store {
 
   createSession(input: { monitorId?: string; title: string; taskIds: string[] }): Session {
     const id = uid("ses");
-    this.db.run(
-      "INSERT INTO sessions (id, monitor_id, title, status, task_ids_json, item_count, created_at) VALUES (?, ?, ?, 'running', ?, ?, ?)",
-      id,
-      input.monitorId ?? null,
-      input.title,
-      JSON.stringify(input.taskIds),
-      input.taskIds.length,
-      nowIso(),
-    );
-    return this.refreshSession(id)!;
+    return this.db.transaction(() => {
+      this.db.run(
+        "INSERT INTO sessions (id, monitor_id, title, status, task_ids_json, item_count, created_at) VALUES (?, ?, ?, 'running', ?, ?, ?)",
+        id,
+        input.monitorId ?? null,
+        input.title,
+        JSON.stringify(input.taskIds),
+        input.taskIds.length,
+        nowIso(),
+      );
+      if (input.taskIds.length) {
+        for (const taskId of input.taskIds) {
+          this.db.run("UPDATE tasks SET session_id = ? WHERE id = ?", id, taskId);
+        }
+      }
+      return this.refreshSession(id)!;
+    });
   }
 
   getSession(id: string): Session | undefined {
@@ -907,6 +1109,9 @@ export class Store {
     timeOfDay: string;
     frequency: ScheduleFrequency;
     weekday?: number;
+    originType?: "chat" | "manual";
+    originChatSessionId?: string;
+    provenanceTags?: string[];
     now?: Date;
   }): Schedule {
     const instruction = input.instruction.trim();
@@ -915,26 +1120,48 @@ export class Store {
     if (!time.ok) throw new Error(time.error);
     const frequency = parseFrequency(input.frequency);
     if (!frequency.ok) throw new Error(frequency.error);
+    let weekday: number | undefined;
+    if (frequency.value === "weekly") {
+      const rawDay = input.weekday === undefined ? 1 : Number(input.weekday);
+      if (!Number.isFinite(rawDay)) {
+        throw new Error("每周计划的 weekday 必须是 0-6 的数字（0=周日..6=周六）");
+      }
+      weekday = Math.max(0, Math.min(6, Math.trunc(rawDay)));
+    }
     const now = input.now ?? new Date();
+    const originType: "chat" | "manual" = input.originType ?? (input.originChatSessionId ? "chat" : "manual");
+    const provenanceTags = normalizeProvenanceTags([
+      `origin:${originType}`,
+      `schedule:${frequency.value!}`,
+      ...(input.originChatSessionId ? [`chat:${input.originChatSessionId}`] : []),
+      ...(input.provenanceTags ?? []),
+    ]);
     const schedule: Schedule = {
       id: uid("sch"),
       instruction: instruction.slice(0, 2_000),
       timeOfDay: time.value!,
       frequency: frequency.value!,
-      weekday: frequency.value === "weekly" ? Math.max(0, Math.min(6, Number(input.weekday ?? 1))) : undefined,
+      weekday,
       enabled: true,
-      nextAt: nextOccurrence({ timeOfDay: time.value!, frequency: frequency.value!, weekday: input.weekday }, now).toISOString(),
+      nextAt: nextOccurrence({ timeOfDay: time.value!, frequency: frequency.value!, weekday }, now).toISOString(),
+      originType,
+      originChatSessionId: input.originChatSessionId,
+      provenanceTags,
       createdAt: nowIso(now),
     };
     this.db.run(
-      `INSERT INTO schedules (id, instruction, time_of_day, frequency, weekday, enabled, next_at, created_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      `INSERT INTO schedules
+        (id, instruction, time_of_day, frequency, weekday, enabled, next_at, origin_type, origin_chat_session_id, provenance_tags_json, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       schedule.id,
       schedule.instruction,
       schedule.timeOfDay,
       schedule.frequency,
       schedule.weekday ?? null,
       schedule.nextAt,
+      schedule.originType ?? null,
+      schedule.originChatSessionId ?? null,
+      schedule.provenanceTags ? JSON.stringify(schedule.provenanceTags) : null,
       schedule.createdAt,
     );
     return schedule;
@@ -995,20 +1222,36 @@ export class Store {
   }
 
   /** Queue one piece of work with its own instruction, outside any Monitor. */
-  createManualTask(input: { instruction: string; title?: string; url?: string; priority?: number }): Task {
+  createManualTask(input: {
+    instruction: string;
+    title?: string;
+    url?: string;
+    priority?: number;
+    triggerKind?: TaskTriggerKind;
+    originChatSessionId?: string;
+    scheduleId?: string;
+    provenanceTags?: string[];
+  }): Task {
     const instruction = input.instruction.trim();
     if (!instruction) throw new Error("任务内容不能为空");
     const source = this.ensureManualSource();
     const title = (input.title ?? instruction).replace(/\s+/g, " ").trim().slice(0, 80) || "手动任务";
+    const triggerKind: TaskTriggerKind =
+      input.triggerKind ??
+      (input.scheduleId ? "schedule" : input.originChatSessionId ? "chat_oneoff" : "manual");
     const task = this.insertTask({
       sourceId: source.id,
-      sourceName: source.name,
+      sourceName: triggerKind === "schedule" ? "定时计划" : triggerKind === "chat_oneoff" ? "对话任务" : source.name,
       externalId: uid("manual"),
       title,
       url: input.url?.trim() ?? "",
       abstract: instruction,
       instruction,
       priority: input.priority ?? 10,
+      triggerKind,
+      originChatSessionId: input.originChatSessionId,
+      scheduleId: input.scheduleId,
+      provenanceTags: input.provenanceTags,
     });
     if (!task) throw new Error("任务创建失败");
     return task;
@@ -1078,6 +1321,10 @@ export class Store {
     sourceId: string;
     sourceName: string;
     eventId?: string;
+    triggerKind?: TaskTriggerKind;
+    originChatSessionId?: string;
+    scheduleId?: string;
+    provenanceTags?: string[];
     externalId: string;
     title: string;
     url: string;
@@ -1088,6 +1335,21 @@ export class Store {
     status?: TaskStatus;
     demo?: boolean;
   }): Task | undefined {
+    const monitor = input.monitorId ? this.getMonitor(input.monitorId) : undefined;
+    const triggerKind: TaskTriggerKind =
+      input.triggerKind ??
+      (input.monitorId ? "monitor" : input.scheduleId ? "schedule" : input.originChatSessionId ? "chat_oneoff" : "manual");
+    const originChatSessionId = input.originChatSessionId ?? monitor?.originChatSessionId;
+    const autoTags: string[] = [
+      `trigger:${triggerKind}`,
+      ...(input.monitorId ? [`monitor:${input.monitorId}`] : []),
+      ...(originChatSessionId ? [`chat:${originChatSessionId}`] : []),
+      ...(input.scheduleId ? [`schedule:${input.scheduleId}`] : []),
+      ...(input.eventId ? [`event:${input.eventId}`] : []),
+      ...(input.sourceId ? [`source:${input.sourceId}`] : []),
+      ...(input.provenanceTags ?? []),
+    ];
+    const provenanceTags = normalizeProvenanceTags(autoTags);
     const task: Task = {
       id: uid("task"),
       monitorId: input.monitorId,
@@ -1095,6 +1357,10 @@ export class Store {
       sourceId: input.sourceId,
       sourceName: input.sourceName,
       eventId: input.eventId,
+      triggerKind,
+      originChatSessionId,
+      scheduleId: input.scheduleId,
+      provenanceTags,
       externalId: input.externalId,
       title: input.title,
       url: input.url,
@@ -1109,15 +1375,20 @@ export class Store {
     };
     const result = this.db.run(
       `INSERT OR IGNORE INTO tasks
-        (id, monitor_id, session_id, source_id, source_name, event_id, external_id, title, url, abstract,
-         published_at, instruction, status, priority, attempts, demo, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, monitor_id, session_id, source_id, source_name, event_id, trigger_kind, origin_chat_session_id,
+         schedule_id, provenance_tags_json, external_id, title, url, abstract, published_at, instruction,
+         status, priority, attempts, demo, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       task.id,
       input.monitorId ?? null,
       input.sessionId ?? null,
       input.sourceId,
       input.sourceName,
       input.eventId ?? null,
+      task.triggerKind ?? null,
+      task.originChatSessionId ?? null,
+      task.scheduleId ?? null,
+      task.provenanceTags ? JSON.stringify(task.provenanceTags) : null,
       input.externalId,
       input.title,
       input.url,
@@ -1173,13 +1444,19 @@ export class Store {
 
   /** Persist a manual ordering for bookmarked results (1-based). */
   reorderBookmarks(ids: string[]): number {
-    const clean = ids.filter((id) => Boolean(id));
+    const clean = [...new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0))];
+    let updated = 0;
     this.db.transaction(() => {
-      clean.forEach((id, index) => {
-        this.db.run("UPDATE tasks SET bookmark_rank = ? WHERE id = ? AND bookmarked = 1", index + 1, id);
-      });
+      let rank = 1;
+      for (const id of clean) {
+        const res = this.db.run("UPDATE tasks SET bookmark_rank = ? WHERE id = ? AND bookmarked = 1", rank, id);
+        if (res.changes > 0) {
+          rank += 1;
+          updated += 1;
+        }
+      }
     });
-    return clean.length;
+    return updated;
   }
 
   /** Pause or resume many monitors at once (group-level actions). */
@@ -1226,11 +1503,12 @@ export class Store {
   searchTasks(query: string, limit = 20): Task[] {
     const clean = query.trim();
     if (!clean) return [];
-    const pattern = `%${clean}%`;
+    const escaped = clean.replace(/[!%_]/g, "!$&");
+    const pattern = `%${escaped}%`;
     return this.db
       .all<TaskRow>(
         `SELECT * FROM tasks
-          WHERE title LIKE ? OR summary LIKE ? OR cancel_reason LIKE ?
+          WHERE title LIKE ? ESCAPE '!' OR summary LIKE ? ESCAPE '!' OR cancel_reason LIKE ? ESCAPE '!'
           ORDER BY created_at DESC LIMIT ?`,
         pattern,
         pattern,
@@ -1342,13 +1620,14 @@ export class Store {
       tools: parseJson<ChatMessage["tools"]>(row.tools_json, undefined),
       usage: parseJson<ChatMessage["usage"]>(row.usage_json, undefined),
       context: parseJson<ChatMessage["context"]>(row.context_json, undefined),
+      probe: parseJson<ChatMessage["probe"]>(row.probe_json, undefined),
     }));
   }
 
   addChat(message: ChatMessage): void {
     const sessionId = message.sessionId ?? this.latestChatSession()?.id ?? this.createChatSession().id;
     this.db.run(
-      "INSERT INTO chat_messages (id, session_id, role, text, created_at, thinking, tools_json, usage_json, context_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO chat_messages (id, session_id, role, text, created_at, thinking, tools_json, usage_json, context_json, probe_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       message.id,
       sessionId,
       message.role,
@@ -1358,6 +1637,7 @@ export class Store {
       message.tools ? JSON.stringify(message.tools) : null,
       message.usage ? JSON.stringify(message.usage) : null,
       message.context ? JSON.stringify(message.context) : null,
+      message.probe ? JSON.stringify(message.probe) : null,
     );
     this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", message.createdAt, sessionId);
     if (message.role === "user") {
@@ -1598,14 +1878,19 @@ export class Store {
     options: { taskDays?: number; eventDays?: number; chatKeep?: number } = {},
     now = new Date(),
   ): { tasks: number; events: number; runs: number; toolCalls: number; chat: number } {
-    const taskDays = options.taskDays ?? Number(process.env.TASK_RETENTION_DAYS || 90);
-    const eventDays = options.eventDays ?? Number(process.env.EVENT_RETENTION_DAYS || 30);
-    const chatKeep = options.chatKeep ?? Number(process.env.CHAT_KEEP || 200);
-    const taskCutoff = new Date(now.getTime() - taskDays * 86_400_000).toISOString();
-    const eventCutoff = new Date(now.getTime() - eventDays * 86_400_000).toISOString();
+    const clampPositive = (raw: unknown, fallback: number): number => {
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : fallback;
+    };
+    const taskDays = clampPositive(options.taskDays ?? process.env.TASK_RETENTION_DAYS, 90);
+    const eventDays = clampPositive(options.eventDays ?? process.env.EVENT_RETENTION_DAYS, 30);
+    const chatKeep = clampPositive(options.chatKeep ?? process.env.CHAT_KEEP, 200);
+    const baseMs = Number.isFinite(now.getTime()) ? now.getTime() : Date.now();
+    const taskCutoff = new Date(baseMs - taskDays * 86_400_000).toISOString();
+    const eventCutoff = new Date(baseMs - eventDays * 86_400_000).toISOString();
 
     const tasks = this.db.run(
-      "DELETE FROM tasks WHERE created_at < ? AND status IN ('done', 'cancelled', 'failed')",
+      "DELETE FROM tasks WHERE created_at < ? AND status IN ('done', 'cancelled', 'failed') AND COALESCE(bookmarked, 0) = 0",
       taskCutoff,
     ).changes;
     const events = this.db.run(
@@ -1634,13 +1919,14 @@ export class Store {
   /** Keep the newest N backups, delete the rest. */
   pruneBackups(dir: string, keep = 7): number {
     if (!fs.existsSync(dir)) return 0;
+    const safeKeep = Number.isFinite(keep) ? Math.max(1, Math.floor(keep)) : 7;
     const files = fs
       .readdirSync(dir)
       .filter((name) => name.startsWith("alwayson-") && name.endsWith(".db"))
       .sort()
       .reverse();
     let removed = 0;
-    for (const name of files.slice(keep)) {
+    for (const name of files.slice(safeKeep)) {
       try {
         fs.rmSync(path.join(dir, name));
         removed += 1;

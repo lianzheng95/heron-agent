@@ -37,11 +37,18 @@ function providerKeys(providerId: string): string[] {
   return keys;
 }
 
-export function workerEnv(providerId: string, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function workerEnv(
+  providerId: string,
+  base: NodeJS.ProcessEnv = process.env,
+  overrideKey?: string,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of [...BASE_KEYS, ...providerKeys(providerId)]) {
     const value = base[key];
     if (value !== undefined) env[key] = value;
+  }
+  if (overrideKey?.trim()) {
+    env[getProvider(providerId).env] = overrideKey.trim();
   }
   return env;
 }

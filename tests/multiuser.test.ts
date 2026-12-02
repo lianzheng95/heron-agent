@@ -104,7 +104,7 @@ test("user registry: per-user directories stay isolated and are rehydrated after
     );
     assert.equal(second.instance.store.listChatSessions().length, 1, "B keeps its own default chat session");
     assert.ok(fs.existsSync(path.join(first.instance.dir, "alwayson.db")));
-    assert.ok(fs.existsSync(path.join(first.instance.dir, "memory", "PROFILE.md")));
+    assert.ok(fs.existsSync(path.join(first.instance.dir, "memory", "USER.md")));
     assert.equal(registry.findSourceOwner(hookSource.id)?.username, "测试用户A");
 
     // Traversal attempts never touch the filesystem outside data/users/.

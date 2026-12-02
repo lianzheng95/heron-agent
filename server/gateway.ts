@@ -3,37 +3,37 @@ import { nowIso, uid } from "./clock.js";
 import { safeFetchText, stripHtml } from "./net.js";
 import { listFiles, readTextFile, filesRoot, FileAccessError } from "./fs-tools.js";
 import { appendProfileEntryDetailed } from "./memory.js";
+import { recordMemoryItem, syncProfileDiffToMemoryRsi } from "./memory-rsi.js";
 import { notifyNow } from "./outbox.js";
+import { runFeishuTool } from "./feishu-tools.js";
+import type { FeishuService } from "./feishu-service.js";
 import type { ProfileDimension } from "./memory.js";
 import type { Store } from "./store.js";
+import { BUILTIN_PLUGINS } from "./plugins/registry.js";
+import { PluginService } from "./plugins/service.js";
+import { fetchWithSafeRedirects, readBoundedResponseText } from "./plugins/http-kit.js";
+import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "./plugins/types.js";
 
 /**
- * Every tool the gateway can execute. A Monitor's CapabilityBundle is a subset
- * of this list (validated on write), so adding a tool here is what makes it
- * selectable, auditable and budget-guarded.
+ * Every tool any built-in plugin exposes. A Monitor's CapabilityBundle is a
+ * subset of this list (validated on write), so adding a plugin is what makes its
+ * tools selectable, auditable and budget-guarded. Tools implemented inside this
+ * gateway (core tools) declare metadata in their plugin manifests; plugin-owned
+ * tools are dispatched to the plugin implementation.
  */
-export const GATEWAY_TOOLS = [
-  "web_fetch",
-  "citations_lookup",
-  "github_search_code",
-  "arxiv_search",
-  "web_search",
-  "read_file",
-  "list_files",
-  "remember",
-  "notify_user",
-] as const;
-export type GatewayToolName = (typeof GATEWAY_TOOLS)[number];
+export const GATEWAY_TOOLS: readonly string[] = BUILTIN_PLUGINS.flatMap((plugin) =>
+  plugin.tools.map((tool) => tool.name),
+);
+
+export type GatewayToolName = string;
 
 /** Read-only, network-only subset. Kept for callers that want a narrow bundle. */
 export const DEFAULT_TOOLS = ["web_fetch", "citations_lookup", "github_search_code"] as const;
 
 /**
- * The bundle a task gets when it does not restrict itself.
- *
- * A Monitor that never picked tools used to receive only `DEFAULT_TOOLS`, which
- * made half the product look broken ("why can't it read my notes?"). The user
- * asked for full permissions by default; a Monitor can still narrow this list.
+ * The bundle a task gets when it does not restrict itself. A Monitor that never
+ * picked tools receives the full set of enabled plugin tools; the runtime then
+ * removes tools whose plugin the user switched off.
  */
 export const ALL_TOOLS: readonly string[] = GATEWAY_TOOLS;
 
@@ -48,6 +48,8 @@ export interface ToolContext {
   monitorId?: string;
   taskUrl?: string;
   allowedTools: string[];
+  /** Feishu capability, owned by the control plane. Absent when not configured. */
+  feishu?: FeishuService;
 }
 
 export interface ToolExecution {
@@ -59,15 +61,120 @@ function text(body: string, isError = false): ToolExecution {
   return { content: [{ type: "text", text: body }], isError };
 }
 
-function arxivIdFrom(text: string | undefined): string | undefined {
-  if (!text) return undefined;
-  return text.match(/(?:arxiv\.org\/abs\/|arxiv:)([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)/i)?.[1];
+export function normalizeArxivId(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (/^[0-9]{4}\.[0-9]{4,5}(v\d+)?$/i.test(trimmed)) return trimmed;
+  return trimmed.match(/(?:arxiv\.org\/(?:abs|pdf)\/|arxiv:)([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)/i)?.[1];
+}
+
+function xmlText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record["#text"] === "string") return record["#text"];
+    if (typeof record["#cdata"] === "string") return record["#cdata"];
+  }
+  return "";
+}
+
+export function buildArxivSearchQuery(query: string): string {
+  const clean = query.trim();
+  if (/(?:^|[\s(])(?:all|ti|au|abs|co|jr|cat|rn|id):/i.test(clean)) return clean;
+  return `all:${clean}`;
+}
+
+export function formatArxivSearchXml(xml: string): string {
+  const parser = new XMLParser({ ignoreAttributes: false, trimValues: true, parseTagValue: false });
+  const parsed = parser.parse(xml) as { feed?: { entry?: unknown } };
+  const raw = parsed?.feed?.entry;
+  const entries = (Array.isArray(raw) ? raw : raw ? [raw] : []) as Array<Record<string, unknown>>;
+  if (!entries.length) return "没有找到相关论文。";
+  const lines = entries.map((entry) => {
+    const rawAuthors = Array.isArray(entry.author) ? entry.author : entry.author ? [entry.author] : [];
+    const authors = rawAuthors
+      .map((item) => xmlText((item as Record<string, unknown>)?.name).trim())
+      .filter(Boolean)
+      .slice(0, 4)
+      .join(", ");
+    const title = stripHtml(xmlText(entry.title)).replace(/\s+/g, " ").trim();
+    const id = xmlText(entry.id).trim();
+    const published = xmlText(entry.published).trim();
+    const summary = stripHtml(xmlText(entry.summary)).replace(/\s+/g, " ").trim().slice(0, 400);
+    return [
+      title,
+      id,
+      published ? `published ${published.slice(0, 10)}` : "",
+      authors ? `authors ${authors}` : "",
+      summary,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+  return lines.join("\n\n---\n\n");
+}
+
+function pluginService(store: Store): PluginService {
+  return new PluginService(store, BUILTIN_PLUGINS);
+}
+
+/** Core tools are implemented in this gateway; plugins supply the rest. */
+const CORE_TOOL_NAMES = new Set([
+  "read_file",
+  "list_files",
+  "remember",
+  "notify_user",
+  "web_fetch",
+  "web_search",
+  "citations_lookup",
+  "github_search_code",
+  "arxiv_search",
+  "feishu_list_chats",
+  "feishu_read_messages",
+  "feishu_send_message",
+  "feishu_doc",
+  "feishu_bitable",
+  "feishu_sheet",
+]);
+
+function pluginToolContext(
+  store: Store,
+  context: ToolContext,
+  plugin: PluginManifest,
+  service: PluginService,
+): PluginToolContext {
+  return service.toolContext(plugin.id, {
+    taskId: context.taskId,
+    runId: context.runId,
+    monitorId: context.monitorId,
+    taskUrl: context.taskUrl,
+    services: { feishu: context.feishu },
+  });
+}
+
+const SENSITIVE_ARG_KEY = /(secret|token|password|passwd|apikey|api_key|cookie|auth|privatekey|private_key)/i;
+
+/** Recursively mask credential-like tool argument keys before writing to SQLite audit logs. */
+export function redactToolArgs(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || value === undefined || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactToolArgs(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_ARG_KEY.test(key)) {
+      out[key] = "[REDACTED]";
+    } else {
+      out[key] = redactToolArgs(val, depth + 1);
+    }
+  }
+  return out;
 }
 
 /**
  * The Tool Gateway runs in the control plane, never in the worker process:
  * credentials (GITHUB_TOKEN) and network egress stay here, the worker only
- * receives a capability list and gets results back over IPC.
+ * receives a capability list and gets results back over IPC. Plugin tools run
+ * here too, with their own configuration and permission switch enforced.
  */
 export async function executeTool(
   store: Store,
@@ -77,6 +184,7 @@ export async function executeTool(
 ): Promise<ToolExecution> {
   const started = Date.now();
   const id = uid("tool");
+  const safeArgs = redactToolArgs(args) as Record<string, unknown>;
   const record = (status: "ok" | "error" | "denied", result: ToolExecution, error?: string) => {
     store.recordToolCall({
       id,
@@ -84,7 +192,7 @@ export async function executeTool(
       taskId: context.taskId,
       monitorId: context.monitorId,
       name,
-      args,
+      args: safeArgs,
       status,
       error,
       outputChars: result.content.reduce((sum, block) => sum + block.text.length, 0),
@@ -99,8 +207,36 @@ export async function executeTool(
     return result;
   }
 
+  const service = pluginService(store);
+  const owner = service.toolOwner(name);
+  if (owner && !service.enabled(owner.id)) {
+    const result = text(`插件「${owner.name}」已停用，工具 ${name} 不可用。`, true);
+    record("denied", result, "plugin_disabled");
+    return result;
+  }
+  if (owner && !service.toolEnabled(owner.id, name)) {
+    const result = text(`工具 ${name} 已在「${owner.name}」插件权限里关闭。`, true);
+    record("denied", result, "tool_disabled");
+    return result;
+  }
+
   try {
     let result: ToolExecution;
+    if (!CORE_TOOL_NAMES.has(name)) {
+      if (!owner) {
+        result = text(`未知工具：${name}`, true);
+      } else {
+        const executed: ToolExecutionResult = await service.executeTool(
+          name,
+          pluginToolContext(store, context, owner, service),
+          args,
+        );
+        result = { content: executed.content, isError: Boolean(executed.isError) };
+      }
+      record(result.isError ? "error" : "ok", result, result.isError ? "tool_error" : undefined);
+      return result;
+    }
+
     switch (name) {
       case "web_fetch":
         result = await runWebFetch(args);
@@ -109,13 +245,13 @@ export async function executeTool(
         result = await runCitations(context, args);
         break;
       case "github_search_code":
-        result = await runGithubSearch(args);
+        result = await runGithubSearch(service, args);
         break;
       case "arxiv_search":
         result = await runArxivSearch(args);
         break;
       case "web_search":
-        result = await runWebSearch(args);
+        result = await runWebSearch(service, args);
         break;
       case "read_file":
         result = runReadFile(store, args);
@@ -124,10 +260,18 @@ export async function executeTool(
         result = runListFiles(store, args);
         break;
       case "remember":
-        result = runRemember(store, args);
+        result = runRemember(store, context, args);
         break;
       case "notify_user":
         result = runNotify(store, context, args);
+        break;
+      case "feishu_list_chats":
+      case "feishu_read_messages":
+      case "feishu_send_message":
+      case "feishu_doc":
+      case "feishu_bitable":
+      case "feishu_sheet":
+        result = await runFeishuTool(context.feishu, name, args);
         break;
       default:
         result = text(`未知工具：${name}`, true);
@@ -153,19 +297,21 @@ async function runWebFetch(args: Record<string, unknown>): Promise<ToolExecution
 }
 
 async function runCitations(context: ToolContext, args: Record<string, unknown>): Promise<ToolExecution> {
-  const id = String(args.arxivId ?? "").trim() || arxivIdFrom(context.taskUrl) || "";
-  if (!/^[0-9]{4}\.[0-9]{4,5}(v\d+)?$/.test(id)) {
+  const id = normalizeArxivId(String(args.arxivId ?? "")) || normalizeArxivId(context.taskUrl) || "";
+  if (!/^[0-9]{4}\.[0-9]{4,5}(v\d+)?$/i.test(id)) {
     return text("没有找到有效的 arXiv id，无法查询引用。", true);
   }
   const url =
     `https://api.semanticscholar.org/graph/v1/paper/arXiv:${encodeURIComponent(id)}` +
     "?fields=title,citationCount,influentialCitationCount,venue,year,authors,externalIds";
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(20_000),
-    headers: { "user-agent": "Heron/0.0.3" },
+  const { response } = await fetchWithSafeRedirects(url, {
+    timeoutMs: 20_000,
+    providerLabel: "Semantic Scholar",
+    headers: { "user-agent": "Heron/0.7.0" },
   });
   if (!response.ok) return text(`Semantic Scholar HTTP ${response.status}`, true);
-  const data = (await response.json()) as {
+  const { text: rawBody } = await readBoundedResponseText(response, 1_000_000);
+  const data = JSON.parse(rawBody) as {
     title?: string;
     citationCount?: number;
     influentialCitationCount?: number;
@@ -189,24 +335,39 @@ async function runCitations(context: ToolContext, args: Record<string, unknown>)
   );
 }
 
-async function runGithubSearch(args: Record<string, unknown>): Promise<ToolExecution> {  const token = process.env.GITHUB_TOKEN;
-  if (!token) return text("GITHUB_TOKEN 未配置，无法搜索代码；可以用 web_fetch 检查论文页中的 GitHub 链接。", true);
+function configSecret(service: PluginService, pluginId: string, key: string): string {
+  const val = service.config(pluginId)[key];
+  return typeof val === "string" ? val.trim() : "";
+}
+
+async function runGithubSearch(service: PluginService, args: Record<string, unknown>): Promise<ToolExecution> {
+  const token =
+    configSecret(service, "research", "githubToken") ||
+    configSecret(service, "github", "token") ||
+    (process.env.GITHUB_TOKEN ?? "").trim();
+  if (!token) {
+    return text("GITHUB_TOKEN 未配置，无法搜索代码；可在「插件 → 引用与代码检索 / GitHub」中填写 Token（或设置环境变量 GITHUB_TOKEN），或用 web_fetch 检查论文页链接。", true);
+  }
   const query = String(args.query ?? "").trim();
   if (!query) return text("缺少 query", true);
   const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
-  const response = await fetch(
+  const { response } = await fetchWithSafeRedirects(
     `https://api.github.com/search/code?q=${encodeURIComponent(query)}&per_page=${limit}`,
     {
-      signal: AbortSignal.timeout(20_000),
+      timeoutMs: 20_000,
+      providerLabel: "GitHub",
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
-        "user-agent": "Heron/0.0.3",
+        "user-agent": "Heron/0.7.0",
       },
     },
   );
   if (!response.ok) return text(`GitHub HTTP ${response.status}`, true);
-  const data = (await response.json()) as { items?: Array<{ repository?: { full_name?: string }; path?: string; html_url?: string }> };
+  const { text: rawBody } = await readBoundedResponseText(response, 2_000_000);
+  const data = JSON.parse(rawBody) as {
+    items?: Array<{ repository?: { full_name?: string }; path?: string; html_url?: string }>;
+  };
   const lines = (data.items ?? []).map(
     (item) => `${item.repository?.full_name ?? "?"} · ${item.path ?? "?"}\n${item.html_url ?? ""}`,
   );
@@ -223,55 +384,34 @@ async function runArxivSearch(args: Record<string, unknown>): Promise<ToolExecut
   const limit = Math.max(1, Math.min(20, Number(args.limit) || 5));
   const url =
     "https://export.arxiv.org/api/query?search_query=" +
-    encodeURIComponent(`all:${query}`) +
+    encodeURIComponent(buildArxivSearchQuery(query)) +
     `&start=0&max_results=${limit}&sortBy=submittedDate&sortOrder=descending`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(25_000), headers: { "user-agent": "Heron/0.4.0" } });
-  if (!response.ok) return text(`arXiv HTTP ${response.status}`, true);
-  const xml = await response.text();
-  const parser = new XMLParser({ ignoreAttributes: false, trimValues: true });
-  const parsed = parser.parse(xml) as { feed?: { entry?: unknown } };
-  const raw = parsed?.feed?.entry;
-  const entries = (Array.isArray(raw) ? raw : raw ? [raw] : []) as Array<{
-    title?: string;
-    summary?: string;
-    id?: string;
-    published?: string;
-    author?: unknown;
-  }>;
-  if (!entries.length) return text("没有找到相关论文。");
-  const lines = entries.map((entry) => {
-    const authors = Array.isArray(entry.author)
-      ? entry.author.map((item: any) => item?.name).filter(Boolean).slice(0, 4).join(", ")
-      : (entry.author as any)?.name ?? "";
-    return [
-      String(entry.title ?? "").replace(/\s+/g, " ").trim(),
-      String(entry.id ?? "").trim(),
-      entry.published ? `published ${String(entry.published).slice(0, 10)}` : "",
-      authors ? `authors ${authors}` : "",
-      String(entry.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 400),
-    ]
-      .filter(Boolean)
-      .join("\n");
+  const { response } = await fetchWithSafeRedirects(url, {
+    timeoutMs: 25_000,
+    providerLabel: "arXiv",
+    headers: { "user-agent": "Heron/0.7.0" },
   });
-  return text(lines.join("\n\n---\n\n"));
+  if (!response.ok) return text(`arXiv HTTP ${response.status}`, true);
+  const { text: xml } = await readBoundedResponseText(response, 4_000_000);
+  return text(formatArxivSearchXml(xml));
 }
 
 /**
  * Web search needs a provider key (Tavily or Brave). Without one the tool says
  * exactly what to configure instead of pretending the web is unreachable.
  */
-async function runWebSearch(args: Record<string, unknown>): Promise<ToolExecution> {
+async function runWebSearch(service: PluginService, args: Record<string, unknown>): Promise<ToolExecution> {
   const query = String(args.query ?? "").trim();
   if (!query) return text("缺少 query", true);
   const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
-  const tavily = process.env.TAVILY_API_KEY;
-  const brave = process.env.BRAVE_API_KEY;
+  const tavily = configSecret(service, "web", "tavilyApiKey") || (process.env.TAVILY_API_KEY ?? "").trim();
+  const brave = configSecret(service, "web", "braveApiKey") || (process.env.BRAVE_API_KEY ?? "").trim();
 
   /** Provider errors carry the reason in the body; "HTTP 432" alone is useless. */
   const failure = async (provider: string, response: Response): Promise<string> => {
     let detail = "";
     try {
-      detail = (await response.text()).replace(/\s+/g, " ").trim().slice(0, 300);
+      detail = (await readBoundedResponseText(response, 32_768)).text.replace(/\s+/g, " ").trim().slice(0, 300);
     } catch {
       // body already consumed or unreadable
     }
@@ -289,14 +429,16 @@ async function runWebSearch(args: Record<string, unknown>): Promise<ToolExecutio
   const problems: string[] = [];
 
   if (tavily) {
-    const response = await fetch("https://api.tavily.com/search", {
+    const { response } = await fetchWithSafeRedirects("https://api.tavily.com/search", {
       method: "POST",
-      signal: AbortSignal.timeout(25_000),
+      timeoutMs: 25_000,
+      providerLabel: "Tavily",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ api_key: tavily, query, max_results: limit, search_depth: "basic" }),
     });
     if (response.ok) {
-      const data = (await response.json()) as { results?: Array<{ title?: string; url?: string; content?: string }> };
+      const { text: rawBody } = await readBoundedResponseText(response, 2_000_000);
+      const data = JSON.parse(rawBody) as { results?: Array<{ title?: string; url?: string; content?: string }> };
       const rows = (data.results ?? []).map(
         (item) => `${item.title ?? ""}\n${item.url ?? ""}\n${(item.content ?? "").slice(0, 400)}`,
       );
@@ -307,15 +449,19 @@ async function runWebSearch(args: Record<string, unknown>): Promise<ToolExecutio
   }
 
   if (brave) {
-    const response = await fetch(
+    const { response } = await fetchWithSafeRedirects(
       `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`,
       {
-        signal: AbortSignal.timeout(25_000),
-        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": "Heron/0.4.0" },
+        timeoutMs: 25_000,
+        providerLabel: "Brave",
+        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": "Heron/0.7.0" },
       },
     );
     if (response.ok) {
-      const data = (await response.json()) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } };
+      const { text: rawBody } = await readBoundedResponseText(response, 2_000_000);
+      const data = JSON.parse(rawBody) as {
+        web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
+      };
       const rows = (data.web?.results ?? []).map(
         (item) => `${item.title ?? ""}\n${item.url ?? ""}\n${stripHtml(item.description ?? "").slice(0, 400)}`,
       );
@@ -328,7 +474,7 @@ async function runWebSearch(args: Record<string, unknown>): Promise<ToolExecutio
 
   if (problems.length) return text(problems.join("\n"), true);
   return text(
-    "web_search 还没有配置搜索服务：在 .env 里设置 TAVILY_API_KEY 或 BRAVE_API_KEY 后重启。现在可以用 web_fetch 直接读已知网址。",
+    "web_search 还没有配置搜索服务：可在「插件 → 网页抓取与搜索」中填写 Tavily/Brave API Key（或在 .env 设置 TAVILY_API_KEY / BRAVE_API_KEY）。现在也可以用 web_fetch 直接读已知网址。",
     true,
   );
 }
@@ -367,14 +513,35 @@ const PROFILE_DIMENSIONS = new Set(["identity", "goals", "interests", "output", 
  * only learns while the user is chatting; a week of background work taught it
  * nothing.
  */
-function runRemember(store: Store, args: Record<string, unknown>): ToolExecution {
+function runRemember(store: Store, context: ToolContext, args: Record<string, unknown>): ToolExecution {
   const dimension = String(args.dimension ?? "").trim();
   const content = String(args.content ?? "").trim();
   if (!PROFILE_DIMENSIONS.has(dimension)) {
     return text("dimension 必须是 identity / goals / interests / output / boundaries。", true);
   }
   if (!content) return text("缺少 content", true);
-  const result = appendProfileEntryDetailed(store, dimension as ProfileDimension, content);
+  const dim = dimension as ProfileDimension;
+  const result = appendProfileEntryDetailed(store, dim, content);
+  try {
+    if (result.outcome === "superseded" && result.matched?.text) {
+      syncProfileDiffToMemoryRsi(
+        store,
+        [{ dimension: dim, text: result.matched.text }],
+        [],
+      );
+    }
+    recordMemoryItem(store, {
+      content,
+      dimension: dim,
+      layer: "semantic",
+      monitorId: context.monitorId,
+      sourceKind: result.outcome === "superseded" ? "user_correction" : "observation",
+      contradicts: result.outcome === "superseded",
+      confidence: result.outcome === "superseded" ? 0.9 : 0.78,
+    });
+  } catch {
+    // Keep USER.md write authoritative even if RSI auxiliary store rejects edge input
+  }
   if (result.outcome === "duplicate") {
     return text(`画像里已有接近的记录（${result.matched?.text ?? ""}），没有重复写入。`);
   }
@@ -388,11 +555,24 @@ function runNotify(store: Store, context: ToolContext, args: Record<string, unkn
   const title = String(args.title ?? "").trim();
   const body = String(args.body ?? "").trim();
   if (!title || !body) return text("需要 title 和 body", true);
+  const monitor = context.monitorId ? store.getMonitor(context.monitorId) : undefined;
+  const output = monitor?.output;
+  const channel = output?.channel ?? "local";
+  const target =
+    channel === "feishu" ? output?.chatId : channel === "webhook" ? output?.webhookUrl : undefined;
+  const requiresApproval = output?.notify === "approval";
   const record = notifyNow(store, {
     title,
     body,
     taskId: context.taskId,
     monitorId: context.monitorId,
+    channel,
+    target,
+    requiresApproval,
   });
-  return text(`已排入通知队列（${record.id}），下次投递会发给用户。`);
+  return text(
+    requiresApproval
+      ? `已排入通知队列（${record.id}），等待人工审批后发送给用户。`
+      : `已排入通知队列（${record.id}），下次投递会发给用户。`,
+  );
 }

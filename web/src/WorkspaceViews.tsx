@@ -1,11 +1,152 @@
 import { useEffect, useMemo, useState } from "react";
-import { cancelTask, downloadFile, getEvents, getRelatedTasks, reorderBookmarks, retryTask, routeEvents, setBookmark, updateMonitor } from "./api";
+import { cancelTask, downloadFile, getDigest, getEvents, getRelatedTasks, getWeeklyReport, reorderBookmarks, retryTask, routeEvents, setBookmark, updateMonitor } from "./api";
 import { Markdown } from "./Markdown";
 import { formatVolumePolicy } from "./monitor-config";
-import { appendIntentNote, clusterTasks, filterTasks, focusTasks, groupTasksByDay, savedClusters, savedTasks, sortSaved, unreadTasks } from "./thread-model";
+import { appendIntentNote, clusterTasks, filterTasks, focusTasks, savedClusters, savedTasks, sortSaved, unreadTasks } from "./thread-model";
 import type { SavedSort } from "./thread-model";
-import type { EventRecord, Monitor, RelatedTask, SearchResults, Session, Source, Task, TaskStatus } from "./types";
+import type { ChatSession, Digest, EventRecord, Monitor, MonitorOriginType, RelatedTask, Schedule, SearchResults, Session, Source, Task, TaskStatus, TaskTriggerKind, WeeklyReport } from "./types";
+import type { BriefingPeriod, MonitorSubTab } from "./Sidebar";
 
+const ORIGIN_TYPE_LABEL: Record<MonitorOriginType, string> = {
+  chat: "对话创建",
+  manual: "手动创建",
+  onboarding: "首次引导",
+  import: "配置导入",
+  clone: "任务克隆",
+  template: "模板创建",
+};
+
+const TRIGGER_KIND_LABEL: Record<TaskTriggerKind, string> = {
+  monitor: "常驻监控",
+  inbox_route: "收件箱分派",
+  chat_oneoff: "对话派发",
+  schedule: "定时计划",
+  manual: "手动任务",
+};
+
+export interface ProvenanceTarget {
+  id: string;
+  monitorId?: string;
+  monitorName?: string;
+  sourceName?: string;
+  triggerKind?: TaskTriggerKind;
+  originChatSessionId?: string;
+  scheduleId?: string;
+  eventId?: string;
+  provenanceTags?: string[];
+}
+
+/** Unified clickable provenance chips shown across results, briefings, saved items, and search. */
+export function ProvenanceChips({
+  item,
+  monitors,
+  chatSessions,
+  schedules,
+  discussed,
+  discussedSessions,
+  hideMonitor = false,
+  onOpenMonitor,
+  onOpenChat,
+  onOpenInbox,
+}: {
+  item: ProvenanceTarget;
+  monitors: Monitor[];
+  chatSessions: ChatSession[];
+  schedules?: Schedule[];
+  discussed?: Set<string>;
+  discussedSessions?: Map<string, string>;
+  hideMonitor?: boolean;
+  onOpenMonitor?: (id: string, tab?: MonitorSubTab) => void;
+  onOpenChat?: (id: string) => void;
+  onOpenInbox?: (monitorId?: string, eventId?: string) => void;
+}) {
+  const monitor = item.monitorId ? monitors.find((candidate) => candidate.id === item.monitorId) : undefined;
+  const monitorLabel = item.monitorName ?? monitor?.name;
+  const effectiveChatId = item.originChatSessionId ?? monitor?.originChatSessionId;
+  const originChat = effectiveChatId ? chatSessions.find((session) => session.id === effectiveChatId) : undefined;
+  const schedule = item.scheduleId ? schedules?.find((candidate) => candidate.id === item.scheduleId) : undefined;
+  const discussedSessionId = discussedSessions?.get(item.id);
+  const isDiscussed = Boolean(discussedSessionId || discussed?.has(item.id));
+  const triggerLabel = item.triggerKind ? TRIGGER_KIND_LABEL[item.triggerKind] : undefined;
+
+  return (
+    <span className="provenance-bar" aria-label="来源标签">
+      {!hideMonitor && item.monitorId && (
+        <button
+          type="button"
+          className="prov-chip prov-monitor"
+          title={`打开任务「${monitorLabel ?? item.monitorId}」`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenMonitor?.(item.monitorId!, "results");
+          }}
+        >
+          任务：{monitorLabel ?? item.monitorId}
+        </button>
+      )}
+      {!item.monitorId && (item.scheduleId || item.triggerKind === "schedule") && (
+        <span
+          className="prov-chip prov-schedule"
+          title={schedule ? `${schedule.timeOfDay} (${schedule.frequency}) · ${schedule.instruction}` : "定时计划触发"}
+        >
+          计划{schedule ? `：${schedule.timeOfDay}` : ""}
+        </span>
+      )}
+      {!item.monitorId && !item.scheduleId && triggerLabel && (
+        <span className="prov-chip prov-trigger">{triggerLabel}</span>
+      )}
+      {effectiveChatId && (
+        <button
+          type="button"
+          className="prov-chip prov-chat"
+          title={`回溯上游对话：${originChat?.title ?? effectiveChatId}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenChat?.(effectiveChatId);
+          }}
+        >
+          对话：{originChat?.title ?? "原对话"}
+        </button>
+      )}
+      {item.eventId && onOpenInbox && (
+        <button
+          type="button"
+          className="prov-chip prov-inbox"
+          title="查看上游收件箱条目"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenInbox(item.monitorId, item.eventId);
+          }}
+        >
+          {item.triggerKind === "inbox_route" ? "收件箱分派" : "收件箱原文"}
+        </button>
+      )}
+      {item.sourceName && <span className="prov-chip prov-source">来源：{item.sourceName}</span>}
+      {isDiscussed &&
+        (discussedSessionId && onOpenChat ? (
+          <button
+            type="button"
+            className="prov-chip prov-discussed"
+            title="跳回讨论过这条结果的对话"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenChat(discussedSessionId);
+            }}
+          >
+            已讨论 ↗
+          </button>
+        ) : (
+          <span className="prov-chip prov-discussed">已讨论</span>
+        ))}
+    </span>
+  );
+}
+
+
+function safeExternalUrl(raw?: string): string | undefined {
+  const clean = raw?.trim() ?? "";
+  return /^https?:\/\//i.test(clean) ? clean : undefined;
+}
 
 function sessionLabel(session: Session, monitorName: string, stamp: string): string {
   return `${stamp} · ${session.title || monitorName}`;
@@ -94,19 +235,24 @@ function ChatNote({ note, onPromote }: { note: string; onPromote: () => Promise<
 export function SearchWorkspace({
   results,
   monitors,
+  chatSessions,
+  schedules,
   loading,
   onOpenMonitor,
   onOpenInbox,
   onOpenChat,
+  onOpenResults,
 }: {
   results: SearchResults;
   monitors: Monitor[];
+  chatSessions: ChatSession[];
+  schedules: Schedule[];
   loading: boolean;
-  onOpenMonitor: (id: string) => void;
-  onOpenInbox: () => void;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+  onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onOpenChat: (id: string) => void;
+  onOpenResults: (status?: TaskStatus | "all", monitorFilter?: string) => void;
 }) {
-  const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "未分配";
   return (
     <section className="workspace-view search-view">
       <header className="view-head">
@@ -119,7 +265,7 @@ export function SearchWorkspace({
       </header>
 
       {loading && <p className="view-muted">搜索中…</p>}
-      {!loading && results.query && results.tasks.length === 0 && results.events.length === 0 && (
+      {!loading && results.query && results.messages.length === 0 && results.tasks.length === 0 && results.events.length === 0 && (
         <div className="thread-empty">
           <p>没有匹配的内容。</p>
           <p className="view-muted">换个关键词试试，或直接在关注任务里搜索。</p>
@@ -131,7 +277,7 @@ export function SearchWorkspace({
           <h2>对话<span>{results.messages.length}</span></h2>
           {results.messages.map((message) => (
             <button key={message.id} className="search-row" onClick={() => onOpenChat(message.sessionId)}>
-              <span className="search-kind">{message.role === "user" ? "你" : "AO"}</span>
+              <span className="search-kind">{message.role === "user" ? "你" : "Heron"}</span>
               <span className="result-main">
                 <span className="result-title">{message.sessionTitle}</span>
                 <span className="result-sub">{message.text.replace(/\s+/g, " ").slice(0, 120)}</span>
@@ -145,20 +291,41 @@ export function SearchWorkspace({
         <section className="search-section">
           <h2>结果<span>{results.tasks.length}</span></h2>
           {results.tasks.map((task) => (
-            <button
+            <div
               key={task.id}
               className="search-row"
-              onClick={() => task.monitorId && onOpenMonitor(task.monitorId)}
-              disabled={!task.monitorId}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+                else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
+                else onOpenResults("all", "__standalone__");
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+                  else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
+                  else onOpenResults("all", "__standalone__");
+                }
+              }}
             >
               <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
               <span className="result-main">
                 <span className="result-title">{task.title}</span>
                 <span className="result-sub">
-                  {monitorName(task.monitorId)} · {task.sourceName} · {timeLabel(task.finishedAt ?? task.createdAt)}
+                  <ProvenanceChips
+                    item={task}
+                    monitors={monitors}
+                    chatSessions={chatSessions}
+                    schedules={schedules}
+                    onOpenMonitor={onOpenMonitor}
+                    onOpenChat={onOpenChat}
+                    onOpenInbox={onOpenInbox}
+                  />
+                  <span>{timeLabel(task.finishedAt ?? task.createdAt)}</span>
                 </span>
               </span>
-            </button>
+            </div>
           ))}
         </section>
       )}
@@ -167,7 +334,7 @@ export function SearchWorkspace({
         <section className="search-section">
           <h2>收件箱<span>{results.events.length}</span></h2>
           {results.events.map((event) => (
-            <button key={event.id} className="search-row" onClick={onOpenInbox}>
+            <button key={event.id} className="search-row" onClick={() => onOpenInbox(undefined, event.id)}>
               <span className={`thread-status ${event.status}`}>{event.status === "new" ? "待处理" : event.status === "routed" ? "已分派" : "未匹配"}</span>
               <span className="result-main">
                 <span className="result-title">{event.title}</span>
@@ -185,17 +352,27 @@ export function SearchWorkspace({
 export function SavedWorkspace({
   tasks,
   monitors,
+  chatSessions,
+  schedules,
   discussed,
+  discussedSessions,
   chatNotes,
   onOpenMonitor,
+  onOpenChat,
+  onOpenInbox,
   onChanged,
   onDiscuss,
 }: {
   tasks: Task[];
   monitors: Monitor[];
+  chatSessions: ChatSession[];
+  schedules: Schedule[];
   discussed: Set<string>;
+  discussedSessions: Map<string, string>;
   chatNotes: Map<string, string>;
-  onOpenMonitor: (id: string) => void;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+  onOpenChat: (id: string) => void;
+  onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onChanged: () => void;
   onDiscuss: (task: Task) => void;
 }) {
@@ -206,7 +383,7 @@ export function SavedWorkspace({
   });
   const saved = useMemo(() => savedTasks(tasks), [tasks]);
   const visible = useMemo(() => sortSaved(filterTasks(saved, query), sortMode), [saved, query, sortMode]);
-  const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "未分配";
+  const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "独立任务";
 
   const changeSort = (mode: SavedSort) => {
     setSortMode(mode);
@@ -238,23 +415,39 @@ export function SavedWorkspace({
   const [clustered, setClustered] = useState(false);
   const clusters = useMemo(() => savedClusters(visible), [visible]);
 
+  const openSavedRow = (task: Task) => {
+    if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+    else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
+    else onDiscuss(task);
+  };
+
   const renderRow = (task: Task, index: number, showMove: boolean) => (
     <div
       key={task.id}
       className={`result-row saved-row ${showMove ? "with-move" : ""}`}
       role="button"
       tabIndex={0}
-      onClick={() => task.monitorId && onOpenMonitor(task.monitorId)}
+      onClick={() => openSavedRow(task)}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && task.monitorId) onOpenMonitor(task.monitorId);
+        if (event.key === "Enter") openSavedRow(task);
       }}
     >
       <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
       <span className="result-main">
         <span className="result-title">{task.title}</span>
         <span className="result-sub">
-          {monitorName(task.monitorId)} · {task.sourceName} · {timeLabel(task.finishedAt ?? task.createdAt)}
-          {discussed.has(task.id) && <span className="discussed-chip">已讨论</span>}
+          <ProvenanceChips
+            item={task}
+            monitors={monitors}
+            chatSessions={chatSessions}
+            schedules={schedules}
+            discussed={discussed}
+            discussedSessions={discussedSessions}
+            onOpenMonitor={onOpenMonitor}
+            onOpenChat={onOpenChat}
+            onOpenInbox={onOpenInbox}
+          />
+          <span>{timeLabel(task.finishedAt ?? task.createdAt)}</span>
         </span>
         {task.summary && <span className="result-summary">{task.summary.slice(0, 140)}</span>}
         {chatNotes.get(task.id) && (
@@ -325,15 +518,31 @@ export function SavedWorkspace({
       <header className="view-head">
         <div>
           <h1>收藏夹</h1>
-          <p className="view-sub">你标了 ☆ 的结果都在这里，按时间倒序，方便稍后集中看。</p>
+          <p className="view-sub">你标了 ☆ 的高价值结果都在这里，点击任意来源标签可直接回溯上游任务或对话。</p>
         </div>
         <div className="view-actions">
-          <a className="ghost-btn small" href="/api/export?format=md&bookmarked=1" download>
+          <button
+            type="button"
+            className="ghost-btn small"
+            onClick={() => {
+              void downloadFile("/api/export?format=md&bookmarked=1", "heron-bookmarks.md").catch((err) =>
+                window.alert(`导出失败：${err instanceof Error ? err.message : String(err)}`),
+              );
+            }}
+          >
             导出 Markdown
-          </a>
-          <a className="ghost-btn small" href="/api/export?format=json&bookmarked=1" download>
+          </button>
+          <button
+            type="button"
+            className="ghost-btn small"
+            onClick={() => {
+              void downloadFile("/api/export?format=json&bookmarked=1", "heron-bookmarks.json").catch((err) =>
+                window.alert(`导出失败：${err instanceof Error ? err.message : String(err)}`),
+              );
+            }}
+          >
             JSON
-          </a>
+          </button>
         </div>
       </header>
 
@@ -363,7 +572,7 @@ export function SavedWorkspace({
       {saved.length === 0 && (
         <div className="thread-empty">
           <p>还没有收藏。</p>
-          <p className="view-muted">在「全部结果」或关注任务里点 ☆，收藏的结果会出现在这里。</p>
+          <p className="view-muted">在任务的处理结果或简报里点 ☆，收藏的结果会出现在这里。</p>
         </div>
       )}
       {saved.length > 0 && visible.length === 0 && (
@@ -374,89 +583,9 @@ export function SavedWorkspace({
       )}
 
       {!clustered && (
-      <div className="saved-list">
-        {visible.map((task, index) => (
-          <div
-            key={task.id}
-            className={`result-row saved-row ${sortMode === "manual" ? "with-move" : ""}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => task.monitorId && onOpenMonitor(task.monitorId)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && task.monitorId) onOpenMonitor(task.monitorId);
-            }}
-          >
-            <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
-            <span className="result-main">
-              <span className="result-title">{task.title}</span>
-              <span className="result-sub">
-                {monitorName(task.monitorId)} · {task.sourceName} · {timeLabel(task.finishedAt ?? task.createdAt)}
-                {discussed.has(task.id) && <span className="discussed-chip">已讨论</span>}
-              </span>
-              {task.summary && <span className="result-summary">{task.summary.slice(0, 140)}</span>}
-              {chatNotes.get(task.id) && (
-                <ChatNote
-                  note={chatNotes.get(task.id)!}
-                  onPromote={async () => {
-                    const monitor = monitors.find((item) => item.id === task.monitorId);
-                    if (!monitor) throw new Error("no monitor");
-                    await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
-                    onChanged();
-                  }}
-                />
-              )}
-            </span>
-            {sortMode === "manual" && (
-              <span className="saved-move">
-                <button
-                  className="bookmark-btn"
-                  aria-label="上移"
-                  title="上移"
-                  disabled={index === 0}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void move(index, -1);
-                  }}
-                >
-                  ↑
-                </button>
-                <button
-                  className="bookmark-btn"
-                  aria-label="下移"
-                  title="下移"
-                  disabled={index === visible.length - 1}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void move(index, 1);
-                  }}
-                >
-                  ↓
-                </button>
-              </span>
-            )}
-            <button
-              className="text-btn ask-btn"
-              onClick={(event) => {
-                event.stopPropagation();
-                onDiscuss(task);
-              }}
-            >
-              问 Agent
-            </button>
-            <button
-              className="bookmark-btn on"
-              title="取消收藏"
-              aria-label="取消收藏"
-              onClick={(event) => {
-                event.stopPropagation();
-                void unsave(task);
-              }}
-            >
-              ★
-            </button>
-          </div>
-        ))}
-      </div>
+        <div className="saved-list">
+          {visible.map((task, index) => renderRow(task, index, sortMode === "manual"))}
+        </div>
       )}
 
       {clustered && (
@@ -486,45 +615,73 @@ export function ResultsWorkspace({
   tasks,
   sessions,
   monitors,
+  schedules,
+  chatSessions,
   status,
+  initialMonitorFilter = "all",
   onStatusChange,
   discussed,
+  discussedSessions,
   chatNotes,
   onOpenMonitor,
+  onOpenChat,
+  onOpenInbox,
   onChanged,
   onDiscuss,
 }: {
   tasks: Task[];
   sessions: Session[];
   monitors: Monitor[];
+  schedules: Schedule[];
+  chatSessions: ChatSession[];
   status: TaskStatus | "all";
+  initialMonitorFilter?: string;
   onStatusChange: (status: TaskStatus | "all") => void;
   discussed: Set<string>;
+  discussedSessions: Map<string, string>;
   chatNotes: Map<string, string>;
-  onOpenMonitor: (id: string) => void;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+  onOpenChat: (id: string) => void;
+  onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onChanged: () => void;
   onDiscuss: (task: Task) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [monitorFilter, setMonitorFilter] = useState("all");
+  const [monitorFilter, setMonitorFilter] = useState(initialMonitorFilter);
   const [clustered, setClustered] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [actionError, setActionError] = useState("");
+
+  useEffect(() => {
+    setMonitorFilter(initialMonitorFilter);
+  }, [initialMonitorFilter]);
 
   const toggleBookmark = async (task: Task) => {
+    setActionError("");
     try {
       await setBookmark(task.id, !task.bookmarked);
       onChanged();
-    } catch {
-      // the list refreshes on the next poll
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
     }
   };
   const cancel = async (task: Task) => {
-    await cancelTask(task.id);
-    onChanged();
+    setActionError("");
+    try {
+      await cancelTask(task.id);
+      onChanged();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
   };
   const retry = async (task: Task) => {
-    await retryTask(task.id);
-    onChanged();
+    setActionError("");
+    try {
+      await retryTask(task.id);
+      onChanged();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
   };
   const bookmarkedCount = tasks.filter((task) => task.bookmarked).length;
   const counts = useMemo(() => {
@@ -533,13 +690,18 @@ export function ResultsWorkspace({
     return base;
   }, [tasks]);
 
-  const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "未分配";
+  const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "独立任务";
   const sorted = useMemo(
     () => [...tasks].sort((left, right) => stampOf(right) - stampOf(left)),
     [tasks],
   );
   const visible = useMemo(() => {
-    const scoped = monitorFilter === "all" ? sorted : sorted.filter((task) => task.monitorId === monitorFilter);
+    const scoped =
+      monitorFilter === "all"
+        ? sorted
+        : monitorFilter === "__standalone__"
+          ? sorted.filter((task) => !task.monitorId)
+          : sorted.filter((task) => task.monitorId === monitorFilter);
     const flagged = bookmarkedOnly ? scoped.filter((task) => task.bookmarked) : scoped;
     const byStatus = status === "all" ? flagged : flagged.filter((task) => task.status === status);
     return filterTasks(byStatus, query);
@@ -547,23 +709,39 @@ export function ResultsWorkspace({
   const clusters = useMemo(() => clusterTasks(visible), [visible]);
   const groups = useMemo(() => sessionGroups(visible, sessions), [visible, sessions]);
 
+  const openTaskRow = (task: Task) => {
+    if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+    else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
+    else onDiscuss(task);
+  };
+
   const renderItem = (task: Task) => (
     <div
       key={task.id}
       className="result-row"
       role="button"
       tabIndex={0}
-      onClick={() => task.monitorId && onOpenMonitor(task.monitorId)}
+      onClick={() => openTaskRow(task)}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && task.monitorId) onOpenMonitor(task.monitorId);
+        if (event.key === "Enter") openTaskRow(task);
       }}
     >
       <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
       <span className="result-main">
         <span className="result-title">{task.title}</span>
         <span className="result-sub">
-          {monitorName(task.monitorId)} · {task.sourceName} · {timeLabel(task.finishedAt ?? task.createdAt)}
-          {discussed.has(task.id) && <span className="discussed-chip">已讨论</span>}
+          <ProvenanceChips
+            item={task}
+            monitors={monitors}
+            chatSessions={chatSessions}
+            schedules={schedules}
+            discussed={discussed}
+            discussedSessions={discussedSessions}
+            onOpenMonitor={onOpenMonitor}
+            onOpenChat={onOpenChat}
+            onOpenInbox={onOpenInbox}
+          />
+          <span>{timeLabel(task.finishedAt ?? task.createdAt)}</span>
         </span>
         {task.summary && <span className="result-summary">{task.summary.slice(0, 140)}</span>}
         {chatNotes.get(task.id) && (
@@ -630,10 +808,49 @@ export function ResultsWorkspace({
     <section className="workspace-view results-view">
       <header className="view-head">
         <div>
-          <h1>全部结果</h1>
-          <p className="view-sub">按处理批次分组：一次观察里的几条结果放在一起，能看到这轮花了多少、成了几条。</p>
+          <h1>{monitorFilter === "__standalone__" ? "定时与一次性任务" : "全部结果"}</h1>
+          <p className="view-sub">
+            {monitorFilter === "__standalone__"
+              ? "对话直接派发的一次性任务与定时计划产出；每条都保留上游对话与计划来源标签。"
+              : "跨任务汇总视图：可点击任意来源标签回溯到上游任务、收件箱或对话。"}
+          </p>
         </div>
       </header>
+
+      {monitorFilter === "__standalone__" && schedules.length > 0 && (
+        <section className="schedule-strip" aria-label="已配置的定时计划">
+          <div className="schedule-strip-head">定时计划（{schedules.length}）</div>
+          <div className="schedule-strip-list">
+            {schedules.map((schedule) => {
+              const originChat = schedule.originChatSessionId
+                ? chatSessions.find((session) => session.id === schedule.originChatSessionId)
+                : undefined;
+              return (
+                <div key={schedule.id} className="schedule-strip-item">
+                  <span className={`thread-status ${schedule.enabled ? "done" : "cancelled"}`}>
+                    {schedule.enabled ? "启用" : "已暂停"}
+                  </span>
+                  <span className="schedule-strip-main">
+                    <strong>{schedule.instruction}</strong>
+                    <span className="view-muted">
+                      {schedule.timeOfDay} · {schedule.frequency} · 下次 {timeLabel(schedule.nextAt)}
+                    </span>
+                  </span>
+                  {schedule.originChatSessionId && (
+                    <button
+                      type="button"
+                      className="prov-chip prov-chat"
+                      onClick={() => onOpenChat(schedule.originChatSessionId!)}
+                    >
+                      对话：{originChat?.title ?? "原对话"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="thread-toolbar">
         <input
@@ -644,7 +861,8 @@ export function ResultsWorkspace({
           aria-label="搜索所有结果"
         />
         <select value={monitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按关注任务筛选">
-          <option value="all">全部关注任务</option>
+          <option value="all">全部任务</option>
+          <option value="__standalone__">定时与一次性任务</option>
           {monitors.map((monitor) => (
             <option key={monitor.id} value={monitor.id}>{monitor.name}</option>
           ))}
@@ -665,10 +883,45 @@ export function ResultsWorkspace({
         <span className="view-muted">{visible.length} 条</span>
       </div>
 
+      <div className="result-status-bar" role="group" aria-label="按状态筛选全部结果">
+        {([
+          ["all", "全部"],
+          ["done", "完成"],
+          ["cancelled", "跳过"],
+          ["failed", "失败"],
+          ["queued", "排队"],
+          ["running", "处理中"],
+        ] as Array<[TaskStatus | "all", string]>).map(([value, label]) => (
+          <button
+            key={value}
+            className={`filter-chip ${status === value ? "active" : ""}`}
+            onClick={() => onStatusChange(value)}
+          >
+            {label}
+            <span>{counts[value] ?? 0}</span>
+          </button>
+        ))}
+      </div>
+
+      {actionError && <div className="banner error">操作失败：{actionError}</div>}
+
       {visible.length === 0 && (
         <div className="thread-empty">
           <p>{tasks.length === 0 ? "还没有结果。" : "没有匹配的结果。"}</p>
           <p className="view-muted">结果来自所有关注任务；换个筛选或搜索词试试。</p>
+          {tasks.length > 0 && (status !== "all" || monitorFilter !== "all" || bookmarkedOnly || query.trim()) && (
+            <button
+              className="text-btn"
+              onClick={() => {
+                onStatusChange("all");
+                setMonitorFilter("all");
+                setBookmarkedOnly(false);
+                setQuery("");
+              }}
+            >
+              重置筛选
+            </button>
+          )}
         </div>
       )}
 
@@ -739,9 +992,17 @@ export function MonitorWorkspace({
   sessions,
   monitors,
   sources,
+  chatSessions,
+  schedules,
+  initialTab = "results",
+  highlightEventId,
   seenAt,
   discussed,
+  discussedSessions,
   chatNotes,
+  onTabChange,
+  onOpenChat,
+  onOpenMonitor,
   onToggle,
   onOpenSettings,
   onChanged,
@@ -752,15 +1013,26 @@ export function MonitorWorkspace({
   sessions: Session[];
   monitors: Monitor[];
   sources: Source[];
+  chatSessions: ChatSession[];
+  schedules: Schedule[];
+  initialTab?: MonitorSubTab;
+  highlightEventId?: string;
   seenAt?: string;
   discussed: Set<string>;
+  discussedSessions: Map<string, string>;
   chatNotes: Map<string, string>;
+  onTabChange?: (tab: MonitorSubTab) => void;
+  onOpenChat: (id: string) => void;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
   onToggle: () => void;
   onOpenSettings: () => void;
   onChanged: () => void;
   onDiscuss: (task: Task) => void;
 }) {
   const names = monitor.sourceIds.map((id) => sources.find((source) => source.id === id)?.name ?? id);
+  const originChat = monitor.originChatSessionId
+    ? chatSessions.find((session) => session.id === monitor.originChatSessionId)
+    : undefined;
   const results = [...tasks].filter((task) => task.monitorId === monitor.id).reverse();
   const latestResult = results[results.length - 1];
   const nextPollAt = sources
@@ -769,8 +1041,25 @@ export function MonitorWorkspace({
     .sort()[0];
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [tab, setTab] = useState<"results" | "inbox">("results");
+  const [tab, setTab] = useState<MonitorSubTab>(initialTab);
+  const [focusedEventId, setFocusedEventId] = useState<string | undefined>(highlightEventId);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "all">("all");
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (highlightEventId) {
+      setFocusedEventId(highlightEventId);
+      setTab("inbox");
+    }
+  }, [highlightEventId]);
+
+  const switchTab = (next: MonitorSubTab) => {
+    setTab(next);
+    onTabChange?.(next);
+  };
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: results.length };
     for (const task of results) counts[task.status] = (counts[task.status] ?? 0) + 1;
@@ -788,6 +1077,7 @@ export function MonitorWorkspace({
   const [related, setRelated] = useState<Record<string, RelatedTask[]>>({});
   const [openId, setOpenId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState("");
+  const [actionError, setActionError] = useState("");
 
   const toggleRelated = async (taskId: string) => {
     if (openId === taskId) {
@@ -837,6 +1127,7 @@ export function MonitorWorkspace({
         </div>
       </header>
       {downloadError && <div className="banner error">导出失败：{downloadError}</div>}
+      {actionError && <div className="banner error">操作失败：{actionError}</div>}
 
       <section className="task-overview">
         <div className="task-overview-row">
@@ -865,6 +1156,27 @@ export function MonitorWorkspace({
             {nextPollAt ? ` · 下次检查 ${new Date(nextPollAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : ""}
           </p>
         </div>
+        <div className="task-overview-row">
+          <span>来源链路</span>
+          <div className="provenance-bar">
+            <span className="prov-chip prov-trigger">
+              {monitor.originType ? ORIGIN_TYPE_LABEL[monitor.originType] : "手动创建"}
+            </span>
+            {monitor.originChatSessionId && (
+              <button
+                type="button"
+                className="prov-chip prov-chat"
+                onClick={() => onOpenChat(monitor.originChatSessionId!)}
+                title="跳回创建该任务的对话"
+              >
+                来自对话：{originChat?.title ?? "原对话"} ↗
+              </button>
+            )}
+            {names.map((sourceName) => (
+              <span key={sourceName} className="prov-chip prov-source">来源：{sourceName}</span>
+            ))}
+          </div>
+        </div>
         <div className="task-overview-row task-overview-intent">
           <span>判断标准</span>
           <p>{monitor.intent}</p>
@@ -872,10 +1184,10 @@ export function MonitorWorkspace({
       </section>
 
       <div className="task-tabs" role="tablist">
-        <button className={tab === "results" ? "active" : ""} onClick={() => setTab("results")}>
+        <button className={tab === "results" ? "active" : ""} onClick={() => switchTab("results")}>
           处理结果
         </button>
-        <button className={tab === "inbox" ? "active" : ""} onClick={() => setTab("inbox")}>
+        <button className={tab === "inbox" ? "active" : ""} onClick={() => switchTab("inbox")}>
           收件箱
         </button>
       </div>
@@ -924,15 +1236,38 @@ export function MonitorWorkspace({
         )}
         {results.length > 0 && filtered.length === 0 && (
           <div className="thread-empty">
-            {unreadOnly ? (
+            {unreadOnly && statusFilter === "all" && !query.trim() ? (
               <>
                 <p>没有未读结果，{results.length} 条都已看过。</p>
                 <button className="text-btn" onClick={() => setUnreadOnly(false)}>显示全部</button>
               </>
+            ) : query.trim() ? (
+              <>
+                <p>没有匹配「{query.trim()}」的结果。</p>
+                <button
+                  className="text-btn"
+                  onClick={() => {
+                    setQuery("");
+                    setUnreadOnly(false);
+                    setStatusFilter("all");
+                  }}
+                >
+                  清除搜索与筛选
+                </button>
+              </>
             ) : (
               <>
-                <p>没有匹配「{query}」的结果。</p>
-                <button className="text-btn" onClick={() => setQuery("")}>清除搜索</button>
+                <p>当前筛选下没有结果。</p>
+                <button
+                  className="text-btn"
+                  onClick={() => {
+                    setUnreadOnly(false);
+                    setStatusFilter("all");
+                    setQuery("");
+                  }}
+                >
+                  重置筛选
+                </button>
               </>
             )}
           </div>
@@ -948,7 +1283,21 @@ export function MonitorWorkspace({
                 <div className="thread-meta">
                   <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
                   <span>{timeLabel(task.finishedAt ?? task.createdAt)}</span>
-                  {discussed.has(task.id) && <span className="discussed-chip">已讨论</span>}
+                  <ProvenanceChips
+                    item={task}
+                    monitors={monitors}
+                    chatSessions={chatSessions}
+                    schedules={schedules}
+                    discussed={discussed}
+                    discussedSessions={discussedSessions}
+                    hideMonitor
+                    onOpenMonitor={onOpenMonitor}
+                    onOpenChat={onOpenChat}
+                    onOpenInbox={(_monId, evtId) => {
+                      setFocusedEventId(evtId);
+                      switchTab("inbox");
+                    }}
+                  />
                 </div>
 
                 <section className="thread-block">
@@ -956,7 +1305,14 @@ export function MonitorWorkspace({
                   <h3>{task.title}</h3>
                   <p>
                     {task.sourceName}
-                    {task.url && <> · <a href={task.url} target="_blank" rel="noreferrer">原文</a></>}
+                    {safeExternalUrl(task.url) && (
+                      <>
+                        {" · "}
+                        <a href={safeExternalUrl(task.url)} target="_blank" rel="noreferrer noopener">
+                          原文
+                        </a>
+                      </>
+                    )}
                   </p>
                 </section>
 
@@ -989,8 +1345,13 @@ export function MonitorWorkspace({
                     <button
                       className="text-btn"
                       onClick={async () => {
-                        await cancelTask(task.id);
-                        onChanged();
+                        setActionError("");
+                        try {
+                          await cancelTask(task.id);
+                          onChanged();
+                        } catch (error) {
+                          setActionError(error instanceof Error ? error.message : String(error));
+                        }
                       }}
                     >
                       取消
@@ -1000,8 +1361,13 @@ export function MonitorWorkspace({
                     <button
                       className="text-btn"
                       onClick={async () => {
-                        await retryTask(task.id);
-                        onChanged();
+                        setActionError("");
+                        try {
+                          await retryTask(task.id);
+                          onChanged();
+                        } catch (error) {
+                          setActionError(error instanceof Error ? error.message : String(error));
+                        }
                       }}
                     >
                       重试
@@ -1052,7 +1418,9 @@ export function MonitorWorkspace({
           monitors={monitors}
           sources={sources}
           monitorId={monitor.id}
+          initialEventId={focusedEventId}
           embedded
+          onOpenMonitor={onOpenMonitor}
           onChanged={onChanged}
         />
       )}
@@ -1071,13 +1439,17 @@ export function InboxWorkspace({
   monitors,
   sources,
   monitorId,
+  initialEventId,
   embedded = false,
+  onOpenMonitor,
   onChanged,
 }: {
   monitors: Monitor[];
   sources: Source[];
   monitorId?: string;
+  initialEventId?: string;
   embedded?: boolean;
+  onOpenMonitor?: (id: string, tab?: MonitorSubTab) => void;
   onChanged: () => void;
 }) {
   const PAGE_SIZE = 10;
@@ -1092,6 +1464,16 @@ export function InboxWorkspace({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [error, setError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const effectiveTargetId = useMemo(() => {
+    if (targetId && monitors.some((monitor) => monitor.id === targetId)) return targetId;
+    return monitors.find((monitor) => monitor.enabled)?.id ?? monitors[0]?.id ?? "";
+  }, [monitors, targetId]);
+
+  useEffect(() => {
+    if (effectiveTargetId !== targetId) setTargetId(effectiveTargetId);
+  }, [effectiveTargetId, targetId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1105,11 +1487,14 @@ export function InboxWorkspace({
       })
         .then((result) => {
           if (cancelled) return;
+          setError("");
           setEvents(result.events);
           setTotal(result.total);
-          setSelected((current) =>
-            current ? result.events.find((item) => item.id === current.id) ?? null : null,
-          );
+          setSelected((current) => {
+            if (current) return result.events.find((item) => item.id === current.id) ?? null;
+            if (initialEventId) return result.events.find((item) => item.id === initialEventId) ?? null;
+            return null;
+          });
         })
         .catch((err) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
     };
@@ -1119,7 +1504,7 @@ export function InboxWorkspace({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [page, statusFilter, sourceFilter, monitorId]);
+  }, [page, statusFilter, sourceFilter, monitorId, initialEventId, reloadTick]);
 
   useEffect(() => {
     setChecked([]);
@@ -1142,17 +1527,18 @@ export function InboxWorkspace({
   const toggleAll = () => setChecked(allVisibleChecked ? [] : events.map((event) => event.id));
 
   const handOff = async () => {
-    if (!checked.length || !targetId) return;
+    if (!checked.length || !effectiveTargetId) return;
     setBusy(true);
     setNotice(null);
     try {
-      const result = await routeEvents(checked, targetId);
-      const monitor = monitors.find((item) => item.id === targetId);
+      const result = await routeEvents(checked, effectiveTargetId);
+      const monitor = monitors.find((item) => item.id === effectiveTargetId);
       setNotice({
-        text: `已交给「${monitor?.name ?? targetId}」：新增 ${result.created} 条${result.skipped ? `，跳过 ${result.skipped} 条重复` : ""}。`,
+        text: `已交给「${monitor?.name ?? effectiveTargetId}」：新增 ${result.created} 条${result.skipped ? `，跳过 ${result.skipped} 条重复` : ""}。`,
         error: false,
       });
       setChecked([]);
+      setReloadTick((tick) => tick + 1);
       onChanged();
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
@@ -1213,14 +1599,14 @@ export function InboxWorkspace({
         {checked.length > 0 && (
           <div className="inbox-bulk">
             <span>已选 {checked.length} 条</span>
-            <select value={targetId} onChange={(event) => setTargetId(event.target.value)} aria-label="交给哪个关注任务">
+            <select value={effectiveTargetId} onChange={(event) => setTargetId(event.target.value)} aria-label="交给哪个关注任务">
               {monitors.map((monitor) => (
                 <option key={monitor.id} value={monitor.id}>
                   {monitor.name}{monitor.enabled ? "" : "（已暂停）"}
                 </option>
               ))}
             </select>
-            <button className="primary-btn small" onClick={() => void handOff()} disabled={busy || !targetId || monitors.length === 0}>
+            <button className="primary-btn small" onClick={() => void handOff()} disabled={busy || !effectiveTargetId || monitors.length === 0}>
               交给它处理
             </button>
             <button className="ghost-btn small" onClick={() => setChecked([])} disabled={busy}>清除</button>
@@ -1301,13 +1687,532 @@ export function InboxWorkspace({
                     ? "这条还在等待分派。"
                     : "这条已经进入对应关注任务的处理队列。"}
               </p>
-              {selected.url && (
-                <a className="primary-btn small" href={selected.url} target="_blank" rel="noreferrer">打开原文</a>
+              {selected.routedTasks && selected.routedTasks.length > 0 && (
+                <div className="inbox-downstream">
+                  <div className="inbox-downstream-head">下游处理结果</div>
+                  <div className="provenance-bar">
+                    {selected.routedTasks.map((ref) => (
+                      <button
+                        key={ref.taskId}
+                        type="button"
+                        className="prov-chip prov-monitor"
+                        disabled={!ref.monitorId || !onOpenMonitor}
+                        onClick={() => ref.monitorId && onOpenMonitor?.(ref.monitorId, "results")}
+                      >
+                        任务：{ref.monitorName ?? ref.monitorId ?? "独立任务"} · {statusWord(ref.status)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {safeExternalUrl(selected.url) && (
+                <a className="primary-btn small" href={safeExternalUrl(selected.url)} target="_blank" rel="noreferrer noopener">
+                  打开原文
+                </a>
               )}
               </>
           )}
         </div>
       </div>
+    </section>
+  );
+}
+
+function localDayString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function shiftLocalDay(day: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return localDayString(new Date());
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays);
+  return localDayString(d);
+}
+
+/** First-class Briefing workspace: Daily Digest + Weekly Report with clickable provenance chips. */
+export function BriefingWorkspace({
+  period,
+  onPeriodChange,
+  monitors,
+  chatSessions,
+  schedules,
+  tasks,
+  discussed,
+  discussedSessions,
+  onOpenMonitor,
+  onOpenChat,
+  onOpenInbox,
+  onDiscuss,
+}: {
+  period: BriefingPeriod;
+  onPeriodChange: (period: BriefingPeriod) => void;
+  monitors: Monitor[];
+  chatSessions: ChatSession[];
+  schedules: Schedule[];
+  tasks: Task[];
+  discussed: Set<string>;
+  discussedSessions: Map<string, string>;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+  onOpenChat: (id: string) => void;
+  onOpenInbox: (monitorId?: string, eventId?: string) => void;
+  onDiscuss: (task: Task) => void;
+}) {
+  const today = localDayString(new Date());
+  const [date, setDate] = useState(today);
+  const [weeksAgo, setWeeksAgo] = useState(0);
+  const [monitorFilter, setMonitorFilter] = useState("all");
+  const [digest, setDigest] = useState<Digest | null>(null);
+  const [weekly, setWeekly] = useState<WeeklyReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const monitorParam = monitorFilter === "all" ? undefined : monitorFilter;
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    if (period === "day") {
+      void getDigest(date, monitorParam)
+        .then((result) => {
+          if (!cancelled) setDigest(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    } else {
+      void getWeeklyReport(weeksAgo, monitorParam)
+        .then((result) => {
+          if (!cancelled) setWeekly(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [period, date, weeksAgo, monitorParam]);
+
+  const markdown = period === "day" ? digest?.markdown ?? "" : weekly?.markdown ?? "";
+
+  const copyMarkdown = async () => {
+    if (!markdown) return;
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const exportMarkdown = () => {
+    const qs = new URLSearchParams({ format: "md" });
+    if (monitorParam) qs.set("monitorId", monitorParam);
+    if (period === "day") {
+      qs.set("date", date);
+      void downloadFile(`/api/digest?${qs.toString()}`, `heron-daily-${date}.md`).catch((err) =>
+        setError(err instanceof Error ? err.message : String(err)),
+      );
+    } else {
+      qs.set("weeks", String(weeksAgo));
+      void downloadFile(`/api/weekly?${qs.toString()}`, `heron-weekly-${weekly?.start ?? "report"}.md`).catch((err) =>
+        setError(err instanceof Error ? err.message : String(err)),
+      );
+    }
+  };
+
+  const discussById = (id: string, title: string) => {
+    const found = tasks.find((t) => t.id === id);
+    if (found) {
+      onDiscuss(found);
+      return;
+    }
+    onDiscuss({
+      id,
+      title,
+      sourceId: "manual",
+      sourceName: "简报",
+      externalId: id,
+      url: "",
+      status: "done",
+      createdAt: new Date().toISOString(),
+    });
+  };
+
+  const weekLabel = weeksAgo === 0 ? "本周" : weeksAgo === 1 ? "上周" : `${weeksAgo} 周前`;
+  const maxDaily = Math.max(1, ...(weekly?.daily ?? []).map((point) => point.done + point.cancelled));
+  const maxSeries = Math.max(1, ...(weekly?.series ?? []).map((point) => point.done + point.cancelled));
+  const bookmarkedWeeklyItems = useMemo(
+    () => (weekly?.groups ?? []).flatMap((group) => group.items.filter((item) => item.bookmarked)),
+    [weekly],
+  );
+
+  return (
+    <section className="workspace-view briefing-view">
+      <header className="view-head">
+        <div>
+          <h1>{period === "day" ? "日报 · 每日摘要" : "周报 · 每周汇总"}</h1>
+          <p className="view-sub">
+            {period === "day"
+              ? "按天沉淀所有任务的产出与跳过记录，每条均可点击来源标签回溯原任务或原对话。"
+              : "按自然周汇总成果、精选收藏、来源分布与周环比趋势，方便每周复盘。"}
+          </p>
+        </div>
+        <div className="view-actions">
+          <div className="briefing-switch" role="tablist" aria-label="简报周期">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={period === "day"}
+              className={`ghost-btn small ${period === "day" ? "is-active" : ""}`}
+              onClick={() => onPeriodChange("day")}
+            >
+              日报
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={period === "week"}
+              className={`ghost-btn small ${period === "week" ? "is-active" : ""}`}
+              onClick={() => onPeriodChange("week")}
+            >
+              周报
+            </button>
+          </div>
+          <button type="button" className="ghost-btn small" disabled={!markdown} onClick={() => void copyMarkdown()}>
+            {copied ? "已复制" : "复制 Markdown"}
+          </button>
+          <button type="button" className="ghost-btn small" disabled={!markdown} onClick={exportMarkdown}>
+            导出 .md
+          </button>
+        </div>
+      </header>
+
+      <div className="thread-toolbar briefing-toolbar">
+        {period === "day" ? (
+          <div className="briefing-nav">
+            <button type="button" className="ghost-btn small" onClick={() => setDate((current) => shiftLocalDay(current, -1))}>
+              ← 前一天
+            </button>
+            <input
+              type="date"
+              className="briefing-date"
+              value={date}
+              max={today}
+              onChange={(event) => event.target.value && setDate(event.target.value)}
+              aria-label="选择日报日期"
+            />
+            <button
+              type="button"
+              className="ghost-btn small"
+              disabled={date >= today}
+              onClick={() => setDate((current) => shiftLocalDay(current, 1))}
+            >
+              后一天 →
+            </button>
+            {date !== today && (
+              <button type="button" className="text-btn" onClick={() => setDate(today)}>
+                回到今天
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="briefing-nav">
+            <button type="button" className="ghost-btn small" onClick={() => setWeeksAgo((current) => Math.min(52, current + 1))}>
+              ← 上一周
+            </button>
+            <span className="briefing-week-pill">
+              <strong>{weekLabel}</strong>
+              {weekly && <span className="view-muted"> · {weekly.start} ~ {weekly.end}</span>}
+            </span>
+            <button
+              type="button"
+              className="ghost-btn small"
+              disabled={weeksAgo === 0}
+              onClick={() => setWeeksAgo((current) => Math.max(0, current - 1))}
+            >
+              下一周 →
+            </button>
+            {weeksAgo !== 0 && (
+              <button type="button" className="text-btn" onClick={() => setWeeksAgo(0)}>
+                回到本周
+              </button>
+            )}
+          </div>
+        )}
+
+        <select value={monitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按任务筛选简报">
+          <option value="all">全部任务</option>
+          {monitors.map((monitor) => (
+            <option key={monitor.id} value={monitor.id}>{monitor.name}</option>
+          ))}
+        </select>
+      </div>
+
+      {error && <div className="banner error">{error}</div>}
+      {loading && <p className="view-muted">正在生成{period === "day" ? "日报" : "周报"}…</p>}
+
+      {!loading && period === "day" && digest && (
+        <div className="briefing-body">
+          <div className="briefing-kpis">
+            <div className="briefing-kpi"><span>完成</span><strong>{digest.done}</strong></div>
+            <div className="briefing-kpi"><span>跳过</span><strong>{digest.cancelled}</strong></div>
+            <div className="briefing-kpi"><span>涉及任务</span><strong>{digest.monitorCount}</strong></div>
+            <div className="briefing-kpi"><span>收藏</span><strong>{digest.bookmarked ?? 0}</strong></div>
+          </div>
+
+          {digest.items.length === 0 ? (
+            <div className="thread-empty">
+              <p>{digest.date} 还没有完成的结果。</p>
+              <p className="view-muted">任务在后台持续运行，或者可以翻看前一天或切换到周报。</p>
+            </div>
+          ) : (
+            <div className="briefing-list">
+              {digest.items.map((item) => (
+                <article key={item.id} className="result-row briefing-row">
+                  <span className={`thread-status ${item.status}`}>{statusWord(item.status)}</span>
+                  <div className="result-main">
+                    <div className="result-title">
+                      {item.bookmarked ? "★ " : ""}
+                      {item.title}
+                    </div>
+                    <div className="result-sub">
+                      <ProvenanceChips
+                        item={{
+                          id: item.id,
+                          monitorId: item.monitorId,
+                          monitorName: item.monitor,
+                          sourceName: item.source,
+                          triggerKind: item.triggerKind,
+                          originChatSessionId: item.originChatSessionId,
+                          scheduleId: item.scheduleId,
+                          eventId: item.eventId,
+                          provenanceTags: item.provenanceTags,
+                        }}
+                        monitors={monitors}
+                        chatSessions={chatSessions}
+                        schedules={schedules}
+                        discussed={discussed}
+                        discussedSessions={discussedSessions}
+                        onOpenMonitor={onOpenMonitor}
+                        onOpenChat={onOpenChat}
+                        onOpenInbox={onOpenInbox}
+                      />
+                      <span>{timeLabel(item.finishedAt)}</span>
+                    </div>
+                    {(item.summary || item.skipReason) && (
+                      <div className="result-summary">{item.summary ?? `已跳过：${item.skipReason}`}</div>
+                    )}
+                  </div>
+                  <div className="result-actions">
+                    <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
+                      问 Agent
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!loading && period === "week" && weekly && (
+        <div className="briefing-body">
+          <div className="briefing-kpis">
+            <div className="briefing-kpi"><span>本周完成</span><strong>{weekly.done}</strong></div>
+            <div className="briefing-kpi"><span>跳过</span><strong>{weekly.cancelled}</strong></div>
+            <div className="briefing-kpi"><span>活跃任务</span><strong>{weekly.monitorCount}</strong></div>
+            <div className="briefing-kpi"><span>收藏精选</span><strong>{weekly.bookmarked}</strong></div>
+            {typeof weekly.costUsd === "number" && weekly.costUsd > 0 && (
+              <div className="briefing-kpi"><span>运行花费</span><strong>${weekly.costUsd.toFixed(3)}</strong></div>
+            )}
+          </div>
+
+          <div className="briefing-trend">
+            <strong>周报趋势：</strong>
+            <span>{weekly.trend}</span>
+          </div>
+
+          <div className="briefing-charts">
+            {weekly.daily && weekly.daily.length > 0 && (
+              <section className="briefing-card">
+                <h3>本周每日产出（周一 – 周日）</h3>
+                <div className="briefing-bars">
+                  {weekly.daily.map((point) => {
+                    const total = point.done + point.cancelled;
+                    const heightPct = Math.round((total / maxDaily) * 100);
+                    return (
+                      <div key={point.date} className="briefing-bar-col" title={`${point.date}：完成 ${point.done} · 跳过 ${point.cancelled}`}>
+                        <span className="briefing-bar-num">{total || ""}</span>
+                        <div className="briefing-bar-track">
+                          <div className="briefing-bar-fill" style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }} />
+                        </div>
+                        <span className="briefing-bar-label">{point.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {weekly.series.length > 0 && (
+              <section className="briefing-card">
+                <h3>近 4 周节奏对比</h3>
+                <div className="briefing-bars">
+                  {weekly.series.map((point) => {
+                    const total = point.done + point.cancelled;
+                    const heightPct = Math.round((total / maxSeries) * 100);
+                    return (
+                      <div key={point.start} className="briefing-bar-col" title={`${point.start} ~ ${point.end}：完成 ${point.done} · 跳过 ${point.cancelled}`}>
+                        <span className="briefing-bar-num">{point.done}</span>
+                        <div className="briefing-bar-track">
+                          <div className="briefing-bar-fill is-accent" style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }} />
+                        </div>
+                        <span className="briefing-bar-label">{point.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+
+          {weekly.sources.length > 0 && (
+            <div className="briefing-sources">
+              <span className="view-muted">按来源分布：</span>
+              {weekly.sources.map((src) => (
+                <span key={src.label} className="prov-chip prov-source">
+                  {src.label} · 完成 {src.done}{src.cancelled ? ` / 跳过 ${src.cancelled}` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {bookmarkedWeeklyItems.length > 0 && (
+            <section className="briefing-section">
+              <h2>★ 本周精选收藏（{bookmarkedWeeklyItems.length}）</h2>
+              <div className="briefing-list">
+                {bookmarkedWeeklyItems.map((item) => (
+                  <article key={item.id} className="result-row briefing-row">
+                    <span className="thread-status done">精选</span>
+                    <div className="result-main">
+                      <div className="result-title">{item.title}</div>
+                      <div className="result-sub">
+                        <ProvenanceChips
+                          item={{
+                            id: item.id,
+                            monitorId: item.monitorId,
+                            monitorName: item.monitor,
+                            sourceName: item.sourceName,
+                            triggerKind: item.triggerKind,
+                            originChatSessionId: item.originChatSessionId,
+                            scheduleId: item.scheduleId,
+                            eventId: item.eventId,
+                            provenanceTags: item.provenanceTags,
+                          }}
+                          monitors={monitors}
+                          chatSessions={chatSessions}
+                          schedules={schedules}
+                          discussed={discussed}
+                          discussedSessions={discussedSessions}
+                          onOpenMonitor={onOpenMonitor}
+                          onOpenChat={onOpenChat}
+                          onOpenInbox={onOpenInbox}
+                        />
+                      </div>
+                      {item.summary && <div className="result-summary">{item.summary}</div>}
+                    </div>
+                    <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
+                      问 Agent
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {weekly.groups.length === 0 ? (
+            <div className="thread-empty">
+              <p>这一周还没有结果。</p>
+              <p className="view-muted">可以翻看「上一周」，或在对话里给 Heron 布置新的关注任务。</p>
+            </div>
+          ) : (
+            weekly.groups.map((group) => (
+              <section key={group.name} className="briefing-section">
+                <header className="session-head">
+                  <span className="session-title">
+                    {group.monitorId ? (
+                      <button type="button" className="text-btn" onClick={() => onOpenMonitor(group.monitorId!, "results")}>
+                        {group.name} ↗
+                      </button>
+                    ) : (
+                      group.name
+                    )}
+                  </span>
+                  <span className="session-meta">
+                    完成 {group.done} · 跳过 {group.cancelled}
+                    {group.bookmarked > 0 ? ` · 收藏 ${group.bookmarked}` : ""}
+                  </span>
+                </header>
+                <div className="briefing-list">
+                  {group.items.map((item) => (
+                    <article key={item.id} className="result-row briefing-row">
+                      <span className={`thread-status ${item.status}`}>{statusWord(item.status)}</span>
+                      <div className="result-main">
+                        <div className="result-title">
+                          {item.bookmarked ? "★ " : ""}
+                          {item.title}
+                        </div>
+                        <div className="result-sub">
+                          <ProvenanceChips
+                            item={{
+                              id: item.id,
+                              monitorId: item.monitorId,
+                              monitorName: item.monitor,
+                              sourceName: item.sourceName,
+                              triggerKind: item.triggerKind,
+                              originChatSessionId: item.originChatSessionId,
+                              scheduleId: item.scheduleId,
+                              eventId: item.eventId,
+                              provenanceTags: item.provenanceTags,
+                            }}
+                            monitors={monitors}
+                            chatSessions={chatSessions}
+                            schedules={schedules}
+                            discussed={discussed}
+                            discussedSessions={discussedSessions}
+                            hideMonitor={Boolean(group.monitorId)}
+                            onOpenMonitor={onOpenMonitor}
+                            onOpenChat={onOpenChat}
+                            onOpenInbox={onOpenInbox}
+                          />
+                          <span>{timeLabel(item.finishedAt)}</span>
+                        </div>
+                        {item.summary && <div className="result-summary">{item.summary}</div>}
+                      </div>
+                      <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
+                        问 Agent
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      )}
     </section>
   );
 }

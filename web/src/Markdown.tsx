@@ -1,83 +1,50 @@
 import type { ReactNode } from "react";
+import { parseInlineTokens, parseMarkdownBlocks } from "./markdown-model.js";
 
-/** Split inline `**bold**` and `` `code` `` without pulling in a parser. */
 function inline(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let index = 0;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index));
-    const token = match[0];
-    if (token.startsWith("**")) {
-      nodes.push(<strong key={`${keyPrefix}-b-${index}`}>{token.slice(2, -2)}</strong>);
-    } else {
-      nodes.push(<code key={`${keyPrefix}-c-${index}`}>{token.slice(1, -1)}</code>);
+  return parseInlineTokens(text).map((token, index) => {
+    if (token.type === "bold") return <strong key={`${keyPrefix}-b-${index}`}>{token.text}</strong>;
+    if (token.type === "code") return <code key={`${keyPrefix}-c-${index}`}>{token.text}</code>;
+    if (token.type === "link") {
+      return (
+        <a key={`${keyPrefix}-l-${index}`} href={token.href} target="_blank" rel="noreferrer noopener">
+          {token.text}
+        </a>
+      );
     }
-    lastIndex = match.index + token.length;
-    index += 1;
-  }
-  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
-  return nodes;
+    return token.text;
+  });
 }
 
 /**
- * Minimal Markdown for chat/assistant output: headings, bullet and numbered
- * lists, bold, inline code, paragraphs. Anything else stays literal, which is
- * safer than rendering arbitrary HTML.
+ * Minimal Markdown for chat/assistant output: headings, fenced code blocks,
+ * bullet and numbered lists, bold, inline code, safe http(s) links, paragraphs.
+ * Anything else stays literal, which is safer than rendering arbitrary HTML.
  */
 export function Markdown({ text }: { text: string }) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const blocks: ReactNode[] = [];
-  let list: Array<{ ordered: boolean; content: string }> = [];
-  let paragraph: string[] = [];
-
-  const flushList = () => {
-    if (!list.length) return;
-    const ordered = list[0].ordered;
-    const items = list.map((item, index) => (
-      <li key={`li-${blocks.length}-${index}`}>{inline(item.content, `li-${blocks.length}-${index}`)}</li>
-    ));
-    blocks.push(ordered ? <ol key={`ol-${blocks.length}`}>{items}</ol> : <ul key={`ul-${blocks.length}`}>{items}</ul>);
-    list = [];
-  };
-  const flushParagraph = () => {
-    if (!paragraph.length) return;
-    const body = paragraph.join("\n");
-    blocks.push(<p key={`p-${blocks.length}`}>{inline(body, `p-${blocks.length}`)}</p>);
-    paragraph = [];
-  };
-
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
-    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    const heading = line.match(/^(#{1,3})\s+(.*)$/);
-
-    if (!line.trim()) {
-      flushParagraph();
-      flushList();
-      continue;
+  const blocks = parseMarkdownBlocks(text).map((block, blockIndex) => {
+    if (block.type === "heading") {
+      return <h4 key={`h-${blockIndex}`}>{inline(block.text, `h-${blockIndex}`)}</h4>;
     }
-    if (heading) {
-      flushParagraph();
-      flushList();
-      blocks.push(
-        <h4 key={`h-${blocks.length}`}>{inline(heading[2], `h-${blocks.length}`)}</h4>,
+    if (block.type === "code") {
+      return (
+        <pre key={`pre-${blockIndex}`} className="md-code" data-lang={block.lang || undefined}>
+          <code>{block.code}</code>
+        </pre>
       );
-      continue;
     }
-    if (bullet || numbered) {
-      flushParagraph();
-      list.push({ ordered: Boolean(numbered), content: (bullet ?? numbered)![1] });
-      continue;
+    if (block.type === "paragraph") {
+      return <p key={`p-${blockIndex}`}>{inline(block.text, `p-${blockIndex}`)}</p>;
     }
-    flushList();
-    paragraph.push(line);
-  }
-  flushList();
-  flushParagraph();
+    const items = block.items.map((item, itemIndex) => (
+      <li key={`li-${blockIndex}-${itemIndex}`}>{inline(item, `li-${blockIndex}-${itemIndex}`)}</li>
+    ));
+    return block.ordered ? (
+      <ol key={`ol-${blockIndex}`}>{items}</ol>
+    ) : (
+      <ul key={`ul-${blockIndex}`}>{items}</ul>
+    );
+  });
 
   return <div className="md">{blocks}</div>;
 }

@@ -1,6 +1,6 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import type { RunTrace, TraceMessage, WorkerPayload, WorkerResult } from "./types.js";
+import type { RunTrace, TraceMessage, WorkerPayload, WorkerResult, WorkerToolSpec } from "./types.js";
 import { SUMMARY_HARD_LIMIT, clampSummary, validateSummary } from "./core.js";
 import { resolveModel, extractAssistantText } from "./pi.js";
 import { getProvider, hasProviderEnv } from "./providers.js";
@@ -37,6 +37,42 @@ function buildTrace(result?: { status: string; summary?: string; reason?: string
   };
 }
 
+export function normalizeCancelReason(raw: unknown): string {
+  const clean = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+  return clean || "not_relevant";
+}
+
+export function buildFailedResult(
+  error: unknown,
+  budget: Pick<RunBudget, "steps" | "costUsd" | "inputTokens" | "outputTokens">,
+): WorkerResult {
+  return {
+    status: "failed",
+    error: error instanceof Error ? error.message : String(error),
+    steps: budget.steps,
+    costUsd: Number(budget.costUsd.toFixed(6)),
+    inputTokens: budget.inputTokens,
+    outputTokens: budget.outputTokens,
+  };
+}
+
+export function buildDeadlineResult(
+  streamedText: string,
+  maxChars: number,
+  budget: Pick<RunBudget, "steps" | "costUsd" | "inputTokens" | "outputTokens">,
+): WorkerResult {
+  const fallback = clampSummary(streamedText, maxChars);
+  const usage = {
+    steps: budget.steps,
+    costUsd: Number(budget.costUsd.toFixed(6)),
+    inputTokens: budget.inputTokens,
+    outputTokens: budget.outputTokens,
+  };
+  return fallback
+    ? { status: "done", summary: fallback, error: "run deadline reached; partial output used", ...usage }
+    : { status: "failed", error: "run deadline reached before a summary", ...usage };
+}
+
 function finish(result: WorkerResult): void {
   if (sent) return;
   sent = true;
@@ -56,7 +92,13 @@ function textResult(text: string, isError = false) {
   };
 }
 
-function tool(name: string, label: string, description: string, parameters: object, execute: AgentTool<any>["execute"]): AgentTool<any> {
+function tool(
+  name: string,
+  label: string,
+  description: string,
+  parameters: object,
+  execute: AgentTool<any>["execute"],
+): AgentTool<any> {
   return { name, label, description, parameters, execute };
 }
 
@@ -107,13 +149,13 @@ function resolveToolResponse(response: GatewayResponse): void {
   pending.resolve(response);
 }
 
-function gatewayTool(name: string, label: string, description: string, parameters: object): AgentTool<any> {
-  return tool(name, label, description, parameters, async (_id, params: any) => {
+function gatewayTool(spec: WorkerToolSpec): AgentTool<any> {
+  return tool(spec.name, spec.label, spec.description, spec.parameters, async (_id, params: any) => {
     try {
-      const response = await requestTool(name, (params ?? {}) as Record<string, unknown>);
+      const response = await requestTool(spec.name, (params ?? {}) as Record<string, unknown>);
       return {
         content: response.content,
-        details: { via: "gateway" },
+        details: { via: "gateway", plugin: spec.pluginId },
         isError: Boolean(response.isError),
       };
     } catch (error) {
@@ -122,8 +164,10 @@ function gatewayTool(name: string, label: string, description: string, parameter
   });
 }
 
-async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult; budget: RunBudget }> {
-  const budget = new RunBudget(payload.budget);
+async function runAgent(
+  payload: WorkerPayload,
+  budget = new RunBudget(payload.budget),
+): Promise<{ result: WorkerResult; budget: RunBudget }> {
   const limit = payload.maxSummaryChars ?? payload.monitor?.maxSummaryChars ?? undefined;
   const maxChars = limit && limit > 0 ? limit : SUMMARY_HARD_LIMIT;
 
@@ -174,7 +218,7 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
     },
     async (_id, params: any) => {
       if (params.status === "cancelled") {
-        finished = { status: "cancelled", reason: String(params.reason ?? "not_relevant") };
+        finished = { status: "cancelled", reason: normalizeCancelReason(params.reason) };
         return { ...textResult("已取消该任务。"), terminate: true };
       }
       const checked = validateSummary(String(params.summary ?? ""), maxChars);
@@ -184,151 +228,19 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
     },
   );
 
-  const citationsTool = gatewayTool(
-    "citations_lookup",
-    "Look up citations",
-    "Look up citation count, venue, year, and authors for an arXiv paper using Semantic Scholar.",
-    {
-      type: "object",
-      properties: { arxivId: { type: "string", description: "arXiv id, e.g. 2611.00001" } },
-      additionalProperties: false,
-    },
-  );
-
-  const githubTool = gatewayTool(
-    "github_search_code",
-    "Search GitHub code",
-    "Search GitHub code for a paper/project. Requires GITHUB_TOKEN in the control plane; if unavailable, use web_fetch on the paper page instead.",
-    {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Search query, e.g. paper title or method name" },
-        limit: { type: "number", description: "Max results, default 5" },
-      },
-      required: ["query"],
-      additionalProperties: false,
-    },
-  );
-
-  const webTool = gatewayTool(
-    "web_fetch",
-    "Fetch web page",
-    "Fetch a public web page and return readable text. Use it to inspect paper pages for GitHub links or more details.",
-    {
-      type: "object",
-      properties: { url: { type: "string", description: "http/https URL" } },
-      required: ["url"],
-      additionalProperties: false,
-    },
-  );
-
-  const arxivTool = gatewayTool(
-    "arxiv_search",
-    "Search arXiv",
-    "Search arXiv by topic and return the newest matching papers with title, link, date, authors and abstract. Use it when the item mentions a method or topic you need context on.",
-    {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Search terms, e.g. 'agent memory'" },
-        limit: { type: "number", description: "Max results, default 5" },
-      },
-      required: ["query"],
-      additionalProperties: false,
-    },
-  );
-
-  const searchTool = gatewayTool(
-    "web_search",
-    "Search the web",
-    "Search the public web (Tavily or Brave, configured in the control plane). Returns titles, links and snippets.",
-    {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Search query" },
-        limit: { type: "number", description: "Max results, default 5" },
-      },
-      required: ["query"],
-      additionalProperties: false,
-    },
-  );
-
-  const readTool = gatewayTool(
-    "read_file",
-    "Read a local file",
-    "Read a text file from the user's allowed folder (notes, markdown, csv, json). Paths are relative to that folder; anything outside it is refused.",
-    {
-      type: "object",
-      properties: { path: { type: "string", description: "Relative path, e.g. notes/project.md" } },
-      required: ["path"],
-      additionalProperties: false,
-    },
-  );
-
-  const listTool = gatewayTool(
-    "list_files",
-    "List the allowed folder",
-    "List files and directories under the user's allowed folder to find what exists before reading it.",
-    {
-      type: "object",
-      properties: { path: { type: "string", description: "Relative directory, default '.'" } },
-      additionalProperties: false,
-    },
-  );
-
-  const rememberTool = gatewayTool(
-    "remember",
-    "Remember one durable fact",
-    [
-      "Record one stable, cross-session fact about the user into their profile.",
-      "Only for durable things (who they are, long-term projects, lasting preferences, hard boundaries) — never task-scoped details.",
-      "One sentence, max 300 characters.",
-    ].join(" "),
-    {
-      type: "object",
-      properties: {
-        dimension: { type: "string", enum: ["identity", "goals", "interests", "output", "boundaries"] },
-        content: { type: "string", description: "One sentence, max 300 chars" },
-      },
-      required: ["dimension", "content"],
-      additionalProperties: false,
-    },
-  );
-
-  const notifyTool = gatewayTool(
-    "notify_user",
-    "Tell the user now",
-    [
-      "Send one short message to the user immediately, without finishing the task.",
-      "Use it only when something is time-sensitive or needs a decision before you can continue.",
-      "The final summary still goes through finish_task; do not duplicate the same content twice.",
-    ].join(" "),
-    {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "Short headline, max 120 chars" },
-        body: { type: "string", description: "One or two sentences" },
-      },
-      required: ["title", "body"],
-      additionalProperties: false,
-    },
-  );
+  // The tool surface is exactly what the control plane resolved for this task:
+  // only enabled plugins, only the task's capability bundle, no other plugin's
+  // tools or prompt instructions.
+  const specs = payload.toolSpecs ?? [];
+  const capability = specs
+    .filter((spec) => payload.allowedTools.includes(spec.name))
+    .map((spec) => gatewayTool(spec));
 
   /**
    * Budget enforcement lives at the tool boundary: once the run is over
    * budget, every tool except finish_task refuses to run, which forces the
    * model to deliver whatever it already has instead of looping.
    */
-  const capability = [
-    citationsTool,
-    githubTool,
-    webTool,
-    arxivTool,
-    searchTool,
-    readTool,
-    listTool,
-    rememberTool,
-    notifyTool,
-  ].filter((item) => payload.allowedTools.includes(item.name));
   const budgeted = guardTools([finishTool, ...capability], budget) as AgentTool<any>[];
 
   const agent = new Agent({
@@ -346,13 +258,10 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
   // silently.
   const deadline = setTimeout(() => {
     if (finished) return;
-    const fallback = clampSummary(streamedText, maxChars);
-    finish(
-      fallback
-        ? { status: "done", summary: fallback, error: "run deadline reached; partial output used" }
-        : { status: "failed", error: "run deadline reached before a summary" },
-    );
+    traceUsage.costUsd = Number(budget.costUsd.toFixed(6));
+    finish(buildDeadlineResult(streamedText, maxChars, budget));
   }, payload.budget.maxRuntimeMs);
+  deadline.unref?.();
 
   agent.subscribe((event: any) => {
     if (event.type === "message_end" && event.message?.role === "assistant") {
@@ -391,15 +300,18 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
       const last = [...traceMessages].reverse().find((message) => message.toolCalls?.some((call) => call.result === undefined));
       const call = last?.toolCalls?.find((item) => item.result === undefined);
       if (call) {
-        call.result = String(event.result ?? "").slice(0, 4_000);
+        call.result = formatToolResultForTrace(event.result);
         call.isError = Boolean(event.isError);
         call.durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined;
       }
     }
   });
 
-  await agent.prompt(payload.userMessage);
-  clearTimeout(deadline);
+  try {
+    await agent.prompt(payload.userMessage);
+  } finally {
+    clearTimeout(deadline);
+  }
 
   if (finished) return { budget, result: finished };
   if (assistantError) return { budget, result: { status: "failed", error: `模型调用失败：${assistantError}` } };
@@ -415,6 +327,30 @@ async function runAgent(payload: WorkerPayload): Promise<{ result: WorkerResult;
     };
   }
   return { budget, result: { status: "failed", error: "模型没有产生摘要或调用 finish_task。" } };
+}
+
+/** Format a Pi tool result (`{ content: [{ type: "text", text }] }`) for trace files. */
+export function formatToolResultForTrace(result: unknown, maxChars = 4_000): string {
+  if (result === undefined || result === null) return "";
+  if (typeof result === "string") return result.slice(0, maxChars);
+  if (typeof result === "object" && "content" in result) {
+    const content = (result as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      const text = content
+        .filter(
+          (block): block is { type: "text"; text: string } =>
+            typeof block === "object" &&
+            block !== null &&
+            "type" in block &&
+            (block as { type?: unknown }).type === "text" &&
+            typeof (block as { text?: unknown }).text === "string",
+        )
+        .map((block) => block.text)
+        .join("\n");
+      if (text) return text.slice(0, maxChars);
+    }
+  }
+  return (safeJson(result) ?? String(result)).slice(0, maxChars);
 }
 
 function safeJson(value: unknown): string | undefined {
@@ -437,8 +373,9 @@ process.on("message", async (message: unknown) => {
   traceStartedAt = new Date().toISOString();
   traceMessages = [{ role: "user", text: payload.userMessage }];
   traceUsage = { inputTokens: 0, outputTokens: 0 };
+  const budget = new RunBudget(payload.budget);
   try {
-    const { result, budget } = await runAgent(payload);
+    const { result } = await runAgent(payload, budget);
     traceUsage.costUsd = Number(budget.costUsd.toFixed(6));
     finish({
       ...result,
@@ -448,6 +385,7 @@ process.on("message", async (message: unknown) => {
       outputTokens: budget.outputTokens,
     });
   } catch (error) {
-    finish({ status: "failed", error: error instanceof Error ? error.message : String(error) });
+    traceUsage.costUsd = Number(budget.costUsd.toFixed(6));
+    finish(buildFailedResult(error, budget));
   }
 });

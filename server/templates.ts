@@ -22,7 +22,11 @@ export const TEMPLATES: MonitorTemplate[] = [
     tags: ["arXiv", "论文", "agent"],
     intent:
       "只挑与 LLM agent（智能体架构、工具调用、规划、记忆、多智能体）相关的论文；每篇用中文写研究问题、方法、结果三部分，篇幅按论文内容来；不相关直接取消。",
-    source: { type: "arxiv", name: "arXiv cs.AI · agent" },
+    source: {
+      type: "arxiv",
+      name: "arXiv cs.AI · agent",
+      query: 'cat:cs.AI AND (all:agent OR all:"multi-agent" OR all:"tool use")',
+    },
     volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 50 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch", "citations_lookup", "github_search_code"],
@@ -34,7 +38,11 @@ export const TEMPLATES: MonitorTemplate[] = [
     tags: ["arXiv", "多模态", "检索"],
     intent:
       "只关注多模态检索、跨模态对齐、图文 / 视频文本检索方向；优先有开源代码、有实验对比的工作。每篇中文摘要，写清研究问题、方法、数据与结果，篇幅按论文内容来。",
-    source: { type: "arxiv", name: "arXiv cs.CV · multimodal retrieval" },
+    source: {
+      type: "arxiv",
+      name: "arXiv cs.CV · multimodal retrieval",
+      query: 'cat:cs.CV AND (all:multimodal OR all:"cross-modal") AND all:retrieval',
+    },
     volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 30 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch", "citations_lookup", "github_search_code"],
@@ -78,7 +86,11 @@ export const TEMPLATES: MonitorTemplate[] = [
     description: "关注 arXiv 上的安全 / 对齐 / 评测方向，只保留有实验或基准贡献的工作。",
     tags: ["arXiv", "安全", "评测"],
     intent: "只关注 LLM 安全、对齐、评测基准方向，且要有实验或新基准贡献；每篇中文摘要写清威胁模型 / 方法 / 结论，篇幅按论文内容来。",
-    source: { type: "arxiv", name: "arXiv cs.CL · safety alignment" },
+    source: {
+      type: "arxiv",
+      name: "arXiv cs.CL · safety alignment",
+      query: "(cat:cs.CL OR cat:cs.AI) AND (all:safety OR all:alignment OR all:benchmark)",
+    },
     volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 30 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch", "citations_lookup"],

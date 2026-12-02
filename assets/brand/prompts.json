@@ -1,0 +1,33 @@
+{
+  "asset": "Heron app icon (heron glyph restyled into the brand palette)",
+  "generator": {
+    "model": "black-forest-labs/FLUX.1-schnell",
+    "runtime": "Hugging Face Space black-forest-labs/FLUX.1-schnell, gradio_client, 4 inference steps, guidance default, 1024x1024",
+    "date": "2026-11-30"
+  },
+  "selected": {
+    "file": "source/aigc-warm-heron.png",
+    "name": "warm-heron",
+    "seed": 101,
+    "prompt": "minimal flat vector app icon: a stylized heron head in profile with a long pointed beak and two flowing crest feathers, geometric shapes, solid cream color on deep terracotta orange background, generous negative space, centered, modern logo mark, clean edges, no text, no letters, no watermark, no gradient, no 3d"
+  },
+  "exploration": [
+    {
+      "model": "black-forest-labs/FLUX.1-schnell",
+      "notes": "First direction test, same session",
+      "prompts": [
+        "minimal vector app icon, geometric heron bird head in profile, long sharp beak, single continuous ribbon line, negative space, futuristic tech logo, flat design, terracotta orange and cream, centered, plain cream background, no text, no letters, no watermark, 1:1",
+        "abstract tech logo, geometric heron bird silhouette, negative space, monoline, minimal, dark background, cyan glow, no text"
+      ]
+    },
+    {
+      "model": "stabilityai/sd-turbo (local CPU, 4 steps)",
+      "notes": "Explored engraved / badge / monoline directions before picking the flat FLUX mark",
+      "seeds": [7, 21, 42]
+    }
+  ],
+  "restyle": {
+    "script": "scripts/brand-from-aigc.py",
+    "description": "Cut the heron out of the generated gradient background, recolour it brand cream, place it on a deep-teal gradient tile with two faint concentric rings; derive the transparent accent-coloured glyph, alternate palettes, favicons and the .ico."
+  }
+}

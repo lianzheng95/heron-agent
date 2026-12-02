@@ -8,7 +8,8 @@ import { errorHandler, notFound, originGuard, requestContext } from "./http.js";
 import { log } from "./logger.js";
 import { UserRegistry, decodeUsernameHeader } from "./users.js";
 
-const PORT = Number(process.env.PORT || 8787);
+const rawPort = Number(process.env.PORT ?? 8787);
+const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 8787;
 
 /** Every user gets an isolated Store + Runtime under <DATA_DIR>/users/<username>/. */
 const users = new UserRegistry();
@@ -25,7 +26,14 @@ function fail(res: express.Response, status: number, code: string, error: string
 
 /** Liveness stays global: the login page must be able to probe the server. */
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, version: VERSION, time: nowIso() });
+  const failed = users.failures();
+  res.json({
+    ok: true,
+    version: VERSION,
+    time: nowIso(),
+    degraded: failed.length > 0,
+    users: { loaded: users.list().length, failed },
+  });
 });
 
 // ------------------------------------------------------------------- auth
@@ -146,13 +154,22 @@ const server = app.listen(PORT, "127.0.0.1", () => {
   });
 });
 
-function shutdown(signal: string): void {
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[shutdown] ${signal}`);
-  users.shutdown();
-  server.close();
-  process.exit(0);
+  const forceExit = setTimeout(() => process.exit(1), 5_000);
+  forceExit.unref?.();
+  try {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await users.shutdownAsync();
+  } finally {
+    clearTimeout(forceExit);
+    process.exit(0);
+  }
 }
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => shutdown(signal));
+  process.on(signal, () => void shutdown(signal));
 }

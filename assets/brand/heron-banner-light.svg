@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" fill="none" role="img" aria-label="Heron — Local-First Always-On Personal Agent">
+  <defs>
+    <linearGradient id="bannerBgL" x1="0" y1="0" x2="880" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#f0fdfa"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <linearGradient id="birdL" x1="78" y1="48" x2="174" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99f6e4"/>
+      <stop offset="50%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#0d9488"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="878" height="218" rx="20" fill="url(#bannerBgL)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <g stroke="#0d9488" stroke-opacity="0.07" stroke-width="1">
+    <line x1="0" y1="55" x2="880" y2="55"/>
+    <line x1="0" y1="110" x2="880" y2="110"/>
+    <line x1="0" y1="165" x2="880" y2="165"/>
+    <line x1="220" y1="0" x2="220" y2="220"/>
+    <line x1="440" y1="0" x2="440" y2="220"/>
+    <line x1="660" y1="0" x2="660" y2="220"/>
+  </g>
+
+  <g transform="translate(64, 46)">
+    <rect x="0" y="0" width="128" height="128" rx="28" fill="#0d1b24" stroke="#0d9488" stroke-opacity="0.5" stroke-width="1.5"/>
+    <ellipse cx="64" cy="98" rx="38" ry="8" stroke="#2dd4bf" stroke-opacity="0.32" stroke-width="1.4"/>
+    <ellipse cx="64" cy="98" rx="22" ry="4.4" stroke="#5eead4" stroke-opacity="0.48" stroke-width="1.2"/>
+    <path d="M60 80 L57 98 M66 80 L70 98" stroke="#5eead4" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M40 73 L66 56 L84 68 L69 83 L47 82 Z" fill="url(#birdL)" fill-opacity="0.9"/>
+    <path d="M64 60 C60 49, 63 36, 73 30 C77 27.5, 83 28.5, 86 32 L102 35.5 L84 39 C77 41, 72 47, 73 59 Z" fill="url(#birdL)"/>
+    <path d="M72 30 L58 24 L67 33 Z" fill="#99f6e4"/>
+    <circle cx="80.5" cy="33.5" r="2.2" fill="#070d12"/>
+    <circle cx="96" cy="24" r="3" fill="#2dd4bf"/>
+    <circle cx="96" cy="24" r="6.5" stroke="#2dd4bf" stroke-opacity="0.35" stroke-width="1.2"/>
+  </g>
+
+  <text x="232" y="106" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="52" font-weight="700" letter-spacing="-1.5" fill="#0f172a">Heron</text>
+  <rect x="406" y="72" width="84" height="24" rx="12" fill="#ccfbf1" stroke="#14b8a6" stroke-opacity="0.6"/>
+  <text x="448" y="88" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#0f766e">v0.7 · RSI</text>
+
+  <text x="234" y="142" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="18" font-weight="400" fill="#475569">Local-First, Always-On Personal Agent with Memory RSI</text>
+
+  <g transform="translate(234, 162)" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" fill="#334155">
+    <rect x="0" y="0" width="128" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="64" y="16" text-anchor="middle">46 Plugins · 95 Tools</text>
+    <rect x="138" y="0" width="134" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="205" y="16" text-anchor="middle">4-Layer Memory RSI</text>
+    <rect x="282" y="0" width="124" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="344" y="16" text-anchor="middle">Isolated Workers</text>
+    <rect x="416" y="0" width="126" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="479" y="16" text-anchor="middle">SQLite · 127.0.0.1</text>
+  </g>
+</svg>

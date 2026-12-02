@@ -82,10 +82,10 @@ test("task prompt injects the profile and recent titles for near-duplicate check
   const prompt = taskSystemPrompt({
     monitor,
     source,
-    memory: { text: "[PROFILE.md]\n- 角色：研究者", tokens: 10, files: ["PROFILE.md"] },
+    memory: { text: "[USER.md]\n- 角色：研究者", tokens: 10, files: ["USER.md"] },
     recent: [{ externalId: "2611.1", title: "上一篇论文" }],
   });
-  assert.match(prompt, /关于用户（长期记忆，来自 PROFILE\.md）/);
+  assert.match(prompt, /关于用户（长期记忆，来自 USER\.md）/);
   assert.match(prompt, /研究者/);
   assert.match(prompt, /最近已经处理过的内容/);
   assert.match(prompt, /上一篇论文/);

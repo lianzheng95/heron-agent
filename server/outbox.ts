@@ -6,21 +6,32 @@ import { DEFAULT_MONITOR_OUTPUT } from "./store.js";
 import type { Store } from "./store.js";
 import type { OutboxRecord, Task } from "./types.js";
 
+function parseEnvMs(raw: string | undefined, fallback: number, min: number): number {
+  if (raw === undefined || raw.trim() === "") return Math.max(min, fallback);
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < min) return Math.max(min, fallback);
+  return Math.max(min, Math.floor(parsed));
+}
+
 /** Messages produced close together for the same Monitor are folded into one. */
-export const AGGREGATE_WINDOW_MS = Math.max(0, Number(process.env.OUTBOX_AGGREGATE_MS || 90_000));
+export const AGGREGATE_WINDOW_MS = parseEnvMs(process.env.OUTBOX_AGGREGATE_MS, 90_000, 0);
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 60_000;
 const WEBHOOK_TIMEOUT_MS = 10_000;
+/** Keep aggregated drafts safely under Feishu's 4,000-character message limit. */
+const MAX_AGGREGATED_BODY_CHARS = 3_600;
 /**
  * A row is claimed by stamping `next_attempt_at` as a short lease while its
  * status is `sending`. If the process dies mid-delivery the stamp expires and
  * the message returns to the queue instead of being lost forever.
  */
-const STALE_SEND_MS = Math.max(30_000, Number(process.env.OUTBOX_SEND_LEASE_MS || 120_000));
+const STALE_SEND_MS = parseEnvMs(process.env.OUTBOX_SEND_LEASE_MS, 120_000, 30_000);
 
 export interface OutboxMessage {
   channel: string;
   target?: string;
+  /** Reply in the thread of this message instead of posting a new one. */
+  replyTo?: string;
   title: string;
   body: string;
 }
@@ -53,18 +64,32 @@ export function createMemoryNotifier(): Notifier & { messages: OutboxMessage[] }
 export interface NotifierOptions {
   dir: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Feishu delivery. Injected by the runtime because the app credentials and
+   * the token cache live in the Feishu service, not in the notifier.
+   */
+  feishu?: (chatId: string, text: string, options?: { replyTo?: string }) => Promise<void>;
 }
 
 /**
  * Delivery dispatcher: `local` writes the in-app log, `webhook` POSTs the
- * message to the URL configured on the Monitor (Slack/Feishu/DingTalk incoming
- * webhooks all accept this shape). Failures bubble up so the outbox retries.
+ * message to the URL configured on the Monitor (Slack-style incoming
+ * webhooks), `feishu` sends it through the configured app into a chat.
+ * Failures bubble up so the outbox retries.
  */
 export function createNotifier(options: NotifierOptions): Notifier {
   const local = createLocalFileNotifier(options.dir);
   const doFetch = options.fetchImpl;
   return {
     async send(message) {
+      if (message.channel === "feishu") {
+        if (!message.target) throw new Error("feishu channel without a chat id");
+        if (!options.feishu) throw new Error("飞书通道不可用：还没有配置飞书应用");
+        await options.feishu(message.target, `${message.title}\n${message.body}`, {
+          ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+        });
+        return;
+      }
       if (message.channel !== "webhook") {
         local.send(message);
         return;
@@ -98,6 +123,7 @@ interface OutboxRow {
   monitor_id: string | null;
   channel: string;
   target: string | null;
+  reply_to: string | null;
   title: string;
   body: string;
   status: string;
@@ -117,6 +143,7 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
     monitorId: row.monitor_id ?? undefined,
     channel: row.channel,
     target: row.target ?? undefined,
+    replyTo: row.reply_to ?? undefined,
     title: row.title,
     body: row.body,
     status: row.status as OutboxRecord["status"],
@@ -140,7 +167,16 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
  */
 export function notifyNow(
   store: Store,
-  input: { title: string; body: string; taskId?: string; monitorId?: string; channel?: string; target?: string; requiresApproval?: boolean },
+  input: {
+    title: string;
+    body: string;
+    taskId?: string;
+    monitorId?: string;
+    channel?: string;
+    target?: string;
+    replyTo?: string;
+    requiresApproval?: boolean;
+  },
   now = new Date(),
 ): OutboxRecord {
   const record: OutboxRecord = {
@@ -149,6 +185,7 @@ export function notifyNow(
     monitorId: input.monitorId,
     channel: input.channel ?? "local",
     target: input.target,
+    replyTo: input.replyTo,
     title: input.title.slice(0, 120),
     body: input.body.slice(0, 4_000),
     status: input.requiresApproval ? "pending_approval" : "draft",
@@ -157,13 +194,14 @@ export function notifyNow(
     createdAt: now.toISOString(),
   };
   store.db.run(
-    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, title, body, status, requires_approval, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, reply_to, title, body, status, requires_approval, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     record.id,
     record.taskId ?? null,
     record.monitorId ?? null,
     record.channel,
     record.target ?? null,
+    record.replyTo ?? null,
     record.title,
     record.body,
     record.status,
@@ -192,21 +230,30 @@ export function recordTaskResult(
   const line = `- ${task.title}：${task.summary}`;
   const windowStart = new Date(now.getTime() - windowMs).toISOString();
   const requiresApproval = output.notify === "approval";
+  // The same Monitor output row carries either a URL or a chat id; the channel
+  // decides which one is the target.
+  const target = output.channel === "feishu" ? output.chatId : output.webhookUrl;
+  // A Feishu task that came from a message can answer in that message's thread
+  // instead of posting a loose message into the group.
+  const replyTo = output.channel === "feishu" && /^om_/.test(task.externalId) ? task.externalId : undefined;
 
   const existing = task.monitorId && !requiresApproval
     ? store.db.get<OutboxRow>(
         `SELECT * FROM outbox
-          WHERE monitor_id = ? AND status = 'draft' AND channel = ? AND IFNULL(target, '') = ?
+          WHERE monitor_id = ? AND status = 'draft' AND approved_at IS NULL AND attempts = 0
+            AND channel = ? AND IFNULL(target, '') = ?
+            AND IFNULL(reply_to, '') = ?
             AND created_at >= ?
           ORDER BY created_at DESC LIMIT 1`,
         task.monitorId,
         output.channel,
-        output.webhookUrl ?? "",
+        target ?? "",
+        replyTo ?? "",
         windowStart,
       )
     : undefined;
 
-  if (existing) {
+  if (existing && existing.body.length + 1 + line.length <= MAX_AGGREGATED_BODY_CHARS) {
     store.db.run(
       "UPDATE outbox SET body = ?, task_id = ? WHERE id = ?",
       `${existing.body}\n${line}`,
@@ -222,7 +269,8 @@ export function recordTaskResult(
     taskId: task.id,
     monitorId: task.monitorId,
     channel: output.channel,
-    target: output.webhookUrl,
+    target,
+    replyTo,
     title,
     body: line,
     status: requiresApproval ? "pending_approval" : "draft",
@@ -231,13 +279,14 @@ export function recordTaskResult(
     createdAt: now.toISOString(),
   };
   store.db.run(
-    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, title, body, status, requires_approval, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, reply_to, title, body, status, requires_approval, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     record.id,
     record.taskId ?? null,
     record.monitorId ?? null,
     record.channel,
     record.target ?? null,
+    record.replyTo ?? null,
     record.title,
     record.body,
     record.status,
@@ -297,7 +346,8 @@ export async function drainOutbox(
   recoverStaleSending(store, now);
   const rows = store.db.all<OutboxRow>(
     `SELECT * FROM outbox
-      WHERE status = 'draft' AND created_at <= ?
+      WHERE status = 'draft'
+        AND (created_at <= ? OR approved_at IS NOT NULL)
         AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
       ORDER BY created_at ASC LIMIT 20`,
     cutoff,
@@ -317,6 +367,7 @@ export async function drainOutbox(
       await notifier.send({
         channel: row.channel,
         target: row.target ?? undefined,
+        replyTo: row.reply_to ?? undefined,
         title: row.title,
         body: row.body,
       });
@@ -352,13 +403,14 @@ export async function drainOutbox(
 }
 
 export function listOutbox(store: Store, limit = 20, status?: OutboxRecord["status"]): OutboxRecord[] {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(200, Math.max(1, Math.floor(limit))) : 20;
   const rows = status
     ? store.db.all<OutboxRow>(
         "SELECT * FROM outbox WHERE status = ? ORDER BY created_at DESC LIMIT ?",
         status,
-        limit,
+        safeLimit,
       )
-    : store.db.all<OutboxRow>("SELECT * FROM outbox ORDER BY created_at DESC LIMIT ?", limit);
+    : store.db.all<OutboxRow>("SELECT * FROM outbox ORDER BY created_at DESC LIMIT ?", safeLimit);
   return rows.map(outboxFromRow);
 }
 

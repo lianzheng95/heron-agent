@@ -16,7 +16,8 @@ function shortDate(value: string): string {
 
 /** Put last week's report into the inbox once. Dedupe key is the week start. */
 export function pushWeeklyEvent(store: Store, now = new Date()): WeeklyPushResult {
-  const report = buildWeeklyReport(store, now);
+  const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
+  const report = buildWeeklyReport(store, safeNow);
   const title = `周报 · ${shortDate(report.start)} – ${shortDate(report.end)}`;
   if (!report.done && !report.cancelled) return { created: false, start: report.start, end: report.end, title };
 
@@ -30,7 +31,7 @@ export function pushWeeklyEvent(store: Store, now = new Date()): WeeklyPushResul
     `weekly:${report.start}`,
     title,
     report.markdown,
-    now.toISOString(),
+    safeNow.toISOString(),
   );
   return { created: result.changes > 0, start: report.start, end: report.end, title };
 }

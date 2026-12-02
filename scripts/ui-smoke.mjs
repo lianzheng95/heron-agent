@@ -35,11 +35,18 @@ try {
   // (login = registration) so the smoke run exercises the real shell.
   const loginInput = page.locator(".login-card input");
   if ((await loginInput.count()) > 0) {
-    await loginInput.fill(process.env.UI_USER || "LZ_Jaja");
+    await loginInput.fill(process.env.UI_USER || "demo-user");
     await page.locator(".login-card button").first().click();
     await page.waitForSelector(".app-shell", { timeout: 15_000 });
   }
   await page.waitForSelector(".app-shell", { timeout: 15_000 });
+  // A brand-new account gets the onboarding conversation; skip it so the rest of
+  // the walk exercises the shell instead.
+  const onboardingSkip = page.locator("button", { hasText: "整个先跳过" });
+  if ((await onboardingSkip.count()) > 0) {
+    await onboardingSkip.first().click();
+    await page.waitForTimeout(600);
+  }
   await page.waitForTimeout(1200);
   await page.screenshot({ path: "screenshots/ui-home.png" });
 
@@ -209,6 +216,24 @@ try {
   await page.locator(".ops-embedded .modal-head .icon-btn").click();
   await page.waitForSelector(".ops-embedded", { state: "detached" });
 
+  // Plugin manager: every capability is a hot-pluggable plugin. The catalog
+  // must render for a real account (this is the "插件" button in the rail).
+  await page.locator(".rail-foot .rail-item", { hasText: "插件" }).click();
+  await page.waitForSelector(".plugins-view", { timeout: 10_000 });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: "screenshots/ui-plugins.png", fullPage: true });
+  const pluginCards = await page.locator(".plugins-view .plugin-card").count();
+  const pluginSections = await page.locator(".plugins-view .plugin-group").count();
+  if (pluginCards < 5) console.error(`ui-smoke: plugin catalog rendered only ${pluginCards} cards`);
+  await page.locator(".evolution-view").count();
+
+  // Self-evolution: the always-on RSI loop and its review queue.
+  await page.locator(".rail-foot .rail-item", { hasText: "自进化" }).click();
+  await page.waitForSelector(".evolution-view", { timeout: 10_000 });
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: "screenshots/ui-evolution.png", fullPage: true });
+  const evolutionProposals = await page.locator(".evolution-view .evo-card").count();
+
   await page.locator(".rail-item", { hasText: "收件箱" }).click();
   await page.waitForSelector(".inbox-body");
   const routedChip = page.locator(".inbox-chips .filter-chip", { hasText: "已分派" });
@@ -338,6 +363,7 @@ try {
   await page.locator(".rail-foot .rail-item", { hasText: "设置" }).click();
   await page.waitForSelector(".settings-embedded");
   await page.waitForTimeout(250);
+  const probeSettings = await page.locator(".settings-embedded").getByText("画像询问").count();
   await page.screenshot({ path: "screenshots/ui-settings.png" });
   await page.locator(".settings-embedded .modal-head .icon-btn").click();
   await page.waitForSelector(".settings-embedded", { state: "detached" });
@@ -369,12 +395,16 @@ try {
   }
 
   const result = {
-    ok: consoleErrors.length === 0 && webhookUrlVisible,
+    ok: consoleErrors.length === 0 && webhookUrlVisible && pluginCards >= 5 && probeSettings > 0,
     taskCount,
     monitorConfigCount,
     sourceRows,
     webhookPlatforms,
     webhookUrlVisible,
+    pluginCards,
+    pluginSections,
+    evolutionProposals,
+    probeSettings,
     configEditorTested,
     configError,
     exportName,

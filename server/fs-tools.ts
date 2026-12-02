@@ -43,6 +43,17 @@ export function filesRoot(store: Store): string {
   return fs.realpathSync(root);
 }
 
+function isInsideRealRoot(realRoot: string, realTarget: string): boolean {
+  if (process.platform === "win32") {
+    const rootNorm = realRoot.toLowerCase();
+    const targetNorm = realTarget.toLowerCase();
+    const rootWithSep = rootNorm.endsWith(path.sep) ? rootNorm : `${rootNorm}${path.sep}`;
+    return targetNorm === rootNorm || targetNorm.startsWith(rootWithSep);
+  }
+  const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+  return realTarget === realRoot || realTarget.startsWith(rootWithSep);
+}
+
 /**
  * Resolve a user/model supplied relative path inside the root.
  * `mustExist` distinguishes reads (must already exist) from writes.
@@ -50,17 +61,40 @@ export function filesRoot(store: Store): string {
 export function resolveInsideRoot(root: string, relative: string, mustExist = true): string {
   const raw = String(relative ?? "").trim();
   if (!raw) throw new FileAccessError("缺少路径");
-  if (path.isAbsolute(raw)) throw new FileAccessError("只接受相对路径");
+  if (path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) throw new FileAccessError("只接受相对路径");
   if (raw.includes("\0")) throw new FileAccessError("路径非法");
-  const candidate = path.resolve(root, raw);
+
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    throw new FileAccessError("根目录不存在");
+  }
+
+  const candidate = path.resolve(realRoot, raw);
   let real: string;
   try {
-    real = mustExist ? fs.realpathSync(candidate) : path.join(fs.realpathSync(path.dirname(candidate)), path.basename(candidate));
+    if (mustExist) {
+      real = fs.realpathSync(candidate);
+    } else {
+      const parentReal = fs.realpathSync(path.dirname(candidate));
+      const leafPath = path.join(parentReal, path.basename(candidate));
+      // Even when writing (`mustExist = false`), if the target already exists
+      // (especially as a symlink), resolve it so writes cannot escape via a symlink.
+      let exists = false;
+      try {
+        fs.lstatSync(leafPath);
+        exists = true;
+      } catch {
+        exists = false;
+      }
+      real = exists ? fs.realpathSync(leafPath) : leafPath;
+    }
   } catch {
-    throw new FileAccessError(`路径不存在：${raw}`);
+    throw new FileAccessError(`路径不存在或符号链接无效：${raw}`);
   }
-  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-  if (real !== root && !real.startsWith(rootWithSep)) {
+
+  if (!isInsideRealRoot(realRoot, real)) {
     throw new FileAccessError("路径超出了允许访问的目录");
   }
   return real;
@@ -77,22 +111,35 @@ export function listFiles(root: string, relative = ".", limit = 60): { dir: stri
   const target = resolveInsideRoot(root, relative);
   const stat = fs.statSync(target);
   if (!stat.isDirectory()) throw new FileAccessError("不是目录");
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   const all = fs
     .readdirSync(target, { withFileTypes: true })
     .filter((entry) => !entry.name.startsWith("."))
+    .filter((entry) => {
+      // Never expose metadata (existence / size) of symlinks escaping root.
+      try {
+        const real = fs.realpathSync(path.join(target, entry.name));
+        return real === root || real.startsWith(rootWithSep);
+      } catch {
+        return false;
+      }
+    })
     .sort((left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name));
   const entries = all.slice(0, limit).map((entry) => {
     const full = path.join(target, entry.name);
+    let isDir = entry.isDirectory();
     let bytes = 0;
     try {
-      bytes = entry.isDirectory() ? 0 : fs.statSync(full).size;
+      const entryStat = fs.statSync(full);
+      isDir = entryStat.isDirectory();
+      bytes = isDir ? 0 : entryStat.size;
     } catch {
       // a racing delete should not fail the listing
     }
     return {
       name: entry.name,
       path: path.relative(root, full).split(path.sep).join("/"),
-      isDir: entry.isDirectory(),
+      isDir,
       bytes,
     };
   });

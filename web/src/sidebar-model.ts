@@ -23,16 +23,24 @@ function parse(value?: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function taskActivity(task: Task): { stamp: number; iso?: string } {
+  const finished = parse(task.finishedAt);
+  if (finished > 0) return { stamp: finished, iso: task.finishedAt };
+  const created = parse(task.createdAt);
+  if (created > 0) return { stamp: created, iso: task.createdAt };
+  return { stamp: 0, iso: undefined };
+}
+
 /** Latest finished/created timestamp for a monitor's tasks. */
 export function lastActivityAt(tasks: Task[], monitorId: string): string | undefined {
   let best = 0;
   let bestIso: string | undefined;
   for (const task of tasks) {
     if (task.monitorId !== monitorId) continue;
-    const stamp = parse(task.finishedAt ?? task.createdAt);
+    const { stamp, iso } = taskActivity(task);
     if (stamp > best) {
       best = stamp;
-      bestIso = task.finishedAt ?? task.createdAt;
+      bestIso = iso;
     }
   }
   return bestIso;
@@ -44,7 +52,7 @@ export function unreadCount(tasks: Task[], monitorId: string, seenAt?: string): 
   return tasks.filter((task) => {
     if (task.monitorId !== monitorId) return false;
     if (task.status !== "done" && task.status !== "failed") return false;
-    return parse(task.finishedAt ?? task.createdAt) > seen;
+    return taskActivity(task).stamp > seen;
   }).length;
 }
 
@@ -68,7 +76,7 @@ export function buildRailRows(monitors: Monitor[], tasks: Task[], seen: Record<s
     if (left.unread !== right.unread) return right.unread - left.unread;
     const activity = parse(right.lastActivityAt) - parse(left.lastActivityAt);
     if (activity !== 0) return activity;
-    return left.name.localeCompare(right.name, "zh-CN");
+    return left.name.localeCompare(right.name, "zh-CN") || left.id.localeCompare(right.id);
   });
 }
 

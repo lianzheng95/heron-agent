@@ -105,7 +105,7 @@ test("the trend sentence compares with the previous week", () => {
     { done: 5, cancelled: 1, bookmarked: 2, monitors: ["论文", "事故"], titles: ["Agentic RAG one", "Agentic RAG two"] },
     { done: 2, cancelled: 0, monitors: ["论文"] },
   );
-  assert.match(up, /本周完成 5 条，比上周多 3 条/);
+  assert.match(up, /该周完成 5 条，比前一周多 3 条/);
   assert.match(up, /新涉及：事故/);
   assert.match(up, /收藏 2 条/);
   assert.match(up, /高频主题：agentic/);
@@ -114,14 +114,14 @@ test("the trend sentence compares with the previous week", () => {
     { done: 2, cancelled: 0, bookmarked: 0, monitors: ["论文"], titles: [] },
     { done: 2, cancelled: 0, monitors: ["论文"] },
   );
-  assert.match(flat, /与上周持平/);
+  assert.match(flat, /与前一周持平/);
   assert.doesNotMatch(flat, /新涉及/);
 
   const down = buildTrend(
     { done: 1, cancelled: 0, bookmarked: 0, monitors: ["论文"], titles: [] },
     { done: 3, cancelled: 1, monitors: ["论文"] },
   );
-  assert.match(down, /比上周少 2 条/);
+  assert.match(down, /比前一周少 2 条/);
 
   assert.match(
     buildTrend({ done: 0, cancelled: 0, bookmarked: 0, monitors: [], titles: [] }, { done: 0, cancelled: 0, monitors: [] }),
@@ -138,7 +138,7 @@ test("the report includes the trend line", () => {
     task(store, papers.id, "c", "done", "2026-11-10T10:00:00.000Z"); // previous week
     const report = buildWeeklyReport(store, new Date("2026-11-25T10:00:00"));
     assert.match(report.markdown, /> 趋势：/);
-    assert.match(report.trend, /比上周多 1 条/);
+    assert.match(report.trend, /比前一周多 1 条/);
   } finally {
     close(store, dir);
   }

@@ -39,6 +39,16 @@ test("the chat prompt says when there is no profile instead of inventing one", (
   assert.match(prompt, /还没有记录/);
 });
 
+test("a named owner is stated in the prompt; an unnamed one is a task to learn", () => {
+  const named = chatSystemPrompt(state, { owner: { name: "老王", aliases: ["Leo"], timezone: "Asia/Shanghai" } });
+  assert.match(named, /「老王」/);
+  assert.match(named, /Leo/);
+  assert.match(named, /Asia\/Shanghai/);
+
+  const unnamed = chatSystemPrompt(state, {});
+  assert.match(unnamed, /还不知道主人怎么称呼自己/);
+});
+
 test("the chat prompt tells the model what time it is", () => {
   const prompt = chatSystemPrompt(state, { now: new Date(2026, 10, 28, 15, 4) });
   assert.match(prompt, /2026-11-28 15:04/);

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { FORBIDDEN_WORKER_ENV, workerEnv } from "../server/worker-env.js";
 import { renderMetrics } from "../server/metrics.js";
-import { originGuard } from "../server/http.js";
+import { errorHandler, originGuard } from "../server/http.js";
 
 test("worker env forwards the provider key but no unrelated secrets", () => {
   const base = {
@@ -93,4 +93,39 @@ test("the origin guard blocks foreign browsers but allows local clients", () => 
 
   originGuard(fakeReq("GET", "https://evil.example"), fakeRes(), next);
   assert.equal(nextCalled, 4, "reads are not blocked by origin");
+});
+
+function errorRes() {
+  const state = { status: 0, body: undefined as unknown };
+  return {
+    state,
+    locals: { requestId: "test" },
+    headersSent: false,
+    status(code: number) {
+      state.status = code;
+      return this;
+    },
+    json(body: unknown) {
+      state.body = body;
+      return this;
+    },
+  } as never;
+}
+
+test("client body errors keep their 4xx status instead of becoming 500", () => {
+  for (const [status, code] of [
+    [400, "bad_request"],
+    [413, "payload_too_large"],
+    [415, "bad_request"],
+  ] as const) {
+    const res = errorRes();
+    errorHandler(Object.assign(new Error("parse failed"), { status }), { method: "POST", path: "/api/hooks/x" } as never, res, (() => undefined) as never);
+    assert.equal((res as unknown as { state: { status: number; body: { code: string } } }).state.status, status);
+    assert.equal((res as unknown as { state: { body: { code: string } } }).state.body.code, code);
+  }
+
+  const server = errorRes();
+  errorHandler(new Error("boom"), { method: "GET", path: "/api/x" } as never, server, (() => undefined) as never);
+  assert.equal((server as unknown as { state: { status: number; body: { code: string } } }).state.status, 500);
+  assert.equal((server as unknown as { state: { body: { code: string } } }).state.body.code, "internal");
 });

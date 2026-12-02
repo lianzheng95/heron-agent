@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Source, SourceItem } from "./types.js";
-import { stripHtml } from "./sources.js";
+import { stripHtml } from "./net.js";
 
 export const MAX_WEBHOOK_ITEMS = 50;
 
@@ -69,12 +69,14 @@ function dateValue(value: unknown): string | undefined {
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
   }
   if (typeof value === "string") {
-    if (/^\d{10,13}$/.test(value)) {
-      return dateValue(Number(value));
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (/^\d{10,13}$/.test(trimmed)) {
+      return dateValue(Number(trimmed));
     }
-    const parsed = Date.parse(value);
+    const parsed = Date.parse(trimmed);
     if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-    return value;
+    return undefined;
   }
   return undefined;
 }
@@ -307,6 +309,11 @@ export type WebhookFormat =
   | "dingtalk"
   | "ruliu";
 
+function safeWebhookUrl(raw: string | undefined): string {
+  const clean = raw?.trim() ?? "";
+  return /^https?:\/\//i.test(clean) ? clean : "";
+}
+
 /** Normalize arbitrary JSON into the same SourceItem shape used by pollers. */
 export function normalizeWebhookPayload(payload: unknown, format: WebhookFormat = "auto"): SourceItem[] {
   return payloadItems(payload)
@@ -320,5 +327,6 @@ export function normalizeWebhookPayload(payload: unknown, format: WebhookFormat 
       }
       return itemFromPayload(raw);
     })
-    .filter((item): item is SourceItem => Boolean(item));
+    .filter((item): item is SourceItem => Boolean(item))
+    .map((item) => ({ ...item, url: safeWebhookUrl(item.url) }));
 }

@@ -51,8 +51,10 @@ function statusLabel(status: string): string {
  * JSON document. Only stored summaries are exported — never prompts or traces.
  */
 export function buildExport(store: Store, options: ExportOptions = {}): ExportResult {
-  const now = options.now ?? new Date();
-  const days = Math.max(1, Math.min(365, Number(options.days ?? 30)));
+  const rawNow = options.now ?? new Date();
+  const now = Number.isFinite(rawNow.getTime()) ? rawNow : new Date();
+  const rawDays = Number(options.days ?? 30);
+  const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.max(1, Math.min(365, Math.floor(rawDays))) : 30;
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
   const generatedAt = now.toISOString();
 

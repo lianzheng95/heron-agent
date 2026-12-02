@@ -31,12 +31,13 @@ function close(store: Store, dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-test("a fresh install writes PROFILE.md and injects nothing", () => {
+test("a fresh install writes USER.md and injects nothing", () => {
   const { store, dir } = fixture();
   try {
     ensureMemoryFiles(store);
-    assert.equal(fs.existsSync(path.join(dir, "memory", "PROFILE.md")), true);
-    assert.equal(fs.existsSync(path.join(dir, "memory", "USER.md")), false);
+    assert.equal(fs.existsSync(path.join(dir, "memory", "USER.md")), true);
+    // Older installs used PROFILE.md; a fresh one must not create both.
+    assert.equal(fs.existsSync(path.join(dir, "memory", "PROFILE.md")), false);
 
     const pack = memoryPack(store);
     assert.equal(pack.text, "");
@@ -81,7 +82,7 @@ test("appending a durable fact lands in the requested dimension and is injected"
     const pack = memoryPack(store);
     assert.match(pack.text, /研究员/);
     assert.match(pack.text, /办公智能体/);
-    assert.deepEqual(pack.files, ["PROFILE.md"]);
+    assert.deepEqual(pack.files, ["USER.md"]);
   } finally {
     close(store, dir);
   }
@@ -127,7 +128,7 @@ test("replace rewrites one dimension only when asked", () => {
 test("whole-document edits must keep the five sections", () => {
   const { store, dir } = fixture();
   try {
-    assert.throws(() => writeProfile(store, "# PROFILE.md\n- 只有一条"), /缺少/);
+    assert.throws(() => writeProfile(store, "# USER.md\n- 只有一条"), /缺少/);
     const raw = readProfile(store).replace("## 输出偏好\n", "## 输出偏好\n- 中文\n");
     writeProfile(store, raw);
     assert.match(readProfile(store), /- 中文/);
@@ -143,7 +144,7 @@ test("the profile pack is clipped to its token budget", () => {
     writeProfile(
       store,
       [
-        "# PROFILE.md",
+        "# USER.md",
         "## 身份与场景",
         "## 长期目标与项目",
         "## 关注领域与信息源",

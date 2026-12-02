@@ -1,4 +1,5 @@
 import type { Store } from "./store.js";
+import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
 
 export interface WeeklyItem {
@@ -8,14 +9,31 @@ export interface WeeklyItem {
   summary?: string;
   bookmarked: boolean;
   finishedAt?: string;
+  monitorId?: string;
+  monitor?: string;
+  sourceName?: string;
+  url?: string;
+  triggerKind?: TaskTriggerKind;
+  originChatSessionId?: string;
+  scheduleId?: string;
+  eventId?: string;
+  provenanceTags?: string[];
 }
 
 export interface WeeklyMonitorGroup {
+  monitorId?: string;
   name: string;
   done: number;
   cancelled: number;
   bookmarked: number;
   items: WeeklyItem[];
+}
+
+export interface WeekDayPoint {
+  date: string;
+  label: string;
+  done: number;
+  cancelled: number;
 }
 
 export interface WeekPoint {
@@ -40,9 +58,12 @@ export interface WeeklyReport {
   cancelled: number;
   bookmarked: number;
   monitorCount: number;
+  costUsd: number;
   groups: WeeklyMonitorGroup[];
   /** Done/cancelled split by source kind (arXiv / RSS / alerts…). */
   sources: SourceSplit[];
+  /** Mon..Sun breakdown for this reported week. */
+  daily: WeekDayPoint[];
   trend: string;
   /** Oldest first, for a small 4-week bar chart. */
   series: WeekPoint[];
@@ -55,6 +76,43 @@ export function sourceLabel(type: string, name: string): string {
   if (type === "arxiv") return "arXiv";
   if (type === "rss") return "RSS";
   if (type === "calendar") return "日历";
+  if (type === "github") return "GitHub";
+  if (type === "hackernews") return "Hacker News";
+  if (type === "huggingface") return "Hugging Face";
+  if (type === "obsidian") return "本地知识库";
+  if (type === "youtube") return "YouTube";
+  if (type === "reddit") return "Reddit";
+  if (type === "notion") return "Notion";
+  if (type === "mail_archive") return "邮件归档";
+  if (type === "weather") return "天气预报";
+  if (type === "v2ex") return "V2EX";
+  if (type === "todoist") return "Todoist";
+  if (type === "finance_fx") return "汇率行情";
+  if (type === "amap") return "高德地图";
+  if (type === "imap_mail") return "IMAP 邮箱";
+  if (type === "dingtalk_app") return "钉钉";
+  if (type === "wecom_app") return "企业微信";
+  if (type === "telegram") return "Telegram";
+  if (type === "slack_app") return "Slack";
+  if (type === "ticktick") return "滴答清单";
+  if (type === "yuque") return "语雀";
+  if (type === "linear") return "Linear";
+  if (type === "raindrop") return "Raindrop 书签";
+  if (type === "readwise") return "Readwise 阅读";
+  if (type === "caldav") return "CalDAV 日历";
+  if (type === "npm_pypi") return "开源包与漏洞";
+  if (type === "uptime") return "站点巡检";
+  if (type === "gitlab") return "GitLab";
+  if (type === "sentry") return "Sentry 异常";
+  if (type === "jira") return "Jira 工单";
+  if (type === "podcast") return "播客";
+  if (type === "scholar_feeds") return "学术论文";
+  if (type === "personal_finance") return "个人账单";
+  if (type === "apple_health") return "Apple 健康";
+  if (type === "steam") return "Steam 游戏";
+  if (type === "webpage_diff") return "网页变更";
+  if (type === "wechat") return "微信归档";
+  if (type === "alipay") return "支付宝账单";
   if (type === "digest") return "摘要";
   if (["webhook", "feishu", "slack", "email", "wecom", "dingtalk", "ruliu"].includes(type)) return "告警 / 推送";
   return name;
@@ -89,22 +147,22 @@ function topTheme(titles: string[]): string | undefined {
   return best && best[1] >= 2 ? best[0] : undefined;
 }
 
-/** One sentence comparing this week with the week before. */
+/** One sentence comparing the reported week with the week before. */
 export function buildTrend(
   current: { done: number; cancelled: number; bookmarked: number; monitors: string[]; titles: string[] },
   previous: { done: number; cancelled: number; monitors: string[] },
 ): string {
   const parts: string[] = [];
   if (!current.done && !current.cancelled && !previous.done) {
-    return "这周和上周都没有结果，暂时没有趋势。";
+    return "该周和前一周都没有结果，暂时没有趋势。";
   }
   if (!previous.done && !previous.cancelled) {
-    parts.push(`本周完成 ${current.done} 条（上周没有结果）`);
+    parts.push(`该周完成 ${current.done} 条（前一周没有结果）`);
   } else {
     const delta = current.done - previous.done;
     parts.push(
-      `本周完成 ${current.done} 条，${
-        delta > 0 ? `比上周多 ${delta} 条` : delta < 0 ? `比上周少 ${-delta} 条` : "与上周持平"
+      `该周完成 ${current.done} 条，${
+        delta > 0 ? `比前一周多 ${delta} 条` : delta < 0 ? `比前一周少 ${-delta} 条` : "与前一周持平"
       }`,
     );
   }
@@ -119,13 +177,30 @@ export function buildTrend(
 interface WeeklyRow {
   id: string;
   title: string;
+  url: string;
   status: string;
   summary: string | null;
   bookmarked: number | null;
   finished_at: string | null;
+  monitor_id: string | null;
   monitor_name: string | null;
   source_name: string;
   source_type: string;
+  trigger_kind: string | null;
+  origin_chat_session_id: string | null;
+  schedule_id: string | null;
+  event_id: string | null;
+  provenance_tags_json: string | null;
+}
+
+function parseTags(raw: string | null | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length ? parsed.map(String) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Local Monday 00:00 of the week that ends yesterday (i.e. last week). */
@@ -135,10 +210,12 @@ export function lastWeekRange(now = new Date()): { start: Date; end: Date } {
 
 /** weeksAgo = 1 → last full week; 0 → the current week so far. */
 export function weekRange(now = new Date(), weeksAgo = 1): { start: Date; end: Date } {
-  const mondayOffset = (now.getDay() + 6) % 7; // Monday = 0
-  const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset);
+  const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
+  const safeAgo = Number.isFinite(weeksAgo) && weeksAgo >= 0 ? Math.min(52, Math.floor(weeksAgo)) : 1;
+  const mondayOffset = (safeNow.getDay() + 6) % 7; // Monday = 0
+  const thisMonday = new Date(safeNow.getFullYear(), safeNow.getMonth(), safeNow.getDate() - mondayOffset);
   const end = new Date(thisMonday);
-  end.setDate(end.getDate() - (weeksAgo - 1) * 7);
+  end.setDate(end.getDate() - (safeAgo - 1) * 7);
   const start = new Date(end);
   start.setDate(start.getDate() - 7);
   return { start, end };
@@ -150,27 +227,30 @@ function oneLine(text: string | null | undefined, max = 100): string {
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 }
 
-function weekRows(store: Store, start: Date, end: Date): WeeklyRow[] {
+function weekRows(store: Store, start: Date, end: Date, monitorId?: string): WeeklyRow[] {
+  const monitorClause = monitorId ? " AND t.monitor_id = ?" : "";
+  const params: unknown[] = [start.toISOString(), end.toISOString()];
+  if (monitorId) params.push(monitorId);
   return store.db.all<WeeklyRow>(
-    `SELECT t.id, t.title, t.status, t.summary, t.bookmarked, t.finished_at,
-            t.source_name, COALESCE(s.type, 'unknown') AS source_type, m.name AS monitor_name
+    `SELECT t.id, t.title, t.url, t.status, t.summary, t.bookmarked, t.finished_at,
+            t.monitor_id, t.source_name, COALESCE(s.type, 'unknown') AS source_type, m.name AS monitor_name,
+            t.trigger_kind, t.origin_chat_session_id, t.schedule_id, t.event_id, t.provenance_tags_json
        FROM tasks t
        LEFT JOIN monitors m ON m.id = t.monitor_id
        LEFT JOIN sources s ON s.id = t.source_id
       WHERE t.status IN ('done', 'cancelled')
-        AND t.finished_at >= ? AND t.finished_at < ?
+        AND t.finished_at >= ? AND t.finished_at < ?${monitorClause}
       ORDER BY t.finished_at DESC`,
-    start.toISOString(),
-    end.toISOString(),
+    ...params,
   );
 }
 
 /** Weekly counts for the last N weeks including the current (partial) week. */
-export function buildWeeklySeries(store: Store, now = new Date(), weeks = 4): WeekPoint[] {
+export function buildWeeklySeries(store: Store, now = new Date(), weeks = 4, monitorId?: string): WeekPoint[] {
   const points: WeekPoint[] = [];
   for (let offset = Math.max(0, weeks - 1); offset >= 0; offset -= 1) {
     const { start, end } = weekRange(now, offset);
-    const rows = weekRows(store, start, end);
+    const rows = weekRows(store, start, end, monitorId);
     points.push({
       start: localDay(start.toISOString()),
       end: localDay(new Date(end.getTime() - 1).toISOString()),
@@ -182,9 +262,40 @@ export function buildWeeklySeries(store: Store, now = new Date(), weeks = 4): We
   return points;
 }
 
-export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1): WeeklyReport {
+const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
+
+export function buildWeeklyReport(
+  store: Store,
+  now = new Date(),
+  weeksAgo = 1,
+  options: { monitorId?: string } = {},
+): WeeklyReport {
   const { start, end } = weekRange(now, weeksAgo);
-  const rows = weekRows(store, start, end);
+  const rows = weekRows(store, start, end, options.monitorId);
+
+  const dailyBuckets = new Map<string, WeekDayPoint>();
+  for (let offset = 0; offset < 7; offset += 1) {
+    const dayDate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + offset);
+    const key = localDay(dayDate.toISOString());
+    dailyBuckets.set(key, { date: key, label: WEEKDAY_LABELS[offset], done: 0, cancelled: 0 });
+  }
+  for (const row of rows) {
+    if (!row.finished_at) continue;
+    const bucket = dailyBuckets.get(localDay(row.finished_at));
+    if (!bucket) continue;
+    if (row.status === "done") bucket.done += 1;
+    else bucket.cancelled += 1;
+  }
+  const daily = [...dailyBuckets.values()];
+
+  const costRow = store.db.get<{ cost: number }>(
+    `SELECT COALESCE(SUM(r.cost_usd), 0) AS cost
+       FROM runs r
+       LEFT JOIN tasks t ON t.id = r.task_id
+      WHERE r.started_at >= ? AND r.started_at < ?${options.monitorId ? " AND t.monitor_id = ?" : ""}`,
+    ...(options.monitorId ? [start.toISOString(), end.toISOString(), options.monitorId] : [start.toISOString(), end.toISOString()]),
+  );
+  const costUsd = Number(costRow?.cost ?? 0);
 
   const groups = new Map<string, WeeklyMonitorGroup>();
   let done = 0;
@@ -192,7 +303,14 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
   let bookmarked = 0;
   for (const row of rows) {
     const name = row.monitor_name ?? row.source_name;
-    const group = groups.get(name) ?? { name, done: 0, cancelled: 0, bookmarked: 0, items: [] };
+    const group = groups.get(name) ?? {
+      monitorId: row.monitor_id ?? undefined,
+      name,
+      done: 0,
+      cancelled: 0,
+      bookmarked: 0,
+      items: [],
+    };
     const item: WeeklyItem = {
       id: row.id,
       title: row.title,
@@ -200,6 +318,15 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
       summary: row.summary ? oneLine(row.summary) : undefined,
       bookmarked: Boolean(row.bookmarked),
       finishedAt: row.finished_at ?? undefined,
+      monitorId: row.monitor_id ?? undefined,
+      monitor: row.monitor_name ?? undefined,
+      sourceName: row.source_name,
+      url: row.url,
+      triggerKind: (row.trigger_kind ?? undefined) as TaskTriggerKind | undefined,
+      originChatSessionId: row.origin_chat_session_id ?? undefined,
+      scheduleId: row.schedule_id ?? undefined,
+      eventId: row.event_id ?? undefined,
+      provenanceTags: parseTags(row.provenance_tags_json),
     };
     group.items.push(item);
     if (item.status === "done") group.done += 1;
@@ -226,7 +353,7 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
   const sources = [...split.values()].sort((left, right) => right.done - left.done || left.label.localeCompare(right.label));
 
   const previousRange = weekRange(now, weeksAgo + 1);
-  const previousRows = weekRows(store, previousRange.start, previousRange.end);
+  const previousRows = weekRows(store, previousRange.start, previousRange.end, options.monitorId);
   const trend = buildTrend(
     {
       done,
@@ -247,7 +374,7 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
   const lines = [
     `# 周报 · ${startDay} – ${endDay}`,
     "",
-    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 关注任务 ${ordered.length} 个${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}`,
+    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 关注任务 ${ordered.length} 个${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`,
     "",
     `> 趋势：${trend}`,
     "",
@@ -273,10 +400,12 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
     cancelled,
     bookmarked,
     monitorCount: ordered.length,
+    costUsd: Number(costUsd.toFixed(6)),
     groups: ordered,
     sources,
+    daily,
     trend,
-    series: buildWeeklySeries(store, now, 4),
+    series: buildWeeklySeries(store, now, 4, options.monitorId),
     markdown: `${lines.join("\n").trimEnd()}\n`,
     json: "",
   };
@@ -289,8 +418,10 @@ export function buildWeeklyReport(store: Store, now = new Date(), weeksAgo = 1):
       cancelled: report.cancelled,
       bookmarked: report.bookmarked,
       monitorCount: report.monitorCount,
+      costUsd: report.costUsd,
       trend: report.trend,
       sources: report.sources,
+      daily: report.daily,
       series: report.series,
       groups: report.groups,
     },

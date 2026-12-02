@@ -9,7 +9,7 @@ out/
 release/
 *.tsbuildinfo
 
-# env / secrets
+# env / secrets / personal config
 .env
 .env.*
 !.env.example
@@ -19,17 +19,32 @@ release/
 *.p12
 *.key
 *.keystore
+*.secret
 secrets/
 .secrets*
+config.json
+config.local.json
+account.json
+USER.md
+PROFILE.md
 
-# local data
+# local data / sqlite / traces / memory
 data/
 data-*/
+backups/
+traces/
+exports/
+memory/
+tmp/
+*.tmp
+*.bak
 # screenshots are generated locally by ui:smoke; the repository ships no binaries
 screenshots/
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite3
 *.log
 logs/
 .cache/

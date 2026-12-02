@@ -32,20 +32,106 @@ export type ParseMonitorConfigResult =
   | { ok: true; config: EditableMonitorConfig }
   | { ok: false; error: string };
 
-const ALLOWED_KEYS = new Set(["id", "name", "enabled", "sourceIds", "intent", "createdAt", "volume", "maxSummaryChars", "tools", "output", "group"]);
+const ALLOWED_KEYS = new Set(["id", "name", "enabled", "sourceIds", "intent", "createdAt", "volume", "maxSummaryChars", "tools", "output", "group", "schemaVersion"]);
 const VOLUME_KEYS = new Set(["mode", "minIntervalMinutes", "topK", "maxTasksPerDay"]);
 const TOOL_NAMES = new Set([
   "web_fetch",
   "citations_lookup",
   "github_search_code",
+  "github_repo_releases",
+  "github_repo_issues",
+  "hn_top_stories",
+  "hn_search",
+  "hf_daily_papers",
+  "hf_search_models",
+  "notes_recent",
+  "notes_search",
+  "notes_read",
+  "youtube_channel_videos",
+  "reddit_subreddit",
+  "reddit_search",
+  "notion_search",
+  "notion_read_page",
+  "notion_query_database",
+  "mail_recent",
+  "mail_search",
+  "weather_forecast",
+  "v2ex_topics",
+  "todoist_tasks",
+  "todoist_add_task",
+  "fx_rates",
+  "crypto_quote",
+  "amap_route",
+  "amap_search_poi",
+  "amap_geocode",
+  "imap_recent",
+  "imap_search",
+  "dingtalk_send",
+  "dingtalk_todos",
+  "dingtalk_create_todo",
+  "wecom_send_message",
+  "wecom_schedules",
+  "wecom_robot_send",
+  "telegram_updates",
+  "telegram_send_message",
+  "slack_history",
+  "slack_search",
+  "slack_post_message",
+  "ticktick_tasks",
+  "ticktick_add_task",
+  "yuque_search",
+  "yuque_read_doc",
+  "yuque_repo_docs",
+  "linear_issues",
+  "linear_create_issue",
+  "raindrop_bookmarks",
+  "raindrop_add_bookmark",
+  "readwise_highlights",
+  "readwise_reader_list",
+  "caldav_events",
+  "caldav_create_event",
+  "package_info",
+  "package_vulns",
+  "uptime_check",
+  "gitlab_merge_requests",
+  "gitlab_issues",
+  "gitlab_pipelines",
+  "sentry_issues",
+  "sentry_issue_detail",
+  "jira_search",
+  "jira_issue",
+  "podcast_search",
+  "podcast_episodes",
+  "openreview_papers",
+  "pubmed_search",
+  "finance_transactions",
+  "finance_summary",
+  "health_summary",
+  "health_metrics",
+  "steam_app_details",
+  "steam_news",
+  "steam_recent_games",
+  "webpage_snapshot",
   "arxiv_search",
   "web_search",
   "read_file",
   "list_files",
   "remember",
   "notify_user",
+  "calendar_upcoming",
+  "calendar_search",
+  "wechat_recent",
+  "wechat_search",
+  "alipay_transactions",
+  "alipay_summary",
+  "feishu_list_chats",
+  "feishu_read_messages",
+  "feishu_send_message",
+  "feishu_doc",
+  "feishu_bitable",
+  "feishu_sheet",
 ]);
-const OUTPUT_KEYS = new Set(["channel", "notify", "webhookUrl"]);
+const OUTPUT_KEYS = new Set(["channel", "notify", "webhookUrl", "chatId"]);
 
 export function monitorConfigDocument(monitor: Monitor): MonitorConfigDocument {
   return {
@@ -180,11 +266,10 @@ export function parseMonitorConfig(
   if (object.maxSummaryChars === null) {
     maxSummaryChars = null;
   } else if (object.maxSummaryChars !== undefined) {
-    const chars = Number(object.maxSummaryChars);
-    if (!Number.isInteger(chars) || chars < 1 || chars > 4_000) {
+    if (typeof object.maxSummaryChars !== "number" || !Number.isInteger(object.maxSummaryChars) || object.maxSummaryChars < 1 || object.maxSummaryChars > 4_000) {
       return { ok: false, error: "maxSummaryChars 必须是 1-4000 的整数，或 null。" };
     }
-    maxSummaryChars = chars;
+    maxSummaryChars = object.maxSummaryChars;
   }
 
   return {
@@ -221,10 +306,17 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
   const value = input as Record<string, unknown>;
   const unknown = Object.keys(value).filter((key) => !OUTPUT_KEYS.has(key));
   if (unknown.length) return { ok: false, error: `output 不支持的字段：${unknown.join(", ")}。` };
-  const channel = value.channel === "webhook" ? "webhook" : value.channel === "local" || value.channel === undefined ? "local" : undefined;
-  if (!channel) return { ok: false, error: "output.channel 必须是 local 或 webhook。" };
   const notify = value.notify === "approval" ? "approval" : value.notify === "always" || value.notify === undefined ? "always" : undefined;
   if (!notify) return { ok: false, error: "output.notify 必须是 always 或 approval。" };
+
+  if (value.channel === "feishu") {
+    const chatId = typeof value.chatId === "string" ? value.chatId.trim() : "";
+    if (!chatId) return { ok: false, error: "飞书通道需要 chatId（oc_...）。" };
+    return { ok: true, output: { channel: "feishu", notify, chatId } };
+  }
+
+  const channel = value.channel === "webhook" ? "webhook" : value.channel === "local" || value.channel === undefined ? "local" : undefined;
+  if (!channel) return { ok: false, error: "output.channel 必须是 local、webhook 或 feishu。" };
   const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
   if (channel === "webhook" && !/^https?:\/\//i.test(webhookUrl)) {
     return { ok: false, error: "webhook 通道需要 http(s) webhookUrl。" };
@@ -247,16 +339,16 @@ function parseVolume(input: unknown): { ok: true; volume: VolumePolicy } | { ok:
   if (value.mode !== "continuous" && value.mode !== "immediate" && value.mode !== "rate_limited") {
     return { ok: false, error: "volume.mode 必须是 continuous、immediate 或 rate_limited。" };
   }
-  const minIntervalMinutes = Number(value.minIntervalMinutes);
-  if (!Number.isFinite(minIntervalMinutes) || minIntervalMinutes < 1 || minIntervalMinutes > 10_080) {
+  const minIntervalMinutes = value.minIntervalMinutes;
+  if (typeof minIntervalMinutes !== "number" || !Number.isFinite(minIntervalMinutes) || minIntervalMinutes < 1 || minIntervalMinutes > 10_080) {
     return { ok: false, error: "volume.minIntervalMinutes 必须在 1-10080 之间。" };
   }
-  const topK = Number(value.topK);
-  if (!Number.isFinite(topK) || topK < 1 || topK > 50) {
+  const topK = value.topK;
+  if (typeof topK !== "number" || !Number.isFinite(topK) || topK < 1 || topK > 50) {
     return { ok: false, error: "volume.topK 必须在 1-50 之间。" };
   }
-  const maxTasksPerDay = Number(value.maxTasksPerDay);
-  if (!Number.isFinite(maxTasksPerDay) || maxTasksPerDay < 1 || maxTasksPerDay > 200) {
+  const maxTasksPerDay = value.maxTasksPerDay;
+  if (typeof maxTasksPerDay !== "number" || !Number.isFinite(maxTasksPerDay) || maxTasksPerDay < 1 || maxTasksPerDay > 200) {
     return { ok: false, error: "volume.maxTasksPerDay 必须在 1-200 之间。" };
   }
   return {

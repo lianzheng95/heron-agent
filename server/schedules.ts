@@ -56,6 +56,7 @@ export function nextOccurrence(
   input: { timeOfDay: string; frequency: ScheduleFrequency; weekday?: number },
   from = new Date(),
 ): Date {
+  if (!Number.isFinite(from.getTime())) throw new Error("基准时间无效");
   const parsed = parseTimeOfDay(input.timeOfDay);
   if (!parsed.ok) throw new Error(parsed.error);
   const { hour, minute } = parsed as { hour: number; minute: number };
@@ -77,7 +78,9 @@ export function nextOccurrence(
       return candidate;
     }
     case "weekly": {
-      const target = (input.weekday ?? 1) % 7;
+      const raw = input.weekday === undefined ? 1 : Number(input.weekday);
+      if (!Number.isFinite(raw)) throw new Error("weekday 必须是 0-6 的整数（0=周日..6=周六）");
+      const target = ((Math.trunc(raw) % 7) + 7) % 7;
       let candidate = atLocal(from, hour, minute);
       for (let step = 0; step < 8; step += 1) {
         if (candidate.getDay() === target && candidate.getTime() > from.getTime()) return candidate;

@@ -9,6 +9,43 @@ export type SourceType =
   | "dingtalk"
   | "ruliu"
   | "calendar"
+  | "wechat"
+  | "alipay"
+  | "github"
+  | "hackernews"
+  | "huggingface"
+  | "obsidian"
+  | "youtube"
+  | "reddit"
+  | "notion"
+  | "mail_archive"
+  | "weather"
+  | "v2ex"
+  | "todoist"
+  | "finance_fx"
+  | "amap"
+  | "imap_mail"
+  | "dingtalk_app"
+  | "wecom_app"
+  | "telegram"
+  | "slack_app"
+  | "ticktick"
+  | "yuque"
+  | "linear"
+  | "raindrop"
+  | "readwise"
+  | "caldav"
+  | "npm_pypi"
+  | "uptime"
+  | "gitlab"
+  | "sentry"
+  | "jira"
+  | "podcast"
+  | "scholar_feeds"
+  | "personal_finance"
+  | "apple_health"
+  | "steam"
+  | "webpage_diff"
   | "digest"
   | "demo"
   /** Synthetic source for work the user asked for directly, without a Monitor. */
@@ -20,6 +57,12 @@ export interface SourceConfig {
   maxItems?: number;
   /** Local secret for the push endpoint; never forwarded to task workers. */
   secret?: string;
+  /** Auto-created by the Feishu watcher: the app's own inbox, not a webhook source. */
+  watch?: boolean;
+  /** Local folder a plugin should scan (WeChat exports, Alipay bills). */
+  path?: string;
+  /** Free-form per-plugin source settings (e.g. WeChat archive format). */
+  [key: string]: unknown;
 }
 
 export type SourceHealth = "ok" | "degraded" | "paused";
@@ -60,6 +103,7 @@ export interface VolumePolicy {
 export interface PendingItem {
   sourceId: string;
   sourceName: string;
+  eventId?: string;
   externalId: string;
   title: string;
   url: string;
@@ -67,6 +111,9 @@ export interface PendingItem {
   publishedAt?: string;
   discoveredAt: string;
 }
+
+export type MonitorOriginType = "chat" | "manual" | "onboarding" | "import" | "clone" | "template";
+export type TaskTriggerKind = "monitor" | "inbox_route" | "chat_oneoff" | "schedule" | "manual";
 
 export interface IntentHistoryEntry {
   id: string;
@@ -84,6 +131,11 @@ export interface Monitor {
   enabled: boolean;
   /** Optional user-defined group, e.g. 论文 / 事故 / 资讯. */
   group?: string;
+  /** Provenance: how and from which chat session this monitor was created. */
+  originType?: MonitorOriginType;
+  originChatSessionId?: string;
+  originChatMessageId?: string;
+  provenanceTags?: string[];
   createdAt: string;
   /** How much of a high-volume stream to process, and how often. */
   volume: VolumePolicy;
@@ -104,9 +156,11 @@ export interface Monitor {
 }
 
 export interface MonitorOutput {
-  channel: "local" | "webhook";
+  channel: "local" | "webhook" | "feishu";
   /** Target URL for the webhook channel. */
   webhookUrl?: string;
+  /** Target chat for the feishu channel (`oc_...`). Falls back to the default chat. */
+  chatId?: string;
   /** `approval` parks each message in the outbox until a human approves it. */
   notify: "always" | "approval";
 }
@@ -121,6 +175,11 @@ export interface Task {
   sourceId: string;
   sourceName: string;
   eventId?: string;
+  /** Provenance: what triggered this task and which chat/schedule created it. */
+  triggerKind?: TaskTriggerKind;
+  originChatSessionId?: string;
+  scheduleId?: string;
+  provenanceTags?: string[];
   externalId: string;
   title: string;
   url: string;
@@ -152,6 +211,14 @@ export interface Task {
 
 export type EventStatus = "new" | "routed" | "ignored";
 
+export interface EventRoutedTask {
+  taskId: string;
+  monitorId?: string;
+  monitorName?: string;
+  status: TaskStatus;
+  finishedAt?: string;
+}
+
 export interface EventRecord {
   id: string;
   sourceId: string;
@@ -163,6 +230,7 @@ export interface EventRecord {
   receivedAt: string;
   status: EventStatus;
   routedCount: number;
+  routedTasks?: EventRoutedTask[];
 }
 
 export type TimerKind = "source_poll" | "followup";
@@ -246,6 +314,8 @@ export interface OutboxRecord {
   monitorId?: string;
   channel: string;
   target?: string;
+  /** Feishu message this delivery replies to, when the task came from one. */
+  replyTo?: string;
   title: string;
   body: string;
   status: OutboxStatus;
@@ -305,6 +375,39 @@ export interface ChatMessage {
   usage?: ChatUsage;
   /** What was injected into the model before this turn (time + task/source/memory list). */
   context?: ChatContext;
+  /**
+   * A periodic profile question attached to this turn ("定时询问"). It is
+   * persisted with the message so reloading the page keeps the question and the
+   * user can answer later.
+   */
+  probe?: ProfileProbeQuestion;
+}
+
+/** One multiple-choice profile question generated from the current conversation. */
+export interface ProfileProbeQuestion {
+  id: string;
+  prompt: string;
+  /** Exactly three options; skipping is always available and is not one of them. */
+  options: Array<{ id: string; label: string }>;
+  /** Which profile dimension the answer will be written to. */
+  dimension: "identity" | "goals" | "interests" | "output" | "boundaries";
+  /** True the first time a probe ever appears, so the UI can explain itself. */
+  notice?: boolean;
+  askedAt: string;
+}
+
+export interface ProfileProbeStatus {
+  enabled: boolean;
+  everyK: number;
+  /** False when there is no model configured, so questions cannot be generated. */
+  askable: boolean;
+  noticeSeen: boolean;
+  disabledReason?: string;
+  /** How many questions have been answered, skipped or dismissed overall. */
+  answered: number;
+  skipped: number;
+  dismissed: number;
+  lastAskedAt?: string;
 }
 
 export interface AppSettings {
@@ -338,6 +441,9 @@ export interface Schedule {
   enabled: boolean;
   nextAt: string;
   lastRunAt?: string;
+  originType?: "chat" | "manual";
+  originChatSessionId?: string;
+  provenanceTags?: string[];
   createdAt: string;
 }
 
@@ -361,6 +467,117 @@ export interface AppConfig {
   provider?: string;
   model?: string;
   demoMode?: boolean;
+  /** Feishu / Lark self-built app. Secrets stay in config.json, never in SQLite. */
+  feishu?: FeishuConfig;
+  /** Per-plugin enable/config/permission state. Secrets live here, never in SQLite. */
+  plugins?: Record<string, { enabled?: boolean; config?: Record<string, unknown>; tools?: Record<string, boolean> }>;
+  /**
+   * Who this instance serves. A personal agent needs a named owner: it writes
+   * in their voice, judges relevance against their goals, and has to recognise
+   * them inside group chats.
+   */
+  owner?: OwnerProfile;
+  /** Periodic profile questions shown in chat (the "定时询问" loop). */
+  profileProbe?: {
+    /** Global on/off. Defaults to on; the in-chat "关闭询问" button flips it off. */
+    enabled?: boolean;
+    /** Ask one question every K user turns. */
+    everyK?: number;
+    /** Set once the explanatory notice has been shown. */
+    noticeSeenAt?: string;
+    /** Why it was switched off, for the settings screen. */
+    disabledReason?: string;
+  };
+}
+
+/**
+ * One external identity that belongs to the owner, e.g. their Feishu account.
+ *
+ * `displayName` is the name the *app* shows ("张三"); the owner's Heron name is
+ * the fallback. Resolution order is: app name → Heron name → local username.
+ */
+export interface IdentityBinding {
+  kind: "feishu" | "email" | "wecom" | "slack";
+  /** open_id for Feishu, address for email, user id for the others. */
+  id: string;
+  /** Human label from the app, kept for display in Settings. */
+  label?: string;
+  /** What this app calls the owner; wins over the Heron name inside that app. */
+  displayName?: string;
+  /** false = claimed (someone said "this is me"), true = proven (code round-trip). */
+  verified: boolean;
+  method?: "claim" | "code";
+  at: string;
+}
+
+export interface OwnerProfile {
+  /** The Heron-bound name: used everywhere an app has no name of its own. */
+  name?: string;
+  /** Other names the owner uses (nickname, English name) so the model can match them. */
+  aliases?: string[];
+  /** IANA zone, e.g. Asia/Shanghai. Empty = the machine's zone. */
+  timezone?: string;
+  /** External accounts that map to this owner. */
+  bindings?: IdentityBinding[];
+  /** Set once the onboarding interview has been answered or skipped. */
+  onboardedAt?: string;
+  /** Deprecated: the first Feishu binding, kept for reading old configs. */
+  feishuOpenId?: string;
+}
+
+/** The local Heron account behind one data directory. */
+export interface AccountRecord {
+  /** Immutable; usernames may change, this may not. */
+  userId: string;
+  /** Snapshot of the directory name at creation, for display only. */
+  username: string;
+  createdAt: string;
+}
+
+/**
+ * The Feishu connection is a first-class capability, not a per-source setting:
+ * one app serves every Monitor, the always-on watcher and the tools. Chats in
+ * `watchChats` narrow what the watcher reads; empty means "every chat the bot
+ * is in".
+ */
+export interface FeishuConfig {
+  appId?: string;
+  appSecret?: string;
+  /** Delivery target when a Monitor (or a tool) does not name one. */
+  defaultChatId?: string;
+  /** Restrict the watcher to these chat ids; empty = auto-discover. */
+  watchChats?: string[];
+  /** Watcher cadence in ms. Defaults to 15s. */
+  pollMs?: number;
+  /**
+   * How events arrive: `auto` tries the long connection and falls back to
+   * polling; `ws` requires the long connection; `poll` always polls.
+   */
+  mode?: "auto" | "ws" | "poll";
+  /** Watch nothing, but keep the tools and delivery available. */
+  watchEnabled?: boolean;
+  /** Include messages the bot itself sent (default false: no feedback loop). */
+  includeSelf?: boolean;
+}
+
+/** What the UI and `/api/feishu/status` may see: never the app secret. */
+export interface FeishuStatus {
+  configured: boolean;
+  appId?: string;
+  hasSecret: boolean;
+  defaultChatId?: string;
+  watching: boolean;
+  /** Which transport is carrying events right now. */
+  transport: "ws" | "poll" | "off";
+  /** The configured preference, which may differ from `transport` after a fallback. */
+  mode: "auto" | "ws" | "poll";
+  /** True while the long connection is authenticated. */
+  connected: boolean;
+  lastPollAt?: string;
+  lastEventAt?: string;
+  lastError?: string;
+  chats: number;
+  pendingChats?: number;
 }
 
 export interface SourceItem {
@@ -389,10 +606,27 @@ export interface WorkerPayload {
   budget: RunBudgetLimits;
   /** Tools the worker may request from the Tool Gateway; empty means none. */
   allowedTools: string[];
+  /**
+   * Tool definitions to register in the worker, resolved from the owning
+   * plugins. The worker never hardcodes a tool list: its context contains only
+   * the capabilities its task actually has.
+   */
+  toolSpecs?: WorkerToolSpec[];
+  /** One prompt fragment per plugin the task uses (usually just the source plugin). */
+  pluginInstructions?: string[];
   /** Optional summary cap derived from the monitor's intent; undefined = no cap. */
   maxSummaryChars?: number;
   /** Identity used in the on-disk trace written after the run. */
   runId?: string;
+}
+
+export interface WorkerToolSpec {
+  name: string;
+  label: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  /** Plugin that owns the tool, purely for trace/debug output. */
+  pluginId?: string;
 }
 
 export interface TraceToolCall {
@@ -416,6 +650,17 @@ export interface RunTrace {
   runId?: string;
   taskId?: string;
   monitorId?: string;
+  provenance?: {
+    triggerKind?: TaskTriggerKind;
+    originChatSessionId?: string;
+    monitorId?: string;
+    monitorName?: string;
+    scheduleId?: string;
+    eventId?: string;
+    sourceId?: string;
+    sourceName?: string;
+    tags?: string[];
+  };
   provider?: string;
   model?: string;
   startedAt: string;

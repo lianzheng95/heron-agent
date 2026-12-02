@@ -1,21 +1,26 @@
-﻿param(
+param(
   [int]$Port = 8787,
   [switch]$SelfTest
 )
 
-# Minimal Windows tray icon for the local AlwaysOn server. No dependencies:
-# it uses the .NET NotifyIcon available in Windows PowerShell.
+# Minimal Windows tray icon for the local Heron server. No dependencies: it
+# uses the .NET NotifyIcon available in Windows PowerShell.
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $url = "http://127.0.0.1:$Port"
 $icon = New-Object System.Windows.Forms.NotifyIcon
-$icon.Icon = [System.Drawing.SystemIcons]::Application
-$icon.Text = "AlwaysOn - $url"
+$appIcon = Join-Path $PSScriptRoot "..\assets\brand\heron.ico"
+if (Test-Path $appIcon) {
+  $icon.Icon = New-Object System.Drawing.Icon((Resolve-Path $appIcon))
+} else {
+  $icon.Icon = [System.Drawing.SystemIcons]::Application
+}
+$icon.Text = "Heron - $url"
 $icon.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$open = $menu.Items.Add("打开 AlwaysOn")
+$open = $menu.Items.Add("打开 Heron")
 $open.add_Click({ Start-Process $url })
 $logs = $menu.Items.Add("打开日志目录")
 $logs.add_Click({ Start-Process explorer.exe (Join-Path $PSScriptRoot "..\logs") })

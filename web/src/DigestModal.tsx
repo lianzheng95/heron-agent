@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getDigest, getWeekly, pushDigest, pushWeekly } from "./api";
+import { downloadFile, getDigest, getWeekly, pushDigest, pushWeekly } from "./api";
 import { Markdown } from "./Markdown";
 import type { Digest } from "./types";
 
@@ -34,8 +34,17 @@ export function DigestModal({ onClose }: { onClose: () => void }) {
   const [weeksAgo, setWeeksAgo] = useState(1);
 
   useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  useEffect(() => {
     let cancelled = false;
     setNotice("");
+    setError("");
     if (mode === "weekly") {
       setWeekly(null);
       void getWeekly(weeksAgo)
@@ -188,9 +197,27 @@ export function DigestModal({ onClose }: { onClose: () => void }) {
           >
             放进收件箱
           </button>
-          <a className="ghost-btn small" href={mode === "weekly" ? `/api/weekly?format=md&weeks=${weeksAgo}` : "/api/digest?format=md"} download>
+          <button
+            type="button"
+            className="ghost-btn small"
+            onClick={() => {
+              const url =
+                mode === "weekly"
+                  ? `/api/weekly?format=md&weeks=${weeksAgo}`
+                  : digest?.date
+                    ? `/api/digest?format=md&date=${encodeURIComponent(digest.date)}`
+                    : "/api/digest?format=md";
+              const fallback =
+                mode === "weekly"
+                  ? `heron-weekly-${weekly?.start ?? weeksAgo}.md`
+                  : `heron-digest-${digest?.date ?? localToday()}.md`;
+              void downloadFile(url, fallback).catch((err) =>
+                setNotice(`导出失败：${err instanceof Error ? err.message : String(err)}`),
+              );
+            }}
+          >
             导出 Markdown
-          </a>
+          </button>
           <button className="primary-btn small" onClick={onClose}>关闭</button>
         </div>
       </div>

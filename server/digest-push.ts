@@ -24,9 +24,12 @@ export function ensureDigestSource(store: Store): Source {
  * "放入收件箱" click cannot create duplicates.
  */
 export function pushDigestEvent(store: Store, now = new Date(), dateOverride?: string): DigestPushResult {
-  const date = dateOverride ?? localDay(new Date(now.getTime() - 86_400_000).toISOString());
+  const today = localDay(now.toISOString());
+  const yesterday = localDay(new Date(now.getTime() - 86_400_000).toISOString());
+  const date = dateOverride ?? yesterday;
   const digest = buildDigest(store, { date, now });
-  const title = `昨日摘要 · ${new Date(`${date}T12:00:00`).toLocaleDateString("zh-CN", { month: "long", day: "numeric" })}`;
+  const prefix = date === yesterday ? "昨日摘要" : date === today ? "今日摘要" : "每日摘要";
+  const title = `${prefix} · ${new Date(`${date}T12:00:00`).toLocaleDateString("zh-CN", { month: "long", day: "numeric" })}`;
   if (!digest.items.length) return { created: false, date, title };
 
   const source = ensureDigestSource(store);

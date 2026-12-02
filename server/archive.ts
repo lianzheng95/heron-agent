@@ -45,8 +45,9 @@ export function listArchives(dir: string): ArchiveListEntry[] {
 /** Keep the newest N archives, delete older digest files. */
 export function pruneArchives(dir: string, keep = 30): number {
   const files = listArchives(dir);
+  const safeKeep = Number.isFinite(keep) ? Math.max(1, Math.floor(keep)) : 30;
   let removed = 0;
-  for (const file of files.slice(Math.max(1, keep))) {
+  for (const file of files.slice(safeKeep)) {
     fs.rmSync(path.join(dir, file.name), { force: true });
     removed += 1;
   }
@@ -58,7 +59,11 @@ export function pruneArchives(dir: string, keep = 30): number {
  * has passed and that day has not been archived yet.
  */
 export function dueArchiveDate(now: Date, hour: number, archivedDates: Set<string>): string | null {
-  if (now.getHours() < hour) return null;
-  const date = localDay(new Date(now.getTime() - 86_400_000).toISOString());
+  if (!Number.isFinite(now.getTime())) return null;
+  const safeHour = Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.floor(hour))) : 1;
+  if (now.getHours() < safeHour) return null;
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const date = localDay(yesterday.toISOString());
   return archivedDates.has(date) ? null : date;
 }

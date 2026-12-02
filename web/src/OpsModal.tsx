@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   appendMemory,
   approveOutboxMessage,
@@ -8,6 +8,8 @@ import {
   getExports,
   getMemory,
   getOutbox,
+  listMemoryRevisions,
+  restoreMemoryRevision,
   getRuns,
   getRunTrace,
   getSourceHealth,
@@ -23,6 +25,7 @@ import {
   updateMemoryEntry,
 } from "./api";
 import type { ArchiveFile, Bootstrap, MemoryDoc, OutboxMessage, RunRecord, Schedule, ScheduleFrequency, SourceHealth, SystemStatus, ToolCallRecord } from "./types";
+import { MemoryRsiPanel } from "./MemoryRsiPanel";
 
 type Tab = "overview" | "approvals" | "outbox" | "sources" | "memory" | "runs" | "tools";
 
@@ -34,6 +37,16 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: "memory", label: "画像" },
   { id: "runs", label: "运行与 trace" },
   { id: "tools", label: "工具记录" },
+];
+
+const WEEKDAY_OPTIONS = [
+  { value: 1, label: "周一" },
+  { value: 2, label: "周二" },
+  { value: 3, label: "周三" },
+  { value: 4, label: "周四" },
+  { value: 5, label: "周五" },
+  { value: 6, label: "周六" },
+  { value: 0, label: "周日" },
 ];
 
 const OUTBOX_LABEL: Record<string, string> = {
@@ -105,6 +118,7 @@ export function OpsModal({
   const [toolCalls, setToolCalls] = useState<ToolCallRecord[]>([]);
   const [memory, setMemory] = useState<MemoryDoc | null>(null);
   const [profileDraft, setProfileDraft] = useState("");
+  const [revisions, setRevisions] = useState<Array<{ name: string; at: string; bytes: number }>>([]);
   const [addDraft, setAddDraft] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<{ dimension: string; line: number; text: string } | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -116,55 +130,90 @@ export function OpsModal({
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [notifyEnabled, setNotifyEnabled] = useState(() => localStorage.getItem("alwayson:notify") === "1");
   const [schedules, setSchedules] = useState<Schedule[]>(bootstrap.state.schedules ?? []);
-  const [scheduleDraft, setScheduleDraft] = useState({ instruction: "", time: "09:00", frequency: "daily" as ScheduleFrequency });
+  const [scheduleDraft, setScheduleDraft] = useState({ instruction: "", time: "09:00", frequency: "daily" as ScheduleFrequency, weekday: 1 });
   const [controls, setControls] = useState({
     quietStart: bootstrap.settings.quietStart ?? "",
     quietEnd: bootstrap.settings.quietEnd ?? "",
     dailyCostCapUsd: String(bootstrap.settings.dailyCostCapUsd ?? 0),
   });
 
-  const flash = (text: string, error = false) => {
-    setNotice({ text, error });
-    window.setTimeout(() => setNotice(null), 4000);
-  };
+  const noticeTimerRef = useRef<number | undefined>(undefined);
 
-  const load = useCallback(async () => {
-    try {
-      const next = await getSystem();
-      setSystem(next);
-      const box = await getOutbox();
-      setOutbox(box.outbox);
-      const exported = await getExports();
-      setArchives(exported.files);
-      setArchiveMeta({ dir: exported.dir, hour: exported.hour });
-      setSchedules(await listSchedules());
-    } catch (error) {
-      flash(error instanceof Error ? error.message : String(error), true);
-    }
+  const flash = useCallback((text: string, error = false) => {
+    setNotice({ text, error });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = undefined;
+      setNotice(null);
+    }, 4000);
   }, []);
 
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 5_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const [next, box, exported, nextSchedules] = await Promise.all([
+        getSystem(),
+        getOutbox(),
+        getExports(),
+        listSchedules(),
+      ]);
+      setSystem(next);
+      setOutbox(box.outbox);
+      setArchives(exported.files);
+      setArchiveMeta({ dir: exported.dir, hour: exported.hour });
+      setSchedules(nextSchedules);
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [flash]);
+
+  const reloadTab = useCallback(
+    async (activeTab: Tab) => {
+      if (activeTab === "runs") {
+        setRuns(await getRuns(30));
+      } else if (activeTab === "tools") {
+        setToolCalls(await getToolCalls(80));
+      } else if (activeTab === "sources") {
+        setSourceHealth(await getSourceHealth());
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => {
+      void load();
+      if (tab === "runs" || tab === "tools" || tab === "sources") {
+        void reloadTab(tab).catch(() => undefined);
+      }
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [load, reloadTab, tab]);
+
+  useEffect(() => {
+    if (embedded) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [embedded, onClose]);
 
-  const reloadMemory = async () => {
-    const doc = await getMemory();
+  const reloadMemory = useCallback(async () => {
+    const [doc, revisionRows] = await Promise.all([getMemory(), listMemoryRevisions()]);
     setMemory(doc);
     setProfileDraft(doc.raw);
-  };
+    setRevisions(revisionRows);
+  }, []);
 
   useEffect(() => {
-    if (tab === "memory" && !memory) {
+    if (tab === "memory") {
       void reloadMemory().catch((error) => flash(String(error), true));
     } else if (tab === "runs") {
       void getRuns(30).then(setRuns).catch((error) => flash(String(error), true));
@@ -173,7 +222,7 @@ export function OpsModal({
     } else if (tab === "sources") {
       void getSourceHealth().then(setSourceHealth).catch((error) => flash(String(error), true));
     }
-  }, [tab, memory]);
+  }, [tab, reloadMemory]);
 
   const removeMemoryEntry = async (dimension: string, line: number) => {
     setBusy(true);
@@ -205,13 +254,27 @@ export function OpsModal({
   };
 
   const saveMemoryEntry = async () => {
-    if (!editing) return;
+    if (!editing || !editing.text.trim()) return;
     setBusy(true);
     try {
-      await updateMemoryEntry(editing.dimension, editing.line, editing.text);
+      await updateMemoryEntry(editing.dimension, editing.line, editing.text.trim());
       setEditing(null);
       await reloadMemory();
       flash("已更新这条记忆，之后的任务都会用新内容");
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreRevision = async (name: string) => {
+    setBusy(true);
+    try {
+      await restoreMemoryRevision(name);
+      await reloadMemory();
+      refresh();
+      flash("已恢复这个画像快照；恢复前的版本也保留在历史里。");
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
     } finally {
@@ -226,7 +289,7 @@ export function OpsModal({
       else await rejectOutboxMessage(id);
       await load();
       await refresh();
-      flash(approve ? "已批准，将在下一个聚合窗口发送" : "已拒绝", false);
+      flash(approve ? "已批准，正在立即发送" : "已拒绝", false);
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
     } finally {
@@ -258,6 +321,8 @@ export function OpsModal({
     setBusy(true);
     try {
       await saveMemory({ raw: profileDraft });
+      await reloadMemory();
+      refresh();
       flash("记忆已保存，下一次任务会带上新内容");
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
@@ -315,6 +380,7 @@ export function OpsModal({
         instruction,
         timeOfDay: scheduleDraft.time,
         frequency: scheduleDraft.frequency,
+        ...(scheduleDraft.frequency === "weekly" ? { weekday: scheduleDraft.weekday } : {}),
       });
       setScheduleDraft((current) => ({ ...current, instruction: "" }));
       await load();
@@ -525,7 +591,7 @@ export function OpsModal({
                         })
                       }
                     >
-                      保存静默与上限
+                       保存静默与上限
                     </button>
                   </div>
                   <p className="ops-muted ops-hint">
@@ -544,7 +610,9 @@ export function OpsModal({
                           </span>
                           <span className="ops-muted">
                             {schedule.timeOfDay} · {schedule.frequency}
-                            {schedule.frequency === "weekly" ? ` · 周${(schedule.weekday ?? 1) + 1}` : ""}
+                            {schedule.frequency === "weekly"
+                              ? ` · ${WEEKDAY_OPTIONS.find((day) => day.value === (schedule.weekday ?? 1))?.label ?? "周一"}`
+                              : ""}
                           </span>
                           <span className="ops-muted">{schedule.enabled ? `下次 ${inFuture(schedule.nextAt)}` : "已暂停"}</span>
                           <span className="ops-actions">
@@ -586,6 +654,20 @@ export function OpsModal({
                       <option value="weekdays">工作日</option>
                       <option value="weekly">每周</option>
                     </select>
+                    {scheduleDraft.frequency === "weekly" && (
+                      <select
+                        className="ops-input"
+                        aria-label="每周日"
+                        value={scheduleDraft.weekday}
+                        onChange={(event) =>
+                          setScheduleDraft((current) => ({ ...current, weekday: Number(event.target.value) }))
+                        }
+                      >
+                        {WEEKDAY_OPTIONS.map((day) => (
+                          <option key={day.value} value={day.value}>{day.label}</option>
+                        ))}
+                      </select>
+                    )}
                     <button className="primary-btn small" disabled={busy || !scheduleDraft.instruction.trim()} onClick={() => void addSchedule()}>
                       添加
                     </button>
@@ -608,7 +690,7 @@ export function OpsModal({
                   </header>
                   <pre className="ops-pre">{message.body}</pre>
                   <footer>
-                    <span className="ops-muted">{message.channel}{message.target ? ` · ${message.target}` : ""} · {timeAgo(message.createdAt)}</span>
+                    <span className="ops-muted">{message.channel}{message.target ? ` · ${message.target}` : ""}{message.replyTo ? " · 回复原消息" : ""} · {timeAgo(message.createdAt)}</span>
                     <div className="ops-actions">
                       <button className="primary-btn small" disabled={busy} onClick={() => void decide(message.id, true)}>批准发送</button>
                       <button className="ghost-btn small" disabled={busy} onClick={() => void decide(message.id, false)}>拒绝</button>
@@ -632,7 +714,7 @@ export function OpsModal({
                   {message.error && <div className="ops-error">{message.error}</div>}
                   <footer>
                     <span className="ops-muted">
-                      {message.channel}{message.target ? ` · ${message.target}` : ""} · {timeAgo(message.createdAt)} · 尝试 {message.attempts}
+                      {message.channel}{message.target ? ` · ${message.target}` : ""}{message.replyTo ? " · 回复原消息" : ""} · {timeAgo(message.createdAt)} · 尝试 {message.attempts}
                     </span>
                   </footer>
                 </article>
@@ -750,10 +832,28 @@ export function OpsModal({
                   </section>
                 );
               })}
+              <MemoryRsiPanel onProfileUpdated={() => void load()} />
               <details className="memory-raw">
-                <summary>高级：直接编辑 PROFILE.md</summary>
+                <summary>历史版本（{revisions.length}）</summary>
+                {revisions.length === 0 && <p className="ops-muted">还没有可恢复的快照。</p>}
+                <ul className="memory-list">
+                  {revisions.slice(0, 10).map((revision) => (
+                    <li key={revision.name}>
+                      <span>
+                        {revision.at ? new Date(revision.at).toLocaleString() : revision.name}
+                        <span className="ops-muted"> · {revision.bytes} B</span>
+                      </span>
+                      <button className="text-btn" disabled={busy} onClick={() => void restoreRevision(revision.name)}>
+                        恢复
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <details className="memory-raw">
+                <summary>高级：直接编辑 USER.md</summary>
                 <label className="ops-field">
-                  <span>PROFILE.md</span>
+                  <span>USER.md</span>
                   <textarea rows={12} value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} />
                 </label>
                 <div className="ops-actions">
@@ -787,7 +887,7 @@ export function OpsModal({
                             {openTrace?.id === run.id ? "收起" : "查看"}
                           </button>
                         ) : (
-                          <span className="ops-muted">—</span>
+                          <span className="ops-muted">→</span>
                         )}
                       </td>
                     </tr>

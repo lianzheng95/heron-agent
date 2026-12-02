@@ -1,99 +1,96 @@
 import type { SourceType } from "./types.js";
+import { BUILTIN_PLUGINS, pluginForSourceType } from "./plugins/registry.js";
 
 export interface ConnectorDefinition {
   id: SourceType;
   label: string;
   observe: "poll" | "push";
-  auth: "none" | "url" | "token";
+  auth: "none" | "url" | "token" | "path";
   description: string;
+  /** Plugin that provides this source type; shown in the sources screen. */
+  pluginId: string;
 }
 
-/** Built-in connectors. New integrations should register here, not in the runtime. */
-export const CONNECTORS: ConnectorDefinition[] = [
-  {
-    id: "arxiv",
-    label: "arXiv",
-    observe: "poll",
-    auth: "none",
-    description: "arXiv Atom API; configure a category query and max items.",
-  },
-  {
-    id: "rss",
-    label: "RSS / Atom",
-    observe: "poll",
-    auth: "url",
-    description: "Any public RSS or Atom feed.",
-  },
-  {
-    id: "webhook",
-    label: "Webhook",
-    observe: "push",
-    auth: "token",
-    description: "Generic JSON POST endpoint for scripts, bots, and official platform callbacks.",
-  },
-  {
-    id: "feishu",
-    label: "Feishu / Lark",
-    observe: "push",
-    auth: "token",
-    description: "Feishu event callback with URL challenge and im.message.receive_v1 messages (unencrypted).",
-  },
-  {
-    id: "slack",
-    label: "Slack Events",
-    observe: "push",
-    auth: "token",
-    description: "Slack Events API message payloads; use the verification token in the endpoint query.",
-  },
-  {
-    id: "email",
-    label: "Email (inbound webhook)",
-    observe: "push",
-    auth: "token",
-    description: "Inbound email webhook from Mailgun/Postmark/SendGrid. IMAP mailbox polling is not implemented yet.",
-  },
-  {
-    id: "wecom",
-    label: "WeCom / 企业微信",
-    observe: "push",
-    auth: "token",
-    description: "Official WeCom bot/app event relay. Personal WeChat is not supported.",
-  },
-  {
-    id: "dingtalk",
-    label: "DingTalk / 钉钉",
-    observe: "push",
-    auth: "token",
-    description: "Official DingTalk robot/event relay (JSON message text).",
-  },
-  {
-    id: "ruliu",
-    label: "Ruliu / 如流",
-    observe: "push",
-    auth: "token",
-    description: "Official Ruliu bot/event relay (JSON message text).",
-  },
-  {
-    id: "calendar",
-    label: "Calendar (ICS)",
-    observe: "poll",
-    auth: "url",
-    description: "Public or private ICS calendar feed.",
-  },
-];
+function authFor(type: SourceType, observe: "poll" | "push"): ConnectorDefinition["auth"] {
+  if (
+    observe === "push" ||
+    type === "notion" ||
+    type === "todoist" ||
+    type === "amap" ||
+    type === "imap_mail" ||
+    type === "dingtalk_app" ||
+    type === "wecom_app" ||
+    type === "telegram" ||
+    type === "slack_app" ||
+    type === "ticktick" ||
+    type === "yuque" ||
+    type === "linear" ||
+    type === "raindrop" ||
+    type === "readwise" ||
+    type === "caldav" ||
+    type === "gitlab" ||
+    type === "sentry" ||
+    type === "jira"
+  ) {
+    return "token";
+  }
+  if (
+    type === "arxiv" ||
+    type === "github" ||
+    type === "hackernews" ||
+    type === "huggingface" ||
+    type === "youtube" ||
+    type === "reddit" ||
+    type === "weather" ||
+    type === "v2ex" ||
+    type === "finance_fx" ||
+    type === "npm_pypi" ||
+    type === "uptime" ||
+    type === "podcast" ||
+    type === "scholar_feeds" ||
+    type === "steam" ||
+    type === "webpage_diff"
+  ) {
+    return "none";
+  }
+  if (
+    type === "wechat" ||
+    type === "alipay" ||
+    type === "obsidian" ||
+    type === "mail_archive" ||
+    type === "personal_finance" ||
+    type === "apple_health"
+  ) {
+    return "path";
+  }
+  return "url";
+}
+
+const PLATFORM_LABELS: Partial<Record<SourceType, string>> = {
+  webhook: "通用 Webhook",
+  slack: "Slack",
+  email: "邮件入站",
+  wecom: "企业微信",
+  dingtalk: "钉钉",
+  ruliu: "如流",
+};
+
+/** Built-in connectors, derived from the plugin catalog. */
+export const CONNECTORS: ConnectorDefinition[] = BUILTIN_PLUGINS.flatMap((plugin) =>
+  (plugin.source?.types ?? []).map((type) => ({
+    id: type,
+    label: PLATFORM_LABELS[type] ?? plugin.source?.label ?? plugin.name,
+    observe: plugin.source?.observe === "poll" ? ("poll" as const) : ("push" as const),
+    auth: authFor(type, plugin.source?.observe === "poll" ? "poll" : "push"),
+    description: plugin.source?.description ?? plugin.description,
+    pluginId: plugin.id,
+  })),
+);
 
 export function isPushSourceType(type: string): boolean {
-  return (
-    type === "webhook" ||
-    type === "feishu" ||
-    type === "slack" ||
-    type === "email" ||
-    type === "wecom" ||
-    type === "dingtalk" ||
-    type === "ruliu" ||
-    type === "digest" ||
-    type === "manual"
-  );
+  if (type === "digest" || type === "manual") return true;
+  const plugin = pluginForSourceType(type);
+  return plugin?.source?.observe === "push";
 }
 
 export function connectorById(id: string): ConnectorDefinition | undefined {

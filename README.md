@@ -1,180 +1,203 @@
-# Heron
+<div align="center">
 
-> A local-first, always-on personal agent that lives on your machine.
-> It keeps watch over the sources you care about, picks the few things worth reading,
-> and remembers one person over months.
+<img src="assets/brand/heron-logo.svg" alt="Heron" width="96" height="96" />
 
-Heron is not a chat window with a cron job attached. It is a **resident control plane** (it never sleeps while the app runs) plus a **task plane of short-lived workers** (one process per item, which exits when it is done). The control plane watches sources, turns events into queued work, enforces budgets and permissions, and delivers results. Workers do one piece of thinking at a time and cannot outlive their budget.
+<h1>Heron</h1>
 
-- **Always-on half** — durable inbox, timers, leases, crash recovery, outbound delivery with retries. Close the window and it keeps working; restart the process and unfinished work resumes exactly once.
-- **Personal half** — a five-dimension profile, per-monitor progress notes, and a chat prompt that always carries both. It knows your goals, your preferences and your red lines, and it learns from corrections instead of repeating itself.
+<p><strong>一直在，只关于你 —— 运行在本地的常驻个人 AI Agent</strong></p>
 
-Everything is local: SQLite (WAL) as the single source of truth, the server bound to `127.0.0.1`, no telemetry.
+<p>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
+  <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-713%20Passing-15803d?style=flat-square" alt="713 Tests Passing" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
+</p>
 
+<p>
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  &nbsp;|&nbsp;
+  <a href="#项目简介">项目简介</a> ·
+  <a href="#heron-agent-设计">Agent 设计</a> ·
+  <a href="#如何安装及启动">快速启动</a> ·
+  <a href="#使用样例">使用样例</a> ·
+  <a href="#许可证">许可证</a>
+</p>
+
+</div>
 
 ---
 
-## What it does
+## 项目简介
 
-| | |
-|---|---|
-| **Watch** | arXiv, RSS/Atom, ICS calendars, and push webhooks (generic, Feishu, Slack, email inbound, WeCom, DingTalk, Ruliu). Every item lands in one inbox before anything is routed. |
-| **Judge** | A Monitor is a standing instruction in your own words (`intent`) over one or more sources. No product-wide length, tone or structure rules — the intent is the specification. |
-| **Work** | Each item becomes one task and one worker process with a capability bundle, a step budget, a cost budget and a wall-clock limit. |
-| **Remember** | `PROFILE.md` (identity, goals, interests, output preferences, boundaries) is injected into every run; per-monitor `PROGRESS.md` carries continuity between items. Writes are versioned and reversible. |
-| **Deliver** | Results grouped by batch in the app, an outbox with aggregation, approval and retry, a daily digest, a weekly report, markdown/JSON export, and desktop notifications. |
-| **Do it now / on a clock** | Ask for a single job with `create_task` (no Monitor, no source), or say "every morning at 9" and a schedule fires the same instruction as an ordinary task. |
-| **Stay in bounds** | Global pause, quiet hours that hold delivery instead of work, and a daily spend ceiling that warns once and then stops dispatch. |
-| **Operate** | Ops console: queue, leases, timers, inbox, outbox, approvals, memory, run traces, tool-call audit, Prometheus metrics, `/api/ready`, backups and retention. |
+**Heron** 是一个 **本地优先（Local-First）、7×24 常驻运行（Always-On）** 的个人 AI Agent 开源框架。
 
-## Quick start
+它不是一次性问答聊天框，也不是脆弱的定时脚本，而是驻留在你电脑里的专属数字助理：实时响应你的对话提问，持续替你盯紧几十个信息源，挑出真正值得看的内容，自动沉淀为**日报 / 周报**，并在长期协作中越用越懂你。
 
-Requirements: **Node.js ≥ 24** (uses the built-in `node:sqlite`) on Windows, macOS or Linux. The desktop extras (tray, autostart, Windows service) are Windows-first.
+- **常驻编排 + 独立 Worker**：对话编排器实时响应问答与派发；监控、定时与一次性任务交由隔离的短生命周期 Worker 进程在后台稳健执行，关闭网页照常运行。
+- **46 个热插拔信息源与工具插件**：覆盖邮箱、飞书、钉钉、企微、GitHub、Obsidian、Notion、语雀、高德地图、arXiv、账单与健康数据，界面内一键启停与连接测试，**零脆弱爬虫、零封号风险**。
+- **越用越懂你的 4 层 Memory RSI**：融合精确规则匹配与双语语义检索，自动去重合并、纠错覆写、艾宾浩斯遗忘与权重自调优。
+- **全链路溯源与简报沉淀**：严格遵循 `对话 → 任务（收件箱 / 处理结果）→ 简报（日报 / 周报）→ 收藏` 闭环，每条任务、结果与记忆均持久化来源标签，一键回溯上游。
+- **完全本地优先**：单机 SQLite（WAL）存储，服务仅绑定 `127.0.0.1`，密钥仅留存本地 `config.json`，支持预算上限、静音时段与外发前人工审批。
 
-```bash
-git clone https://github.com/lianzheng95/heron-agent.git heron && cd heron
-npm install
-cp .env.example .env        # add DEEPSEEK_API_KEY or ANTHROPIC_API_KEY
-npm run dev                 # API on :8787, UI on :5173
+---
+
+## Heron Agent 设计
+
+Heron 采用 **控制面（Control Plane）与任务面（Task Plane）解耦** 的双平面架构：
+
+```mermaid
+flowchart LR
+  subgraph Sources["46 个热插拔插件（拉取 / 推送）"]
+    S1["消息与邮件<br/>IMAP · 飞书 · 钉钉 · 企微 · Telegram · Slack"]
+    S2["知识与效率<br/>Obsidian · Notion · 语雀 · Todoist · 滴答 · CalDAV"]
+    S3["研发与生活<br/>GitHub · GitLab · Sentry · arXiv · 高德 · 汇率 · 天气"]
+  end
+
+  subgraph CP["常驻控制面（127.0.0.1 · SQLite WAL）"]
+    CHAT["对话编排器<br/>实时问答 · 创建任务/计划"]
+    INBOX["统一收件箱<br/>去重事件 · 手动/自动分派"]
+    QUEUE["持久化调度队列<br/>租约恢复 · 限流 · 预算守卫"]
+    MEM["4 层 Memory RSI & 历史日志<br/>USER.md · 情景/语义记忆 · 来源标签落盘"]
+    GW["受控工具网关<br/>SSRF 防护 · 路径隔离 · 审计日志"]
+    OUT["简报与外发层<br/>日报/周报 · 收藏 · 审批外发"]
+  end
+
+  subgraph TP["隔离任务面"]
+    W["独立 Worker 进程<br/>按插件最小工具集 + 步数/费用/时长预算"]
+  end
+
+  Sources --> INBOX --> QUEUE --> W
+  CHAT --> QUEUE
+  MEM <--> CHAT
+  MEM <--> W
+  W <--> GW
+  CHAT <--> GW
+  W --> OUT
 ```
 
-Open <http://127.0.0.1:5173>. The first screen asks for a local username; typing a new one creates that user's data directory. No password — this is a single-machine, single-owner app (see [Security](#security-model)).
+### 核心设计原则
 
-Production build:
+1. **插件化与最小上下文隔离** — 每个插件独立声明配置表单（密钥自动脱敏）、信息源适配器、工具集与专属提示词。Worker 执行任务时只注入所属插件的能力与说明，互不污染上下文。
+2. **持久化可靠运行** — 统一收件箱（`UNIQUE(source_id, dedupe_key)`）、带抖动与指数退避的持久化定时器、租约自动恢复、每日花费上限与静音时段，断电或休眠唤醒后无重复风暴。
+3. **4 层 Memory RSI（自进化记忆）** —
+   - `L0 工作上下文`：当前会话与任务判断标准
+   - `L1 情景记忆`：带来源标签的观察、纠错、任务产出与收藏信号
+   - `L2 语义记忆`：跨情景归并沉淀的稳定事实与实体偏好
+   - `L3 核心画像`：人类可直接编辑与回滚的 `USER.md` + `PROGRESS.md` + 每日溯源日志 `memory/journal/YYYY-MM-DD.md`
+4. **全链路血缘（Provenance）** — 从对话创建的关注任务、定时计划、一次性任务，到收件箱事件、处理结果、日报/周报与收藏夹，全链路写入 `originChatSessionId / monitorId / scheduleId / eventId / provenanceTags`，支持界面双向一键回溯。
+
+### 内置插件生态速览（46 个插件 · 95 个工具）
+
+| 分类 | 代表内置插件 |
+|---|---|
+| **通讯与邮件** | 实时 IMAP 邮箱（内置网易 163/126/Yeah、QQ、Gmail、Outlook）、飞书长连接、钉钉、企业微信、Telegram、Slack、通用 Webhook、本地邮件/微信归档 |
+| **知识与效率** | Obsidian 本地库、Notion、语雀、Todoist、滴答清单、Linear、Raindrop 书签、Readwise、CalDAV / ICS 日历 |
+| **研发与运维** | GitHub、GitLab、npm / PyPI + OSV 漏洞、站点可用性与 TLS 证书巡检、Sentry、Jira、网页变更监测、Hacker News、V2EX |
+| **学术与生活** | arXiv、Hugging Face、OpenReview & PubMed、YouTube、Reddit、播客、RSS、高德通勤、天气、汇率/加密行情、Steam、支付宝/微信/Beancount 账单、Apple 健康 |
+
+> 完整插件与工具清单见 [`docs/sources.md`](docs/sources.md)，自定义插件开发见 [`docs/plugins.md`](docs/plugins.md)。
+
+---
+
+## 如何安装及启动
+
+### 环境要求
+
+- **Node.js ≥ 24**（内置 `node:sqlite`，无需额外安装数据库或原生编译工具）
+
+### 1. 克隆与安装
+
+```bash
+git clone <repository-url>
+cd heron-agent
+npm install
+```
+
+### 2. 启动服务
+
+**开发模式**（前后端热重载）：
+
+```bash
+npm run dev
+```
+
+**生产模式**（编译并启动本地服务）：
 
 ```bash
 npm run build
-npm start                   # http://127.0.0.1:8787
+npm start
 ```
 
-Ask it for something:
+启动后在浏览器打开 **http://127.0.0.1:8787**：
 
-> Watch arXiv cs.CL for agent papers that ship code. Skip anything without an experiment section; give me motivation, method and result in under 400 characters.
+1. 输入一个本地用户名即可开始（多用户本地目录隔离，无云端账号依赖）。
+2. 在左侧栏 **系统 → 设置** 中填写你的模型 API Key（支持 DeepSeek、Anthropic、OpenAI、Google Gemini、OpenRouter 等；也可先开启「演示模式」零成本体验）。
+3. 在左侧栏 **Agent 能力 → 插件** 中按需启用信息源或工具，点击「测试连接」即刻生效。
 
-The chat turns that into a Monitor, picks sensible defaults (5 items per batch, 50 per day, ~$0.003 per item) and tells you what it will cost. Adjust anything in the Monitor editor.
-
-## Architecture
-
-```
-┌──────────────────────────── control plane (resident) ────────────────────────────┐
-│ source watchers ──► inbox ──► monitor matcher ──► queue ──► dispatcher           │
-│      ▲                                   │                     │               │
-│   timers (poll / follow-up)              │                     ▼               │
-│                                   sessions & batches    worker: one per task   │
-│ memory (profile + progress) ◄────────────┘                     │               │
-│ outbox (aggregate · approve · retry) ◄── results ◄─────────────┘               │
-│ tool gateway (SSRF guard · capability bundle · audit) ◄── IPC ──┘               │
-└─────────────────────────────────────────────────────────────────────────────────┘
-```
-
-**Control plane** — the only process that touches the database and credentials. It owns the scheduler, the queue, leases, the outbox, memory files and the tool gateway. It never holds a model session open between runs.
-
-**Task plane** — a supervisor forks a worker per task item. The worker receives its task, source, monitor intent, memory pack and a capability list; it returns one finished piece of text (or a cancellation with a reason) and exits. If it hangs, the parent kills it at the wall-clock limit; if the machine sleeps, the lease is renewed or the task is requeued exactly once.
-
-**Five primitives** (the same set Anthropic describes in [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)):
-
-| Primitive | Implementation |
-|---|---|
-| **Inbox** | `events` with `UNIQUE(source_id, dedupe_key)`; push and pull share one entry point; unrouted events stay visible |
-| **Timers** | `timers` table, deterministic jitter, exponential backoff, missed periods counted and never replayed |
-| **Memory** | `PROFILE.md` (five dimensions, per-dimension prompt quota, newest-first eviction, revision history) and `monitor/<id>/PROGRESS.md` |
-| **Permissions** | per-monitor capability bundle; every tool call goes through the gateway and is audited; outbound messages can require approval |
-| **Outbox** | aggregate window, atomic claim, stale-send recovery, retries with backoff, local/webhook channels |
-
-### Domain model
-
-`Source` (where it comes from + which tools it may use) → `Event` (one item in the inbox) → `Monitor` (your intent + sources + volume + tools + delivery) → `Task` (one item, one worker) → `Session` (a batch of tasks, shown as one report) → `Run` (provider, model, tokens, cost, trace). Chat is a separate stream of `ChatSession`/`ChatMessage` rows with tool traces and usage per turn.
-
-### Tools
-
-Workers and chat share one gateway, so they share the same guards and audit trail:
-
-`web_fetch`, `citations_lookup`, `github_search_code`, `arxiv_search`, `web_search` (Tavily or Brave, with automatic provider fallback), `read_file`, `list_files` (sandboxed to `FILES_ROOT`), `remember` (durable profile write from an unattended run), `notify_user` (message the user before the task ends), plus `finish_task` inside the worker.
-
-A Monitor's `tools` list is its capability bundle. Tools outside it are refused **and recorded** as `denied`. A Monitor that never narrows the list — and every one-off or scheduled task — gets the full set, so the agent is not silently crippled by a default it never asked for.
-
-## Security model
-
-Heron assumes **one trusted person on one trusted machine**. It is local software, not a multi-tenant service.
-
-- The server listens on `127.0.0.1` only; write requests are checked against an origin allowlist.
-- The local username selects a data directory. It is **not a password**: any local process that knows the name can read that user's data. Do not expose the port to a network.
-- Model API keys live in `data/users/<name>/config.json` (gitignored), not in the database. OS keychain integration is not implemented yet.
-- Outbound HTTP goes through one guard: protocol allowlist, literal and DNS-resolved private-range checks, manual redirect handling with every hop revalidated. This applies to `web_fetch`, `web_search`, webhook delivery and source polling.
-- Local file access is confined to `FILES_ROOT` (default `<DATA_DIR>/files`) with `realpath` containment, traversal and symlink-escape refusal, a text-extension allowlist, a 256 KB cap and binary detection.
-- Run traces store the exact prompt (including the profile) and model output in `data/users/<name>/traces/` for 30 days by default. That is deliberate debuggability — delete the directory if you do not want it.
-- No telemetry is sent by Heron. Note that Pi (the agent loop dependency) adds an attribution header to model requests by default; set `identity: { attribution: null }` if you want requests to look neutral to the provider.
-
-See [`SECURITY.md`](SECURITY.md) for the reporting process and the full threat model.
-
-## Configuration
-
-`.env` (see [`.env.example`](.env.example)):
-
-| Variable | Purpose |
-|---|---|
-| `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` | Model provider key (or set it per user in Settings) |
-| `PORT`, `DATA_DIR` | Server port and data root (default `./data`) |
-| `POLL_INTERVAL_MS`, `WORKER_TICK_MS` | Scheduler cadence |
-| `GITHUB_TOKEN` | Higher rate limit for `github_search_code` |
-| `TAVILY_API_KEY` / `BRAVE_API_KEY` | Web search; without one, `web_search` says so instead of guessing |
-| `FILES_ROOT` | The only directory the agent may read local files from |
-
-Per-user settings (provider, model, keys) live in the app; the profile is a plain markdown file you can edit by hand.
-
-## Data layout
-
-```
-data/users/<name>/
-├─ alwayson.db              # SQLite (WAL): sources, monitors, events, tasks, runs, outbox, chat
-├─ config.json              # provider / model / key (gitignored)
-├─ memory/PROFILE.md        # long-term profile (five dimensions, hand-editable)
-├─ memory/history/          # last 20 profile revisions (undo)
-├─ memory/monitor/<id>/PROGRESS.md
-├─ traces/<runId>.json      # full prompt/output/tool transcript per run
-├─ backups/  exports/  outbox.log
-```
-
-> The database filename still uses the project's working name. Renaming it would force a data migration; it is tracked for the 1.0 cleanup.
-
-## Testing
+### 3. 7×24 后台常驻运行（可选）
 
 ```bash
-npm test            # 261 tests (node:test), compiled with tsc first
-npm run typecheck   # web + server + tests
-npm run build       # production build
-npm run ui:smoke    # Playwright walk over every view; fails on console errors
+# 带崩溃自动拉起与指数退避的本地守护进程
+npm run daemon
+
+# 停止守护进程
+npm run daemon:stop
+
+# Windows 开机自启 / 桌面托盘（可选）
+npm run autostart:install
+npm run tray
 ```
 
-The suite covers store and migrations, inbox routing and dedupe, timer semantics, lease expiry and crash recovery, budget and tool guards, gateway capability boundaries and SSRF, outbound approval and retry, profile correction and history, queue starvation, session grouping, local multi-user isolation, and end-to-end HTTP.
+---
 
-## Status and roadmap
+## 使用样例
 
-`0.6.0` — usable daily for information work **and** for the two things a personal agent needs beyond watching: one-off jobs and a clock. Honest about what it is not:
+在 **对话** 中直接用自然语言指挥 Heron，它会自动配置信息源、创建常驻任务或定时计划，并把所有产出沉淀到对应任务与简报中：
 
-- **Not yet packaged as a desktop app.** The "desktop" mode opens a browser app window; tray/autostart are Windows-only scripts. Electron packaging, sleep/wake handling and keychain integration are open work.
-- **No page-change or folder watchers.** A source is a feed, a calendar or a webhook; "tell me when this page changes" still needs a feed.
-- **No file writes, shell, email send or calendar writes.** Read-only tools only, by design, until an approval flow exists for side effects.
-- **No PDF/Office parsing.** HTML pages and plain text only.
-- **Semantic search is still `LIKE`.** Multi-word and near-miss queries underperform on Chinese.
+### 样例 1：搭建个人 AI 论文与开源雷达
+> **你**：「帮我长期盯 arXiv 上的 Agent 和 Memory 相关新论文，以及 `owner/repo` 的新 Release，只保留有开源代码或明显方法创新的，用中文 200 字内讲清动机和结论。」
+>
+> **Heron**：自动创建信息源与关注任务并开始持续轮询；新内容先进入该任务的 **收件箱**，经 Worker 筛选后写入 **处理结果**，并附上 `来自对话`、`任务`、`来源` 标签。
 
-The implementation follows the current code, not a roadmap: what is listed above is what is missing today.
+### 样例 2：每日通勤与邮箱待办汇总
+> **你**：「每天早上 8:30 帮我查一下高德通勤路况，并结合 IMAP 邮箱和滴答清单里今天到期的事项，整理一份简洁晨报。」
+>
+> **Heron**：自动创建每日 `08:30` 的定时计划，并关联当前对话血缘；到点自动执行并将结果沉淀到 **定时与一次性任务** 与 **日报**。
 
-## Contributing
+### 样例 3：临时派发一次性调研任务
+> **你**：「帮我读一下这篇技术文章 `https://example.com/post`，提炼 3 条对我们架构有启发的设计点，跑完放进结果里。」
+>
+> **Heron**：立即派发高优先级一次性 Worker 在后台执行，无需阻塞当前对话；完成后可直接点 **★ 收藏** 或点击 **问 Agent** 继续追问。
 
-Issues and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md). For anything security related, follow [`SECURITY.md`](SECURITY.md) instead of opening a public issue.
+### 样例 4：按天 / 按周复盘（简报工作区）
+- 打开左侧栏 **简报 → 日报**，查看今日各任务的完成与跳过记录，一键导出 Markdown。
+- 打开左侧栏 **简报 → 周报**（或直接在对话中说「给我一份本周周报」），查看周一～周日产出分布、近 4 周趋势对比、来源占比、花费统计与本周收藏精选。
 
-## Acknowledgements
+---
 
-- [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-agent-core`, `pi-ai`, MIT) — the agent loop and model gateway.
-- Anthropic's [Building effective agents for always-on use](https://claude.com/resources/articles/building-always-on-agents) — the five primitives this architecture is built around.
+## 隐私与安全
 
-## Changelog
+- **仅本地监听**：默认绑定 `127.0.0.1:8787`，无遥测上报、无第三方云端托管。
+- **密钥隔离**：API Key 与插件凭证仅存于本地 `config.json`（已纳入 `.gitignore`），永不写入 SQLite，也不会下发给隔离 Worker 进程。
+- **多层边界防护**：内置公网 SSRF 防护（`server/net.ts`）、本地目录 `realpathSync` 越界阻断、单次运行步数/费用/时长预算守卫，以及外发前人工审批机制。
 
-Per-release changes: [`CHANGELOG.md`](CHANGELOG.md).
+---
 
-## License
+## 相关文档
 
-MIT — see [`LICENSE`](LICENSE).
+| 文档 | 内容 |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | 架构设计与控制面 / 任务面详解 |
+| [`docs/sources.md`](docs/sources.md) | 46 个内置插件与 95 个工具完整清单 |
+| [`docs/plugins.md`](docs/plugins.md) | 插件 SDK 与自定义插件开发指南 |
+| [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4 层 Memory RSI 记忆引擎设计规范 |
+| [`SECURITY.md`](SECURITY.md) | 安全模型与漏洞反馈说明 |
+| [`CHANGELOG.md`](CHANGELOG.md) | 版本演进与更新日志 |
 
-中文说明：[`README.zh.md`](README.zh.md)
+---
+
+## 许可证
+
+本项目基于 **[MIT License](LICENSE)** 开源，欢迎自由使用、修改与贡献 PR / Issue。

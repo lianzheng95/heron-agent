@@ -1,4 +1,5 @@
 import type { Store } from "./store.js";
+import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
 
 export interface DigestItem {
@@ -7,8 +8,15 @@ export interface DigestItem {
   status: "done" | "cancelled";
   summary?: string;
   skipReason?: string;
+  monitorId?: string;
   monitor?: string;
   source: string;
+  triggerKind?: TaskTriggerKind;
+  originChatSessionId?: string;
+  scheduleId?: string;
+  eventId?: string;
+  provenanceTags?: string[];
+  bookmarked?: boolean;
   finishedAt?: string;
   url: string;
 }
@@ -18,6 +26,7 @@ export interface Digest {
   generatedAt: string;
   done: number;
   cancelled: number;
+  bookmarked: number;
   monitorCount: number;
   items: DigestItem[];
   markdown: string;
@@ -32,7 +41,24 @@ interface DigestRow {
   cancel_reason: string | null;
   finished_at: string | null;
   source_name: string;
+  monitor_id: string | null;
   monitor_name: string | null;
+  trigger_kind: string | null;
+  origin_chat_session_id: string | null;
+  schedule_id: string | null;
+  event_id: string | null;
+  provenance_tags_json: string | null;
+  bookmarked: number | null;
+}
+
+function parseTags(raw: string | null | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length ? parsed.map(String) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function firstSentence(text: string | null | undefined, max = 120): string {
@@ -43,23 +69,39 @@ function firstSentence(text: string | null | undefined, max = 120): string {
 }
 
 /** One day of results condensed into a short, readable summary. */
-export function buildDigest(store: Store, options: { date?: string; now?: Date } = {}): Digest {
+export function buildDigest(store: Store, options: { date?: string; monitorId?: string; now?: Date } = {}): Digest {
   const now = options.now ?? new Date();
-  const date = options.date ?? localDay(now.toISOString());
-  const start = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(start.getTime())) throw new Error("日期格式应为 YYYY-MM-DD");
-  const end = new Date(start.getTime() + 86_400_000);
+  const date = (options.date ?? localDay(now.toISOString())).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) throw new Error("日期格式应为 YYYY-MM-DD");
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const start = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    Number.isNaN(start.getTime()) ||
+    start.getFullYear() !== year ||
+    start.getMonth() !== month - 1 ||
+    start.getDate() !== day
+  ) {
+    throw new Error("日期无效，请提供合法的 YYYY-MM-DD 日期");
+  }
+  const end = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
+
+  const monitorClause = options.monitorId ? " AND t.monitor_id = ?" : "";
+  const params: unknown[] = [start.toISOString(), end.toISOString()];
+  if (options.monitorId) params.push(options.monitorId);
 
   const rows = store.db.all<DigestRow>(
     `SELECT t.id, t.title, t.url, t.status, t.summary, t.cancel_reason, t.finished_at,
-            t.source_name, m.name AS monitor_name
+            t.source_name, t.monitor_id, m.name AS monitor_name, t.trigger_kind,
+            t.origin_chat_session_id, t.schedule_id, t.event_id, t.provenance_tags_json, t.bookmarked
        FROM tasks t
        LEFT JOIN monitors m ON m.id = t.monitor_id
       WHERE t.status IN ('done', 'cancelled')
-        AND t.finished_at >= ? AND t.finished_at < ?
+        AND t.finished_at >= ? AND t.finished_at < ?${monitorClause}
       ORDER BY t.finished_at ASC`,
-    start.toISOString(),
-    end.toISOString(),
+    ...params,
   );
 
   const items: DigestItem[] = rows.map((row) => ({
@@ -68,14 +110,22 @@ export function buildDigest(store: Store, options: { date?: string; now?: Date }
     status: row.status === "done" ? "done" : "cancelled",
     summary: row.summary ? firstSentence(row.summary) : undefined,
     skipReason: row.cancel_reason ?? undefined,
+    monitorId: row.monitor_id ?? undefined,
     monitor: row.monitor_name ?? undefined,
     source: row.source_name,
+    triggerKind: (row.trigger_kind ?? undefined) as TaskTriggerKind | undefined,
+    originChatSessionId: row.origin_chat_session_id ?? undefined,
+    scheduleId: row.schedule_id ?? undefined,
+    eventId: row.event_id ?? undefined,
+    provenanceTags: parseTags(row.provenance_tags_json),
+    bookmarked: Boolean(row.bookmarked),
     finishedAt: row.finished_at ?? undefined,
     url: row.url,
   }));
 
   const done = items.filter((item) => item.status === "done").length;
   const cancelled = items.length - done;
+  const bookmarked = items.filter((item) => item.bookmarked).length;
   const byMonitor = new Map<string, DigestItem[]>();
   for (const item of items) {
     const key = item.monitor ?? item.source;
@@ -88,7 +138,7 @@ export function buildDigest(store: Store, options: { date?: string; now?: Date }
   const lines = [
     `# 今日摘要 · ${dayLabel}`,
     "",
-    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 涉及 ${byMonitor.size} 个关注任务`,
+    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 涉及 ${byMonitor.size} 个关注任务${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}`,
     "",
   ];
   if (!items.length) {
@@ -99,7 +149,7 @@ export function buildDigest(store: Store, options: { date?: string; now?: Date }
     for (const item of bucket) {
       const tail = item.status === "done" ? item.summary : item.skipReason;
       const flag = item.status === "done" ? "完成" : "跳过";
-      lines.push(`- [${flag}] **${item.title}**${tail ? ` — ${tail}` : ""}`);
+      lines.push(`- [${flag}] ${item.bookmarked ? "★ " : ""}**${item.title}**${tail ? ` — ${tail}` : ""}`);
     }
     lines.push("");
   }
@@ -109,6 +159,7 @@ export function buildDigest(store: Store, options: { date?: string; now?: Date }
     generatedAt: now.toISOString(),
     done,
     cancelled,
+    bookmarked,
     monitorCount: byMonitor.size,
     items,
     markdown: `${lines.join("\n").trimEnd()}\n`,
