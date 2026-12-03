@@ -152,6 +152,15 @@ npm run tray
 
 ---
 
+## Testing & CI
+
+- **808 tests**: `npm test` runs the full `node:test` suite (server, 46 plugins, security boundaries, memory engine and scheduling).
+- **Full typecheck**: `npm run typecheck` covers the web, server and test tsconfigs.
+- **Secret scan**: `npm run check:secrets` checks every tracked file for key-shaped strings.
+- **CI**: Ubuntu and Windows run the gate above, the production build, and a real `/api/health` smoke (asserting `degraded === false`).
+
+---
+
 ## License
 
 Released under the **[MIT License](LICENSE)**.

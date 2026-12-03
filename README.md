@@ -198,6 +198,15 @@ npm run tray
 
 ---
 
+## 测试与 CI
+
+- **808 个测试**：`npm test` 用 `node:test` 跑完整回归（服务端、46 个插件、安全边界、记忆引擎与调度）。
+- **全量类型检查**：`npm run typecheck` 覆盖前端、服务端与测试三套 tsconfig。
+- **密钥扫描**：`npm run check:secrets` 扫描所有跟踪文件中的密钥样式。
+- **CI**：Ubuntu 与 Windows 双平台执行以上门禁、生产构建，并对 `/api/health` 做真实冒烟（要求 `degraded === false`）。
+
+---
+
 ## 许可证
 
 本项目基于 **[MIT License](LICENSE)** 开源，欢迎自由使用、修改与贡献 PR / Issue。
