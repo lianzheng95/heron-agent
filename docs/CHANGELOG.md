@@ -8,6 +8,11 @@ This file is the single authoritative release list.
 
 ## Unreleased
 
+### Added
+
+- **Desktop app (Electron 45).** `npm run desktop` opens a native window that starts the existing Express/`node:sqlite` server as a child process and loads the same React build, so chat, monitors, briefings, plugins, self-evolution and settings stay shared instead of forked. The shell adds a splash screen, saved window bounds, single-instance focus, close-to-tray with notifications, a tray menu (data/log folders, autostart, quit), sandboxed preload + context isolation, external-link routing, sender-validated IPC exports saved to the OS downloads folder, port fallback and backend crash restart. `npm run desktop:pack` / `npm run desktop:dist` produce an unpacked app, NSIS installer and portable exe under `release/`.
+- **Desktop verification.** A Playwright Electron E2E covers launch, login, SSE chat, the 46-plugin catalog, settings, daily-briefing export, notifications/clipboard, close-to-tray, app quit stopping the server, restart persistence and busy-port fallback; the packaged `Heron.exe` is exercised with the same flow. Private unit tests cover window-state validation, download name de-duplication and free-port probing.
+
 ### Changed
 
 - **The public tree is the user-facing release tree.** `tests/`, `tsconfig.test.json`, `.editorconfig` and `.nvmrc` stay in the private QA checkout instead of being published; `package.json` no longer exposes the private `test`/`build:test` scripts (`typecheck` is now an alias for the app+server check). CI runs install, secret scan, app typecheck, production build and the `/api/health` smoke on Ubuntu and Windows.

@@ -150,6 +150,22 @@ npm run autostart:install
 npm run tray
 ```
 
+### 4. 桌面应用（Desktop APP）
+
+桌面版与 Web 版共用同一份服务端与前端构建，Electron 只负责窗口、托盘与本地服务生命周期：
+
+```bash
+npm run desktop        # 构建并打开桌面应用
+npm run desktop:pack   # 免安装目录 release/win-unpacked/
+npm run desktop:dist   # Windows 安装包 + 便携版，输出到 release/
+```
+
+- 安装版数据在 `%APPDATA%\Heron\data`；开发模式沿用仓库 `data/`。
+- 关闭窗口会隐藏到托盘，本地服务继续运行；托盘可打开数据/日志目录、切换开机启动、退出。
+- 导出 Markdown/JSON 直接保存到系统下载目录并弹出通知；对话、关注任务、简报、插件、自进化、设置全部与 Web 版一致。
+- 构建未签名，Windows SmartScreen 可能提示；国内网络可用 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 镜像加速。
+- 详细说明见 [`docs/desktop.md`](docs/desktop.md)。
+
 ---
 
 ## 使用样例
@@ -192,6 +208,7 @@ npm run tray
 | [`docs/architecture.md`](docs/architecture.md) | 架构设计与控制面 / 任务面详解 |
 | [`docs/sources.md`](docs/sources.md) | 46 个内置插件与 95 个工具完整清单 |
 | [`docs/plugins.md`](docs/plugins.md) | 插件 SDK 与自定义插件开发指南 |
+| [`docs/desktop.md`](docs/desktop.md) | 桌面应用架构、托盘/自启、打包与测试 |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4 层 Memory RSI 记忆引擎设计规范 |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | 安全模型与漏洞反馈说明 |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 版本演进与更新日志 |

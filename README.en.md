@@ -120,6 +120,22 @@ npm run autostart:install
 npm run tray
 ```
 
+### 4. Desktop App
+
+The desktop build shares the same server and React bundle as the web mode; Electron only adds the window, tray and local-service lifecycle:
+
+```bash
+npm run desktop        # build and open the desktop app
+npm run desktop:pack   # unpacked app in release/win-unpacked/
+npm run desktop:dist   # Windows installer + portable build in release/
+```
+
+- Packaged data lives in `%APPDATA%\Heron\data`; development uses the repo `data/`.
+- Closing the window hides it to the tray and keeps the service running; the tray can open data/log folders, toggle autostart, or quit.
+- Markdown/JSON exports are saved to the OS downloads folder with a notification; chat, monitors, briefings, plugins, self-evolution and settings are all shared with the web mode.
+- Builds are unsigned, so SmartScreen may warn; use `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` behind slow networks.
+- See [`docs/desktop.md`](docs/desktop.md).
+
 ---
 
 ## Usage Examples
@@ -146,6 +162,7 @@ npm run tray
 | [`docs/architecture.md`](docs/architecture.md) | Control plane / task plane design |
 | [`docs/sources.md`](docs/sources.md) | 46 built-in plugins and 95 tools |
 | [`docs/plugins.md`](docs/plugins.md) | Plugin SDK and custom plugin guide |
+| [`docs/desktop.md`](docs/desktop.md) | Desktop architecture, tray/autostart, packaging and tests |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |

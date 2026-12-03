@@ -85,6 +85,10 @@ test-results/
 audit/
 *.out.txt
 
+# local build/test scratch
+.tmp*/
+.tmp-*
+
 # local development/QA tree (not part of the user-facing release)
 tests/
 tsconfig.test.json

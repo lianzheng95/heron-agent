@@ -81,6 +81,7 @@
 | 层 | 选择 |
 |---|---|
 | 运行形态 | 本地 Web 服务（Express 5，仅绑定 `127.0.0.1`）+ 浏览器 UI；托盘/自启为 PowerShell 脚本 |
+| 桌面壳 | Electron 45（窗口/托盘/自启/导出；服务端作为子进程，复用同一 Web 构建） |
 | 渲染层 | React 19 + Vite 7 + 手写 CSS（无 Tailwind/shadcn） |
 | 语言 | TypeScript strict + Node.js 24（内置 `node:sqlite`） |
 | 数据库 | SQLite（WAL，`node:sqlite`），无 ORM |
@@ -667,4 +668,10 @@ PluginManifest = {
 - 每一次探索都有 `baseCommit/branch/commit` 记录；失败探索删除 worktree 与分支，成功提案保留分支与 diff，便于多提案并存与冲突处理。
 - 配置（间隔/上限/关键词）在插件页；数据在 `data/users/<name>/evolution/`。
 - 详细：[`evolution.md`](./evolution.md)。
+
+### 18.4 桌面应用（Electron）
+
+- Electron 主进程只做窗口、托盘、开机启动、导出下载与服务生命周期；服务端仍是同一个 Express + `node:sqlite` 进程，渲染层加载同一份 `dist/web`。
+- 安装版数据/日志在 `%APPDATA%\Heron`，开发模式用仓库 `data/`、`logs/`；端口优先 8787，占用时自动回退。
+- 详细：[`desktop.md`](./desktop.md)。
 

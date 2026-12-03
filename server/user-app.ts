@@ -329,7 +329,7 @@ app.get("/api/weekly", (req, res) => {
     typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
   const report = buildWeeklyReport(store, new Date(), weeksAgo, { monitorId });
   if (req.query.format === "md") {
-    res.setHeader("Content-Disposition", `attachment; filename="alwayson-weekly-${report.start}.md"`);
+    res.setHeader("Content-Disposition", `attachment; filename="heron-weekly-${report.start}.md"`);
     res.type("text/markdown; charset=utf-8").send(report.markdown);
     return;
   }
@@ -351,7 +351,7 @@ app.get("/api/digest", (req, res) => {
   try {
     const digest = buildDigest(store, { date, monitorId });
     if (req.query.format === "md") {
-      res.setHeader("Content-Disposition", `attachment; filename="alwayson-digest-${digest.date}.md"`);
+      res.setHeader("Content-Disposition", `attachment; filename="heron-digest-${digest.date}.md"`);
       res.type("text/markdown; charset=utf-8").send(digest.markdown);
       return;
     }
@@ -370,11 +370,11 @@ app.get("/api/export", (req, res) => {
   const result = buildExport(store, { monitorId, days, bookmarkedOnly });
   const stamp = result.dateStamp;
   if (format === "json") {
-    res.setHeader("Content-Disposition", `attachment; filename="alwayson-${stamp}${bookmarkedOnly ? "-saved" : ""}.json"`);
+    res.setHeader("Content-Disposition", `attachment; filename="heron-${stamp}${bookmarkedOnly ? "-saved" : ""}.json"`);
     res.type("application/json; charset=utf-8").send(result.json);
     return;
   }
-  res.setHeader("Content-Disposition", `attachment; filename="alwayson-${stamp}${bookmarkedOnly ? "-saved" : ""}.md"`);
+  res.setHeader("Content-Disposition", `attachment; filename="heron-${stamp}${bookmarkedOnly ? "-saved" : ""}.md"`);
   res.type("text/markdown; charset=utf-8").send(result.markdown);
 });
 
@@ -794,7 +794,7 @@ app.get("/api/monitors/:id/config", (req, res) => {
   try {
     const bundle = buildMonitorBundle(store, req.params.id);
     const slug = bundle.monitor.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "monitor";
-    res.setHeader("Content-Disposition", `attachment; filename="alwayson-${slug}.json"`);
+    res.setHeader("Content-Disposition", `attachment; filename="heron-${slug}.json"`);
     res.type("application/json; charset=utf-8").send(JSON.stringify(bundle, null, 2));
   } catch (error) {
     fail(res, 404, "not_found", error instanceof Error ? error.message : String(error));

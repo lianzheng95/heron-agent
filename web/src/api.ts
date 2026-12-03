@@ -91,7 +91,7 @@ export class ApiError extends Error {
  * navigation cannot, so export/config downloads used to fail with 401 while the
  * rest of the page looked signed in.
  */
-export async function downloadFile(url: string, fallbackName = "alwayson-export.txt"): Promise<void> {
+export async function downloadFile(url: string, fallbackName = "heron-export.txt"): Promise<void> {
   const response = await fetch(url, { headers: userHeaders() });
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
@@ -106,6 +106,13 @@ export async function downloadFile(url: string, fallbackName = "alwayson-export.
   const blob = await response.blob();
   const disposition = response.headers.get("content-disposition") ?? "";
   const name = parseContentDispositionFilename(disposition, fallbackName);
+  // In the desktop shell, hand the bytes to the main process: Chromium's blob
+  // download path is unreliable for sandboxed renderers, while a direct write is
+  // deterministic and can show a native "saved to …" notification.
+  if (window.heronDesktop?.saveDownload) {
+    await window.heronDesktop.saveDownload(name, await blob.arrayBuffer());
+    return;
+  }
   const href = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");

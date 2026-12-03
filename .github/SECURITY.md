@@ -49,6 +49,7 @@ What the code does defend against, and where it lives:
 | Runaway cost | Per-run step, cost and wall-clock budgets; only `finish_task` survives budget exhaustion | `server/budget.ts`, `server/task-worker.ts` |
 | Secret exposure | Keys stay in `.env` / per-user `config.json`; workers receive a whitelisted environment; source secrets are stripped from worker payloads | `server/worker-env.ts`, `server/runtime.ts` |
 | Runaway spend or noise | Global pause, quiet hours and a daily spend ceiling on top of per-run/per-monitor budgets | `server/runtime.ts`, `server/store.ts` |
+| Desktop shell | Electron renderer runs with `contextIsolation`, `sandbox` and no Node integration; the preload exposes only version info and a sender-validated, 50 MB-capped export IPC; external links open in the system browser | `desktop/main.cjs`, `desktop/preload.cjs` |
 
 Known limitations, stated plainly:
 
@@ -59,3 +60,5 @@ Known limitations, stated plainly:
   not implemented.
 - Run traces contain the full prompt (including the profile) and model output for 30
   days by default.
+- Windows desktop builds are not code-signed yet, so SmartScreen may warn until a
+  signing certificate is configured.

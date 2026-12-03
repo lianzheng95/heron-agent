@@ -1,0 +1,42 @@
+appId: dev.heron.agent
+productName: Heron
+copyright: Copyright © 2026 Heron
+
+directories:
+  output: release
+
+# The packaged app runs the same dist/server + dist/web build as the web mode.
+# asar is intentionally off: the server is spawned as a child Node process with
+# ELECTRON_RUN_AS_NODE, and it also serves dist/web through express.static, so
+# keeping everything as plain files removes an entire class of path issues.
+asar: false
+npmRebuild: false
+
+files:
+  - dist/**/*
+  - "!dist/**/*.map"
+  - desktop/**/*
+  - assets/brand/heron.ico
+  - assets/brand/heron-icon-256.png
+  - assets/brand/heron-logo.svg
+  - package.json
+  - LICENSE
+  - node_modules/**/*
+
+win:
+  icon: assets/brand/heron.ico
+  target:
+    - nsis
+    - portable
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Heron
+  artifactName: Heron-${version}-Setup.${ext}
+
+portable:
+  artifactName: Heron-${version}-Portable.${ext}
