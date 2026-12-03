@@ -21,12 +21,14 @@ export function archiveDir(store: Store): string {
   return path.join(store.dir, "exports");
 }
 
-/** Write one day's digest to exports/digest-YYYY-MM-DD.md (idempotent). */
+/** Write one day's digest atomically to exports/digest-YYYY-MM-DD.md (idempotent). */
 export function exportDay(store: Store, date: string, dir = archiveDir(store)): ArchiveResult {
   const digest = buildDigest(store, { date });
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `digest-${digest.date}.md`);
-  fs.writeFileSync(file, digest.markdown, "utf8");
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, digest.markdown, "utf8");
+  fs.renameSync(tmp, file);
   return { path: file, bytes: Buffer.byteLength(digest.markdown), count: digest.items.length, date: digest.date };
 }
 

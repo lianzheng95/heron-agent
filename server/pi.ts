@@ -4,7 +4,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { AccountRecord, AppState, Monitor, OwnerProfile, Schedule, ScheduleFrequency, Source, SourceConfig, SourceType, Task, WorkerToolSpec } from "./types.js";
 import { ownerPromptLine } from "./identity.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
-import { safeFetchText, stripHtml } from "./net.js";
+import { assertPublicUrlSyntax, safeFetchText, stripHtml } from "./net.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
 import { BUILTIN_PLUGINS, pluginForSourceType, pluginSourceTypes } from "./plugins/registry.js";
@@ -542,6 +542,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (!name) return textResult("添加失败：需要来源名称。", true);
         if (!/^https?:\/\//i.test(url)) return textResult("添加失败：需要 http(s) RSS/Atom 链接。", true);
         try {
+          assertPublicUrlSyntax(url);
           const source = ctx.addSource({
             name,
             type: "rss",
@@ -572,6 +573,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (!name) return textResult("添加失败：需要日历来源名称。", true);
         if (!/^https?:\/\//i.test(url)) return textResult("添加失败：需要 http(s) ICS URL。", true);
         try {
+          assertPublicUrlSyntax(url);
           const source = ctx.addSource({
             name,
             type: "calendar",
@@ -753,6 +755,11 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           } else if (type === "rss" || type === "calendar") {
             const url = String(spec.url ?? "").trim();
             if (!/^https?:\/\//i.test(url)) return textResult(`${connector.label} 需要 http(s) 链接。`, true);
+            try {
+              assertPublicUrlSyntax(url);
+            } catch (error) {
+              return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);
+            }
             config = { url, maxItems: type === "calendar" ? 10 : 4 };
           } else if (isPushSourceType(type)) {
             config = { secret: createWebhookSecret() };

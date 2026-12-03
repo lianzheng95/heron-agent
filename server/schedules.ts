@@ -95,6 +95,7 @@ export function nextOccurrence(
 
 /** Is `now` inside the local quiet window? Empty bounds mean "no quiet hours". */
 export function inQuietHours(now: Date, quietStart: string, quietEnd: string): boolean {
+  if (!Number.isFinite(now.getTime())) return false;
   const start = parseTimeOfDay(quietStart);
   const end = parseTimeOfDay(quietEnd);
   if (!start.ok || !end.ok) return false;

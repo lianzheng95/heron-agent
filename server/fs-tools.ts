@@ -109,9 +109,9 @@ export interface FileEntry {
 
 export function listFiles(root: string, relative = ".", limit = 60): { dir: string; entries: FileEntry[]; truncated: boolean } {
   const target = resolveInsideRoot(root, relative);
+  const realRoot = fs.realpathSync(root);
   const stat = fs.statSync(target);
   if (!stat.isDirectory()) throw new FileAccessError("不是目录");
-  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   const all = fs
     .readdirSync(target, { withFileTypes: true })
     .filter((entry) => !entry.name.startsWith("."))
@@ -119,7 +119,7 @@ export function listFiles(root: string, relative = ".", limit = 60): { dir: stri
       // Never expose metadata (existence / size) of symlinks escaping root.
       try {
         const real = fs.realpathSync(path.join(target, entry.name));
-        return real === root || real.startsWith(rootWithSep);
+        return isInsideRealRoot(realRoot, real);
       } catch {
         return false;
       }
@@ -138,16 +138,17 @@ export function listFiles(root: string, relative = ".", limit = 60): { dir: stri
     }
     return {
       name: entry.name,
-      path: path.relative(root, full).split(path.sep).join("/"),
+      path: path.relative(realRoot, full).split(path.sep).join("/"),
       isDir,
       bytes,
     };
   });
-  return { dir: path.relative(root, target).split(path.sep).join("/") || ".", entries, truncated: all.length > entries.length };
+  return { dir: path.relative(realRoot, target).split(path.sep).join("/") || ".", entries, truncated: all.length > entries.length };
 }
 
 export function readTextFile(root: string, relative: string): { path: string; text: string; bytes: number; truncated: boolean } {
   const target = resolveInsideRoot(root, relative);
+  const realRoot = fs.realpathSync(root);
   const stat = fs.statSync(target);
   if (!stat.isFile()) throw new FileAccessError("不是文件");
   const extension = path.extname(target).toLowerCase();
@@ -163,7 +164,7 @@ export function readTextFile(root: string, relative: string): { path: string; te
     // A NUL byte in the first 4kB is the usual "this is binary" signal.
     if (text.slice(0, 4_096).includes("\0")) throw new FileAccessError("看起来是二进制文件，不读取");
     return {
-      path: path.relative(root, target).split(path.sep).join("/"),
+      path: path.relative(realRoot, target).split(path.sep).join("/"),
       text,
       bytes: stat.size,
       truncated: stat.size > length,

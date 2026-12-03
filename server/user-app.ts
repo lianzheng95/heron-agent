@@ -11,7 +11,8 @@ import { buildPluginSourceConfig } from "./plugins/source-config.js";
 import { createWebhookSecret, normalizeWebhookPayload, verifyWebhookSecret, webhookBaseUrl, webhookEndpoint } from "./webhook.js";
 import { queryEvents, routeEventsToMonitor } from "./events.js";
 import { findRelatedTasks } from "./related.js";
-import { buildExport } from "./export.js";
+import { buildExport, localDay } from "./export.js";
+import { assertPublicUrlSyntax } from "./net.js";
 import { buildDigest } from "./digest.js";
 import { archiveDir, exportDay, listArchives, pruneArchives } from "./archive.js";
 import { pushDigestEvent } from "./digest-push.js";
@@ -21,7 +22,6 @@ import { buildMonitorBundle, cloneMonitor, importMonitorBundle } from "./portabl
 import { buildSourceHealth } from "./source-health.js";
 import { searchAll } from "./search.js";
 import { TEMPLATES, applyTemplate } from "./templates.js";
-import { localDay } from "./export.js";
 import { approveOutbox, listOutbox, outboxStats, rejectOutbox } from "./outbox.js";
 import {
   consolidateMemoryRsi,
@@ -1265,6 +1265,12 @@ app.post("/api/sources", (req, res) => {
     const url = String(req.body?.url ?? "").trim();
     if (!/^https?:\/\//i.test(url)) {
       res.status(400).json({ ok: false, error: `${type} source 需要 http(s) URL` });
+      return;
+    }
+    try {
+      assertPublicUrlSyntax(url);
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
       return;
     }
     const source: Source = store.addSource({

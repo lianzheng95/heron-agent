@@ -62,14 +62,21 @@ export class RunBudget {
   private readonly clock: () => number;
 
   addStep(count = 1): void {
-    this.steps += count;
+    if (Number.isFinite(count) && count > 0) this.steps += count;
   }
 
   addUsage(usage: { inputTokens?: number; outputTokens?: number; model?: string; costUsd?: number }): void {
-    this.inputTokens += usage.inputTokens ?? 0;
-    this.outputTokens += usage.outputTokens ?? 0;
-    this.costUsd +=
-      usage.costUsd ?? estimateCostUsd(usage.model, usage.inputTokens ?? 0, usage.outputTokens ?? 0);
+    const inputTokens = Number.isFinite(usage.inputTokens) && (usage.inputTokens ?? 0) > 0 ? usage.inputTokens! : 0;
+    const outputTokens = Number.isFinite(usage.outputTokens) && (usage.outputTokens ?? 0) > 0 ? usage.outputTokens! : 0;
+    this.inputTokens += inputTokens;
+    this.outputTokens += outputTokens;
+    const deltaCost =
+      usage.costUsd !== undefined
+        ? Number.isFinite(usage.costUsd) && usage.costUsd > 0
+          ? usage.costUsd
+          : 0
+        : estimateCostUsd(usage.model, inputTokens, outputTokens);
+    this.costUsd += deltaCost;
   }
 
   get elapsedMs(): number {
