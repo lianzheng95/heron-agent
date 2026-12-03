@@ -117,6 +117,14 @@ export class FeishuService {
     if (patch.watchChats) {
       next.watchChats = patch.watchChats.map((chat) => chat.trim()).filter(Boolean);
     }
+    if (next.mode !== undefined && next.mode !== "auto" && next.mode !== "ws" && next.mode !== "poll") {
+      next.mode = "auto";
+    }
+    if (next.pollMs !== undefined) {
+      const parsed = typeof next.pollMs === "number" ? next.pollMs : Number(next.pollMs);
+      if (Number.isFinite(parsed) && parsed > 0) next.pollMs = Math.max(2_000, Math.floor(parsed));
+      else delete next.pollMs;
+    }
     this.store.config.feishu = next;
     this.store.saveConfig();
     this.clientValue = undefined;
@@ -487,8 +495,12 @@ export class FeishuService {
     if (!raw) return undefined;
     try {
       const parsed = JSON.parse(raw) as PendingVerification;
-      if (!parsed.code) return undefined;
-      if (Date.parse(parsed.expiresAt) < Date.now()) {
+      if (typeof parsed.code !== "string" || !/^\d{6}$/.test(parsed.code)) {
+        this.store.db.setMeta(META_VERIFY, "");
+        return undefined;
+      }
+      const expiresMs = Date.parse(parsed.expiresAt);
+      if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
         this.store.db.setMeta(META_VERIFY, "");
         return undefined;
       }

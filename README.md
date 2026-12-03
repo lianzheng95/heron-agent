@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-773%20Passing-15803d?style=flat-square" alt="773 Tests Passing" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-783%20Passing-15803d?style=flat-square" alt="783 Tests Passing" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 

@@ -111,22 +111,30 @@ export class FeishuWatcher {
     this.inFlight = true;
     const store = this.deps.store;
     let newMessages = 0;
-    let hadChatError = false;
+    let failedChats = 0;
+    let lastChatError: string | undefined;
     try {
       const chats = await this.resolveChats();
       for (const chat of chats) {
         try {
           newMessages += await this.pollChat(chat);
         } catch (error) {
-          hadChatError = true;
-          store.db.setMeta(META_ERROR, `${chat.name || chat.chatId}: ${errorText(error)}`);
+          failedChats += 1;
+          lastChatError = `${chat.name || chat.chatId}: ${errorText(error)}`;
+          store.db.setMeta(META_ERROR, lastChatError);
         }
       }
       store.db.setMeta(META_POLL_AT, new Date(this.now()).toISOString());
       if (newMessages > 0) store.db.setMeta(META_EVENT_AT, new Date(this.now()).toISOString());
-      if (!hadChatError) store.db.setMeta(META_ERROR, "");
-      this.failures = 0;
-      this.deps.onPoll?.({});
+      if (!lastChatError) {
+        store.db.setMeta(META_ERROR, "");
+        this.failures = 0;
+        this.deps.onPoll?.({});
+      } else {
+        // Back off when every polled chat fails so persistent 230027/rate-limit errors do not hammer Feishu.
+        this.failures = chats.length > 0 && failedChats === chats.length ? this.failures + 1 : 0;
+        this.deps.onPoll?.({ error: lastChatError });
+      }
     } catch (error) {
       this.failures += 1;
       store.db.setMeta(META_ERROR, errorText(error));

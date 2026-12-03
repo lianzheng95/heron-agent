@@ -1,21 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { cancelTask, downloadFile, getRelatedTasks, reorderBookmarks, retryTask, setBookmark, updateMonitor } from "./api";
-import { InboxWorkspace } from "./InboxWorkspace";
-import { Markdown } from "./Markdown";
-import { formatVolumePolicy } from "./monitor-config";
-import { appendIntentNote, clusterTasks, filterTasks, focusTasks, savedClusters, savedTasks, sortSaved, unreadTasks } from "./thread-model";
+import { cancelTask, downloadFile, reorderBookmarks, retryTask, setBookmark, updateMonitor } from "./api";
+import { appendIntentNote, clusterTasks, filterTasks, savedClusters, savedTasks, sortSaved } from "./thread-model";
 import type { SavedSort } from "./thread-model";
-import type { ChatSession, Monitor, MonitorOriginType, RelatedTask, Schedule, SearchResults, Session, Source, Task, TaskStatus, TaskTriggerKind } from "./types";
+import type { ChatSession, Monitor, Schedule, SearchResults, Session, Task, TaskStatus, TaskTriggerKind } from "./types";
 import type { MonitorSubTab } from "./Sidebar";
-
-const ORIGIN_TYPE_LABEL: Record<MonitorOriginType, string> = {
-  chat: "对话创建",
-  manual: "手动创建",
-  onboarding: "首次引导",
-  import: "配置导入",
-  clone: "任务克隆",
-  template: "模板创建",
-};
 
 const TRIGGER_KIND_LABEL: Record<TaskTriggerKind, string> = {
   monitor: "常驻监控",
@@ -144,7 +132,7 @@ export function ProvenanceChips({
 }
 
 
-function safeExternalUrl(raw?: string): string | undefined {
+export function safeExternalUrl(raw?: string): string | undefined {
   const clean = raw?.trim() ?? "";
   return /^https?:\/\//i.test(clean) ? clean : undefined;
 }
@@ -154,7 +142,7 @@ function sessionLabel(session: Session, monitorName: string, stamp: string): str
 }
 
 /** Group tasks by the batch they were picked in (newest batch first). */
-function sessionGroups(
+export function sessionGroups(
   tasks: Task[],
   sessions: Session[],
 ): Array<{ key: string; session?: Session; tasks: Task[]; label: string; meta: string }> {
@@ -213,30 +201,32 @@ function stampOf(task: Task): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** One-line chat conclusion plus a one-click "write back to criteria" action. */
-function ChatNote({ note, onPromote }: { note: string; onPromote: () => Promise<void> }) {
+/** One-line chat conclusion plus an optional one-click "write back to criteria" action. */
+export function ChatNote({ note, onPromote }: { note: string; onPromote?: () => Promise<void> }) {
   const [state, setState] = useState<"idle" | "saving" | "done">("idle");
   return (
     <span className="chat-note">
       对话结论：{note}
-      <button
-        className="text-btn note-promote"
-        disabled={state !== "idle"}
-        title="把这句话追加到该关注任务的判断标准，之后运行会带上"
-        onClick={async (event) => {
-          event.stopPropagation();
-          event.preventDefault();
-          setState("saving");
-          try {
-            await onPromote();
-            setState("done");
-          } catch {
-            setState("idle");
-          }
-        }}
-      >
-        {state === "done" ? "已写回判断标准" : state === "saving" ? "写入中…" : "写回判断标准"}
-      </button>
+      {onPromote && (
+        <button
+          className="text-btn note-promote"
+          disabled={state !== "idle"}
+          title="把这句话追加到该关注任务的判断标准，之后运行会带上"
+          onClick={async (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            setState("saving");
+            try {
+              await onPromote();
+              setState("done");
+            } catch {
+              setState("idle");
+            }
+          }}
+        >
+          {state === "done" ? "已写回判断标准" : state === "saving" ? "写入中…" : "写回判断标准"}
+        </button>
+      )}
     </span>
   );
 }
@@ -463,12 +453,16 @@ export function SavedWorkspace({
         {chatNotes.get(task.id) && (
           <ChatNote
             note={chatNotes.get(task.id)!}
-            onPromote={async () => {
-              const monitor = monitors.find((item) => item.id === task.monitorId);
-              if (!monitor) throw new Error("no monitor");
-              await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
-              onChanged();
-            }}
+            onPromote={
+              monitors.some((item) => item.id === task.monitorId)
+                ? async () => {
+                    const monitor = monitors.find((item) => item.id === task.monitorId);
+                    if (!monitor) return;
+                    await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
+                    onChanged();
+                  }
+                : undefined
+            }
           />
         )}
       </span>
@@ -700,6 +694,11 @@ export function ResultsWorkspace({
     return base;
   }, [tasks]);
 
+  const effectiveMonitorFilter =
+    monitorFilter === "all" || monitorFilter === "__standalone__" || monitors.some((m) => m.id === monitorFilter)
+      ? monitorFilter
+      : "all";
+
   const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "独立任务";
   const sorted = useMemo(
     () => [...tasks].sort((left, right) => stampOf(right) - stampOf(left)),
@@ -707,15 +706,15 @@ export function ResultsWorkspace({
   );
   const visible = useMemo(() => {
     const scoped =
-      monitorFilter === "all"
+      effectiveMonitorFilter === "all"
         ? sorted
-        : monitorFilter === "__standalone__"
+        : effectiveMonitorFilter === "__standalone__"
           ? sorted.filter((task) => !task.monitorId)
-          : sorted.filter((task) => task.monitorId === monitorFilter);
+          : sorted.filter((task) => task.monitorId === effectiveMonitorFilter);
     const flagged = bookmarkedOnly ? scoped.filter((task) => task.bookmarked) : scoped;
     const byStatus = status === "all" ? flagged : flagged.filter((task) => task.status === status);
     return filterTasks(byStatus, query);
-  }, [sorted, monitorFilter, query, bookmarkedOnly, status]);
+  }, [sorted, effectiveMonitorFilter, query, bookmarkedOnly, status]);
   const clusters = useMemo(() => clusterTasks(visible), [visible]);
   const groups = useMemo(() => sessionGroups(visible, sessions), [visible, sessions]);
 
@@ -757,12 +756,16 @@ export function ResultsWorkspace({
         {chatNotes.get(task.id) && (
           <ChatNote
             note={chatNotes.get(task.id)!}
-            onPromote={async () => {
-              const monitor = monitors.find((item) => item.id === task.monitorId);
-              if (!monitor) throw new Error("no monitor");
-              await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
-              onChanged();
-            }}
+            onPromote={
+              monitors.some((item) => item.id === task.monitorId)
+                ? async () => {
+                    const monitor = monitors.find((item) => item.id === task.monitorId);
+                    if (!monitor) return;
+                    await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
+                    onChanged();
+                  }
+                : undefined
+            }
           />
         )}
       </span>
@@ -818,16 +821,16 @@ export function ResultsWorkspace({
     <section className="workspace-view results-view">
       <header className="view-head">
         <div>
-          <h1>{monitorFilter === "__standalone__" ? "定时与一次性任务" : "全部结果"}</h1>
+          <h1>{effectiveMonitorFilter === "__standalone__" ? "定时与一次性任务" : "全部结果"}</h1>
           <p className="view-sub">
-            {monitorFilter === "__standalone__"
+            {effectiveMonitorFilter === "__standalone__"
               ? "对话直接派发的一次性任务与定时计划产出；每条都保留上游对话与计划来源标签。"
               : "跨任务汇总视图：可点击任意来源标签回溯到上游任务、收件箱或对话。"}
           </p>
         </div>
       </header>
 
-      {monitorFilter === "__standalone__" && schedules.length > 0 && (
+      {effectiveMonitorFilter === "__standalone__" && schedules.length > 0 && (
         <section className="schedule-strip" aria-label="已配置的定时计划">
           <div className="schedule-strip-head">定时计划（{schedules.length}）</div>
           <div className="schedule-strip-list">
@@ -870,7 +873,7 @@ export function ResultsWorkspace({
           placeholder="搜索标题或摘要…"
           aria-label="搜索所有结果"
         />
-        <select value={monitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按关注任务筛选">
+        <select value={effectiveMonitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按关注任务筛选">
           <option value="all">全部任务</option>
           <option value="__standalone__">定时与一次性任务</option>
           {monitors.map((monitor) => (
@@ -919,7 +922,7 @@ export function ResultsWorkspace({
         <div className="thread-empty">
           <p>{tasks.length === 0 ? "还没有结果。" : "没有匹配的结果。"}</p>
           <p className="view-muted">结果来自所有关注任务；换个筛选或搜索词试试。</p>
-          {tasks.length > 0 && (status !== "all" || monitorFilter !== "all" || bookmarkedOnly || query.trim()) && (
+          {tasks.length > 0 && (status !== "all" || effectiveMonitorFilter !== "all" || bookmarkedOnly || query.trim()) && (
             <button
               className="text-btn"
               onClick={() => {
@@ -969,7 +972,7 @@ export function ResultsWorkspace({
   );
 }
 
-function timeLabel(iso?: string): string {
+export function timeLabel(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
@@ -980,460 +983,6 @@ function timeLabel(iso?: string): string {
   return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function durationLabel(fromIso?: string): string {
-  if (!fromIso) return "";
-  const from = Date.parse(fromIso);
-  if (!Number.isFinite(from)) return "";
-  const minutes = Math.max(0, Math.floor((Date.now() - from) / 60_000));
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分钟`;
-  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
-}
-
-function statusWord(status: Task["status"]): string {
+export function statusWord(status: Task["status"]): string {
   return { queued: "排队中", running: "处理中", waiting_user: "等待你", done: "已完成", cancelled: "已跳过", failed: "失败" }[status] ?? status;
-}
-
-/** One monitor = one thread of results; each entry came from its own worker run. */
-export function MonitorWorkspace({
-  monitor,
-  tasks,
-  sessions,
-  monitors,
-  sources,
-  chatSessions,
-  schedules,
-  initialTab = "results",
-  highlightEventId,
-  seenAt,
-  discussed,
-  discussedSessions,
-  chatNotes,
-  onTabChange,
-  onOpenChat,
-  onOpenMonitor,
-  onToggle,
-  onOpenSettings,
-  onChanged,
-  onDiscuss,
-}: {
-  monitor: Monitor;
-  tasks: Task[];
-  sessions: Session[];
-  monitors: Monitor[];
-  sources: Source[];
-  chatSessions: ChatSession[];
-  schedules: Schedule[];
-  initialTab?: MonitorSubTab;
-  highlightEventId?: string;
-  seenAt?: string;
-  discussed: Set<string>;
-  discussedSessions: Map<string, string>;
-  chatNotes: Map<string, string>;
-  onTabChange?: (tab: MonitorSubTab) => void;
-  onOpenChat: (id: string) => void;
-  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
-  onToggle: () => void;
-  onOpenSettings: () => void;
-  onChanged: () => void;
-  onDiscuss: (task: Task) => void;
-}) {
-  const names = monitor.sourceIds.map((id) => sources.find((source) => source.id === id)?.name ?? id);
-  const originChat = monitor.originChatSessionId
-    ? chatSessions.find((session) => session.id === monitor.originChatSessionId)
-    : undefined;
-  const results = [...tasks].filter((task) => task.monitorId === monitor.id).reverse();
-  const latestResult = results[results.length - 1];
-  const nextPollAt = sources
-    .filter((source) => monitor.sourceIds.includes(source.id) && source.nextPollAt)
-    .map((source) => source.nextPollAt!)
-    .sort()[0];
-  const [query, setQuery] = useState("");
-  const [unreadOnly, setUnreadOnly] = useState(false);
-  const [tab, setTab] = useState<MonitorSubTab>(initialTab);
-  const [focusedEventId, setFocusedEventId] = useState<string | undefined>(highlightEventId);
-  const [statusFilter, setStatusFilter] = useState<TaskStatus | "all">("all");
-
-  useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
-
-  useEffect(() => {
-    if (highlightEventId) {
-      setFocusedEventId(highlightEventId);
-      setTab("inbox");
-    }
-  }, [highlightEventId]);
-
-  const switchTab = (next: MonitorSubTab) => {
-    setTab(next);
-    onTabChange?.(next);
-  };
-  const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: results.length };
-    for (const task of results) counts[task.status] = (counts[task.status] ?? 0) + 1;
-    return counts;
-  }, [results]);
-  // Freeze the "last seen" moment at mount: opening the thread immediately
-  // marks it seen, and focus mode should still show what was new on arrival.
-  const [baselineSeen] = useState(seenAt);
-  const unread = useMemo(() => unreadTasks(results, baselineSeen).length, [results, baselineSeen]);
-  const filtered = useMemo(() => {
-    const scoped = statusFilter === "all" ? results : results.filter((task) => task.status === statusFilter);
-    return focusTasks(scoped, baselineSeen, query, unreadOnly);
-  }, [results, baselineSeen, query, unreadOnly, statusFilter]);
-  const groups = useMemo(() => sessionGroups(filtered, sessions), [filtered, sessions]);
-  const [related, setRelated] = useState<Record<string, RelatedTask[]>>({});
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [downloadError, setDownloadError] = useState("");
-  const [actionError, setActionError] = useState("");
-
-  const toggleRelated = async (taskId: string) => {
-    if (openId === taskId) {
-      setOpenId(null);
-      return;
-    }
-    setOpenId(taskId);
-    if (related[taskId]) return;
-    try {
-      const list = await getRelatedTasks(taskId);
-      setRelated((current) => ({ ...current, [taskId]: list }));
-    } catch {
-      setRelated((current) => ({ ...current, [taskId]: [] }));
-    }
-  };
-
-  return (
-    <section className="workspace-view">
-      <header className="view-head">
-        <div>
-          <h1>{monitor.name}</h1>
-
-        </div>
-        <div className="view-actions">
-          <button
-            className="ghost-btn small"
-            onClick={() => {
-              void downloadFile(`/api/export?format=md&monitorId=${encodeURIComponent(monitor.id)}`, `${monitor.name}.md`).catch(
-                (error: Error) => setDownloadError(error.message),
-              );
-            }}
-          >
-            导出 Markdown
-          </button>
-          <button
-            className="ghost-btn small"
-            onClick={() => {
-              void downloadFile(`/api/export?format=json&monitorId=${encodeURIComponent(monitor.id)}`, `${monitor.name}.json`).catch(
-                (error: Error) => setDownloadError(error.message),
-              );
-            }}
-          >
-            JSON
-          </button>
-          <button className="ghost-btn small" onClick={onToggle}>{monitor.enabled ? "暂停" : "继续"}</button>
-          <button className="ghost-btn small" onClick={onOpenSettings}>设置</button>
-        </div>
-      </header>
-      {downloadError && <div className="banner error">导出失败：{downloadError}</div>}
-      {actionError && <div className="banner error">操作失败：{actionError}</div>}
-
-      <section className="task-overview">
-        <div className="task-overview-row">
-          <span>状态</span>
-          <p>{monitor.enabled ? "运行中" : "已暂停"}</p>
-        </div>
-        <div className="task-overview-row">
-          <span>来源</span>
-          <p>{names.join("、") || "（没有来源）"}</p>
-        </div>
-        <div className="task-overview-row">
-          <span>节奏</span>
-          <p>
-            {formatVolumePolicy(monitor.volume)}
-            {monitor.maxSummaryChars ? ` · 每条 ≤${monitor.maxSummaryChars} 字` : ""}
-          </p>
-        </div>
-        <div className="task-overview-row">
-          <span>进度</span>
-          <p>
-            {new Date(monitor.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 开始
-            · 已运行 {durationLabel(monitor.createdAt)}
-            {latestResult
-              ? ` · 上次处理 ${new Date(latestResult.finishedAt ?? latestResult.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
-              : " · 还没有处理过内容"}
-            {nextPollAt ? ` · 下次检查 ${new Date(nextPollAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : ""}
-          </p>
-        </div>
-        <div className="task-overview-row">
-          <span>来源链路</span>
-          <div className="provenance-bar">
-            <span className="prov-chip prov-trigger">
-              {monitor.originType ? ORIGIN_TYPE_LABEL[monitor.originType] : "手动创建"}
-            </span>
-            {monitor.originChatSessionId && (
-              <button
-                type="button"
-                className="prov-chip prov-chat"
-                onClick={() => onOpenChat(monitor.originChatSessionId!)}
-                title="跳回创建该任务的对话"
-              >
-                来自对话：{originChat?.title ?? "原对话"} ↗
-              </button>
-            )}
-            {names.map((sourceName) => (
-              <span key={sourceName} className="prov-chip prov-source">来源：{sourceName}</span>
-            ))}
-          </div>
-        </div>
-        <div className="task-overview-row task-overview-intent">
-          <span>判断标准</span>
-          <p>{monitor.intent}</p>
-        </div>
-      </section>
-
-      <div className="task-tabs" role="tablist">
-        <button className={tab === "results" ? "active" : ""} onClick={() => switchTab("results")}>
-          处理结果
-        </button>
-        <button className={tab === "inbox" ? "active" : ""} onClick={() => switchTab("inbox")}>
-          收件箱
-        </button>
-      </div>
-
-      <div className={`thread-toolbar ${tab === "inbox" ? "is-hidden" : ""}`}>
-        <input
-          className="thread-search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索标题、摘要或跳过原因…"
-          aria-label="搜索这个关注任务的结果"
-        />
-        <span className="view-muted">{filtered.length} 条</span>
-      </div>
-
-      <div className={`result-status-bar ${tab === "inbox" ? "is-hidden" : ""}`} role="group" aria-label="按状态筛选">
-        <button className={`filter-chip ${unreadOnly ? "active" : ""}`} onClick={() => setUnreadOnly((value) => !value)}>
-          未读结果
-          <span>{unread}</span>
-        </button>
-        {([
-          ["all", "全部"],
-          ["done", "完成"],
-          ["cancelled", "跳过"],
-          ["failed", "失败"],
-          ["queued", "排队"],
-          ["running", "处理中"],
-        ] as Array<[TaskStatus | "all", string]>).map(([value, label]) => (
-          <button
-            key={value}
-            className={`filter-chip ${statusFilter === value ? "active" : ""}`}
-            onClick={() => setStatusFilter(value)}
-          >
-            {label}
-            <span>{statusCounts[value] ?? 0}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className={`thread ${tab === "inbox" ? "is-hidden" : ""}`}>
-        {results.length === 0 && (
-          <div className="thread-empty">
-            <p>还没有结果。</p>
-            <p className="view-muted">有新内容时会按批次处理，一批几条、大概花多少钱，都能在设置里看到。</p>
-          </div>
-        )}
-        {results.length > 0 && filtered.length === 0 && (
-          <div className="thread-empty">
-            {unreadOnly && statusFilter === "all" && !query.trim() ? (
-              <>
-                <p>没有未读结果，{results.length} 条都已看过。</p>
-                <button className="text-btn" onClick={() => setUnreadOnly(false)}>显示全部</button>
-              </>
-            ) : query.trim() ? (
-              <>
-                <p>没有匹配「{query.trim()}」的结果。</p>
-                <button
-                  className="text-btn"
-                  onClick={() => {
-                    setQuery("");
-                    setUnreadOnly(false);
-                    setStatusFilter("all");
-                  }}
-                >
-                  清除搜索与筛选
-                </button>
-              </>
-            ) : (
-              <>
-                <p>当前筛选下没有结果。</p>
-                <button
-                  className="text-btn"
-                  onClick={() => {
-                    setUnreadOnly(false);
-                    setStatusFilter("all");
-                    setQuery("");
-                  }}
-                >
-                  重置筛选
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        {groups.map((group) => (
-          <section key={group.key} className="session-group">
-            <header className="session-head">
-              <span className="session-title">{group.label}</span>
-              <span className="session-meta">{group.meta}</span>
-            </header>
-            {group.tasks.map((task) => (
-              <article key={task.id} className={`thread-item thread-${task.status}`}>
-                <div className="thread-meta">
-                  <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>
-                  <span>{timeLabel(task.finishedAt ?? task.createdAt)}</span>
-                  <ProvenanceChips
-                    item={task}
-                    monitors={monitors}
-                    chatSessions={chatSessions}
-                    schedules={schedules}
-                    discussed={discussed}
-                    discussedSessions={discussedSessions}
-                    hideMonitor
-                    onOpenMonitor={onOpenMonitor}
-                    onOpenChat={onOpenChat}
-                    onOpenInbox={(_monId, evtId) => {
-                      setFocusedEventId(evtId);
-                      switchTab("inbox");
-                    }}
-                  />
-                </div>
-
-                <section className="thread-block">
-                  <h4>任务内容</h4>
-                  <h3>{task.title}</h3>
-                  <p>
-                    {task.sourceName}
-                    {safeExternalUrl(task.url) && (
-                      <>
-                        {" · "}
-                        <a href={safeExternalUrl(task.url)} target="_blank" rel="noreferrer noopener">
-                          原文
-                        </a>
-                      </>
-                    )}
-                  </p>
-                </section>
-
-                <section className="thread-block">
-                  <h4>执行状态</h4>
-                  <p>
-                    {statusWord(task.status)}，{timeLabel(task.finishedAt ?? task.createdAt)}
-                  </p>
-                </section>
-
-                <section className="thread-block">
-                  <h4>详情</h4>
-                  {task.summary && <p>{task.summary}</p>}
-                  {task.cancelReason && <p className="view-muted">没有采用这条：{task.cancelReason}</p>}
-                  {task.error && <p className="view-error">这次没有完成：{task.error}</p>}
-                  {!task.summary && !task.cancelReason && !task.error && <p className="view-muted">没有更多内容。</p>}
-                  {chatNotes.get(task.id) && (
-                    <ChatNote
-                      note={chatNotes.get(task.id)!}
-                      onPromote={async () => {
-                        await updateMonitor(monitor.id, { intent: appendIntentNote(monitor.intent, chatNotes.get(task.id)!) });
-                        onChanged();
-                      }}
-                    />
-                  )}
-                </section>
-                <div className="thread-actions">
-                  <button className="text-btn" onClick={() => onDiscuss(task)}>问 Agent</button>
-                  {["queued", "running"].includes(task.status) && (
-                    <button
-                      className="text-btn"
-                      onClick={async () => {
-                        setActionError("");
-                        try {
-                          await cancelTask(task.id);
-                          onChanged();
-                        } catch (error) {
-                          setActionError(error instanceof Error ? error.message : String(error));
-                        }
-                      }}
-                    >
-                      取消
-                    </button>
-                  )}
-                  {["failed", "cancelled"].includes(task.status) && (
-                    <button
-                      className="text-btn"
-                      onClick={async () => {
-                        setActionError("");
-                        try {
-                          await retryTask(task.id);
-                          onChanged();
-                        } catch (error) {
-                          setActionError(error instanceof Error ? error.message : String(error));
-                        }
-                      }}
-                    >
-                      重试
-                    </button>
-                  )}
-                  <button
-                    className={`text-btn ${task.bookmarked ? "is-active" : ""}`}
-                    onClick={async () => {
-                      try {
-                        await setBookmark(task.id, !task.bookmarked);
-                        onChanged();
-                      } catch {
-                        // next poll will reconcile
-                      }
-                    }}
-                  >
-                    {task.bookmarked ? "★ 已收藏" : "☆ 收藏"}
-                  </button>
-                  <button className="text-btn" onClick={() => void toggleRelated(task.id)}>
-                    {openId === task.id ? "收起相关历史" : "相关历史"}
-                  </button>
-                </div>
-                {openId === task.id && (
-                  <div className="thread-related">
-                    {!related[task.id] && <p className="view-muted">正在查找…</p>}
-                    {related[task.id]?.length === 0 && (
-                      <p className="view-muted">没有找到相关的历史结果。相关的判断维度：同一篇内容、相似标题。</p>
-                    )}
-                    {related[task.id]?.map((item) => (
-                      <div key={item.id} className="related-item">
-                        <span className={`thread-status ${item.status}`}>{item.reason === "same_item" ? "同一内容" : "同主题"}</span>
-                        <div>
-                          <div className="related-title">{item.title}</div>
-                          {item.summary && <div className="related-summary">{item.summary}</div>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))}
-          </section>
-        ))}
-      </div>
-
-      {tab === "inbox" && (
-        <InboxWorkspace
-          monitors={monitors}
-          sources={sources}
-          monitorId={monitor.id}
-          initialEventId={focusedEventId}
-          embedded
-          onOpenMonitor={onOpenMonitor}
-          onChanged={onChanged}
-        />
-      )}
-    </section>
-  );
 }

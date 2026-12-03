@@ -56,6 +56,11 @@ function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function safeHttpUrl(value: unknown): string {
+  const candidate = str(value);
+  return /^https?:\/\//i.test(candidate) ? candidate : "";
+}
+
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   if (value === undefined || value === null || value === "" || typeof value === "boolean") return fallback;
   const parsed = Number(value);
@@ -175,14 +180,14 @@ export async function githubRequestJson<T>(
         fetchImpl: doFetch,
         skipPublicUrlCheck: options.skipPublicUrlCheck,
       });
-      const rateRemainingRaw = response.headers.get("x-ratelimit-remaining");
-      const rateLimitRaw = response.headers.get("x-ratelimit-limit");
+      const rateRemainingRaw = response.headers.get("x-ratelimit-remaining")?.trim() ?? "";
+      const rateLimitRaw = response.headers.get("x-ratelimit-limit")?.trim() ?? "";
       const rateRemaining =
-        rateRemainingRaw !== null && Number.isFinite(Number(rateRemainingRaw))
+        rateRemainingRaw !== "" && Number.isFinite(Number(rateRemainingRaw))
           ? Number(rateRemainingRaw)
           : undefined;
       const rateLimit =
-        rateLimitRaw !== null && Number.isFinite(Number(rateLimitRaw)) ? Number(rateLimitRaw) : undefined;
+        rateLimitRaw !== "" && Number.isFinite(Number(rateLimitRaw)) ? Number(rateLimitRaw) : undefined;
 
       if (response.ok) {
         try {
@@ -260,7 +265,7 @@ export function normalizeReleases(raw: unknown, options: { includePrereleases?: 
     if (draft) continue;
     if (prerelease && !options.includePrereleases) continue;
     const tagName = str(item.tag_name);
-    const htmlUrl = str(item.html_url);
+    const htmlUrl = safeHttpUrl(item.html_url);
     const id = typeof item.id === "number" || typeof item.id === "string" ? item.id : tagName;
     if (!id && !tagName) continue;
     const author = str(asRecord(item.author)?.login) || undefined;
@@ -309,7 +314,7 @@ export function normalizeIssuesOrPrs(
       title: str(item.title) || `#${Math.floor(number)}`,
       body: str(item.body),
       state: str(item.state) || "open",
-      htmlUrl: str(item.html_url),
+      htmlUrl: safeHttpUrl(item.html_url),
       createdAt: createdAt && Number.isFinite(Date.parse(createdAt)) ? new Date(createdAt).toISOString() : undefined,
       updatedAt: updatedAt && Number.isFinite(Date.parse(updatedAt)) ? new Date(updatedAt).toISOString() : undefined,
       author: str(asRecord(item.user)?.login) || undefined,

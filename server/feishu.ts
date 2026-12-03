@@ -9,6 +9,7 @@
  * malformed response fails loudly instead of silently producing an empty list.
  */
 import type { SourceItem } from "./types.js";
+import { assertPublicUrlSyntax } from "./net.js";
 
 export const FEISHU_DEFAULT_DOMAIN = "https://open.feishu.cn";
 
@@ -405,6 +406,7 @@ export class FeishuClient {
     input: { query?: Record<string, string | number | undefined>; body?: unknown; auth?: boolean },
   ): Promise<Response> {
     const url = new URL(`${this.domain}${path}`);
+    assertPublicUrlSyntax(url.toString());
     for (const [key, value] of Object.entries(input.query ?? {})) {
       if (value === undefined || value === "") continue;
       url.searchParams.set(key, String(value));
@@ -567,6 +569,10 @@ export class FeishuClient {
       options.endTime !== undefined && Number.isFinite(options.endTime)
         ? Math.max(0, Math.floor(options.endTime / 1000))
         : undefined;
+    const pageSize =
+      typeof options.pageSize === "number" && Number.isFinite(options.pageSize)
+        ? Math.min(50, Math.max(1, Math.floor(options.pageSize)))
+        : 50;
     const data = await this.call<{
       items?: Array<Record<string, unknown>>;
       has_more?: boolean;
@@ -578,7 +584,7 @@ export class FeishuClient {
         start_time: startSec,
         end_time: endSec,
         sort_type: options.sortType ?? "ByCreateTimeAsc",
-        page_size: options.pageSize ?? 50,
+        page_size: pageSize,
         page_token: options.pageToken,
       },
     });
@@ -734,7 +740,10 @@ export class FeishuClient {
     tableId: string,
     options: { pageSize?: number; filter?: unknown; fieldNames?: string[]; viewId?: string } = {},
   ): Promise<{ records: FeishuBitableRecord[]; hasMore: boolean; total?: number }> {
-    const body: Record<string, unknown> = { page_size: Math.min(500, options.pageSize ?? 20) };
+    const rawPageSize = typeof options.pageSize === "number" && Number.isFinite(options.pageSize)
+      ? Math.min(500, Math.max(1, Math.floor(options.pageSize)))
+      : 20;
+    const body: Record<string, unknown> = { page_size: rawPageSize };
     if (options.filter) body.filter = options.filter;
     if (options.fieldNames?.length) body.field_names = options.fieldNames;
     if (options.viewId) body.view_id = options.viewId;

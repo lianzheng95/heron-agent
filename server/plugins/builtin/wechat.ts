@@ -421,8 +421,9 @@ export function parseWechatArchive(input: {
   else if (format === "json") messages = parseWechatJsonMessages(text);
   else messages = parseWechatPlainMessages(text);
   if (!messages.length && text) {
-    const firstLineIndex = text.split("\n").findIndex((line) => line.trim().length > 0);
-    const firstLine = firstLineIndex >= 0 ? text.split("\n")[firstLineIndex].trim() : "";
+    const lines = text.split("\n");
+    const firstLineIndex = lines.findIndex((line) => line.trim().length > 0);
+    const firstLine = firstLineIndex >= 0 ? lines[firstLineIndex].trim() : "";
     if (firstLine) messages = [{ line: firstLineIndex + 1, text: firstLine }];
   }
 
@@ -472,6 +473,7 @@ export function findWechatMatches(text: string, query: string, limit = 20): Wech
 /* -------------------------------------------------------------------------- */
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (value === undefined || value === null || value === "" || typeof value === "boolean") return fallback;
   const number = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(number)));
@@ -704,10 +706,19 @@ interface LoadedArchive {
   archive: WechatArchive;
 }
 
-async function loadArchives(root: string, format: string, maxFiles: number): Promise<LoadedArchive[]> {
+async function loadArchives(
+  root: string,
+  format: string,
+  maxFiles: number,
+  options: { sinceMs?: number; maxLoaded?: number } = {},
+): Promise<LoadedArchive[]> {
   const files = await listArchiveFiles(root, { maxFiles, format });
+  const candidates =
+    options.sinceMs !== undefined ? files.filter((file) => file.mtimeMs >= options.sinceMs!) : files;
+  const targetCount = options.maxLoaded ?? candidates.length;
   const loaded: LoadedArchive[] = [];
-  for (const file of files) {
+  for (const file of candidates) {
+    if (loaded.length >= targetCount) break;
     try {
       const safePath = await resolveWechatInsideRoot(root, file.absolutePath);
       const read = await readTextCapped(safePath, MAX_ARCHIVE_BYTES);
@@ -802,19 +813,24 @@ export const wechatPlugin: PluginManifest = {
       },
       async execute(context, args) {
         const limit = clampInt(args.limit, 1, 50, 10);
-        const rawDays = Number(args.days);
+        const rawDays =
+          args.days === undefined || args.days === null || args.days === "" || typeof args.days === "boolean"
+            ? Number.NaN
+            : Number(args.days);
         const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(3650, Math.floor(rawDays)) : 0;
+        const sinceMs = days > 0 ? Date.now() - days * 86_400_000 : undefined;
         let root: string;
         let loaded: LoadedArchive[];
         try {
           root = await resolveToolRoot(context);
-          loaded = await loadArchives(root, formatOverride(context.config), MAX_ARCHIVE_FILES);
+          loaded = await loadArchives(root, formatOverride(context.config), MAX_ARCHIVE_FILES, {
+            sinceMs,
+            maxLoaded: limit,
+          });
         } catch (error) {
           return toolError(errorMessage(error));
         }
-        const sinceMs = days > 0 ? Date.now() - days * 86_400_000 : undefined;
         const entries = loaded
-          .filter((entry) => sinceMs === undefined || entry.file.mtimeMs >= sinceMs)
           .map((entry) => {
             const messages = entry.archive.messages;
             const last = messages[messages.length - 1];

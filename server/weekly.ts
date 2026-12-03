@@ -247,8 +247,9 @@ function weekRows(store: Store, start: Date, end: Date, monitorId?: string): Wee
 
 /** Weekly counts for the last N weeks including the current (partial) week. */
 export function buildWeeklySeries(store: Store, now = new Date(), weeks = 4, monitorId?: string): WeekPoint[] {
+  const safeWeeks = Number.isFinite(weeks) ? Math.min(52, Math.max(1, Math.floor(weeks))) : 4;
   const points: WeekPoint[] = [];
-  for (let offset = Math.max(0, weeks - 1); offset >= 0; offset -= 1) {
+  for (let offset = safeWeeks - 1; offset >= 0; offset -= 1) {
     const { start, end } = weekRange(now, offset);
     const rows = weekRows(store, start, end, monitorId);
     points.push({

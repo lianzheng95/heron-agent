@@ -1868,7 +1868,10 @@ app.post("/api/schedules", (req, res) => {
       instruction,
       timeOfDay: String(req.body?.timeOfDay ?? req.body?.time ?? ""),
       frequency: String(req.body?.frequency ?? "daily") as ScheduleFrequency,
-      weekday: req.body?.weekday === undefined ? undefined : Number(req.body.weekday),
+      weekday:
+        req.body?.weekday === undefined || req.body?.weekday === null || req.body?.weekday === ""
+          ? undefined
+          : Number(req.body.weekday),
       originType: "manual",
     });
     try {

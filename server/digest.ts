@@ -70,7 +70,7 @@ function firstSentence(text: string | null | undefined, max = 120): string {
 
 /** One day of results condensed into a short, readable summary. */
 export function buildDigest(store: Store, options: { date?: string; monitorId?: string; now?: Date } = {}): Digest {
-  const now = options.now ?? new Date();
+  const now = options.now && Number.isFinite(options.now.getTime()) ? options.now : new Date();
   const date = (options.date ?? localDay(now.toISOString())).trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) throw new Error("日期格式应为 YYYY-MM-DD");
