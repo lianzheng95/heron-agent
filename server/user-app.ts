@@ -23,40 +23,13 @@ import { buildSourceHealth } from "./source-health.js";
 import { searchAll } from "./search.js";
 import { TEMPLATES, applyTemplate } from "./templates.js";
 import { approveOutbox, listOutbox, outboxStats, rejectOutbox } from "./outbox.js";
-import {
-  consolidateMemoryRsi,
-  listMemoryItems,
-  memoryRsiStats,
-  recallMemories,
-  recordMemoryFeedback,
-  recordMemoryItem,
-  syncProfileDiffToMemoryRsi,
-  type MemoryFeedbackSignal,
-  type MemoryLayer,
-  type MemorySourceKind,
-  type MemoryStatus,
-  type RecalledMemory,
-} from "./memory-rsi.js";
-import {
-  PROFILE_DIMENSIONS,
-  appendHistoryJournal,
-  appendProfileEntry,
-  deleteProfileEntry,
-  ensureMemoryFiles,
-  listHistoryJournals,
-  memoryRoot,
-  listProfileRevisions,
-  parseProfileEntries,
-  readHistoryJournal,
-  readProfile,
-  restoreProfileRevision,
-  updateProfileEntry,
-  writeProfile,
-} from "./memory.js";
+import { recordMemoryItem } from "./memory-rsi.js";
+import { appendHistoryJournal, appendProfileEntry, ensureMemoryFiles } from "./memory.js";
 import type { ProfileDimension } from "./memory.js";
+import { registerMemoryRoutes } from "./routes/memory.js";
+import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { budgetFromEnv } from "./budget.js";
 import { answerOnboarding, ensureOnboarding, readOnboarding, skipOnboarding, startOnboarding } from "./onboarding.js";
-import { cleanOwnerName } from "./identity.js";
 import { askOnboardingModel } from "./onboarding-llm.js";
 import { MAX_ATTEMPTS } from "./queue.js";
 import { GATEWAY_TOOLS, buildArxivSearchQuery } from "./gateway.js";
@@ -64,7 +37,7 @@ import { parseTimeOfDay } from "./schedules.js";
 import { renderMetrics } from "./metrics.js";
 import { log } from "./logger.js";
 import type { WebhookFormat } from "./webhook.js";
-import type { AppSettings, EventStatus, Monitor, MonitorOutput, OwnerProfile, ScheduleFrequency, Source, SourceType, Task } from "./types.js";
+import type { AppSettings, EventStatus, Monitor, MonitorOutput, ScheduleFrequency, Source, SourceType, Task } from "./types.js";
 
 /**
  * Build the whole product API for one user. Every route closes over that user's
@@ -117,16 +90,22 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
   const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
   if (channel === "webhook") {
     if (!/^https?:\/\//i.test(webhookUrl)) return { ok: false, error: "webhook 通道需要 http(s) webhookUrl" };
+    try {
+      assertPublicUrlSyntax(webhookUrl);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "webhookUrl 必须为公网可访问地址" };
+    }
     return { ok: true, output: { channel, notify, webhookUrl } };
   }
   return { ok: true, output: { channel: "local", notify } };
 }
 
 /**
- * `Number(req.query.x)` yields NaN for `?x=abc`, and NaN used to reach SQL
- * `LIMIT/OFFSET` and date math, turning a typo into a 500. Clamp instead.
+ * `Number(req.query.x)` yields NaN for `?x=abc` and 0 for `?x=`, and NaN used to
+ * reach SQL `LIMIT/OFFSET` and date math, turning a typo into a 500. Clamp instead.
  */
 function intParam(raw: unknown, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw === null || raw === "" || typeof raw === "boolean") return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(value)));
@@ -472,237 +451,7 @@ app.post("/api/outbox/:id/reject", (req, res) => {
   res.json({ ok: true, message: updated });
 });
 
-app.get("/api/memory", (_req, res) => {
-  const raw = readProfile(store);
-  res.json({
-    ok: true,
-    memory: {
-      root: memoryRoot(store),
-      raw,
-      dimensions: PROFILE_DIMENSIONS,
-      entries: parseProfileEntries(raw),
-    },
-  });
-});
-
-app.post("/api/memory/append", (req, res) => {
-  const dimension = String(req.body?.dimension ?? "") as ProfileDimension;
-  const content = typeof req.body?.content === "string" ? req.body.content : "";
-  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
-  try {
-    const raw = appendProfileEntry(store, dimension, content);
-    try {
-      recordMemoryItem(store, { content, dimension, layer: "semantic", sourceKind: "profile_sync", confidence: 0.85 });
-    } catch {
-      // keep USER.md write authoritative
-    }
-    res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
-  } catch (error) {
-    fail(res, 400, "memory_append_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.patch("/api/memory/entry", (req, res) => {
-  const dimension = String(req.body?.dimension ?? "") as ProfileDimension;
-  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
-  const line = Number(req.body?.line);
-  const text = typeof req.body?.text === "string" ? req.body.text : "";
-  try {
-    const before = parseProfileEntries(readProfile(store));
-    const raw = updateProfileEntry(store, dimension, line, text);
-    const after = parseProfileEntries(raw);
-    try {
-      syncProfileDiffToMemoryRsi(store, before, after);
-    } catch {
-      // keep USER.md write authoritative
-    }
-    res.json({ ok: true, raw, entries: after });
-  } catch (error) {
-    fail(res, 400, "memory_update_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.delete("/api/memory/entry", (req, res) => {
-  const dimension = String(req.query.dimension ?? "") as ProfileDimension;
-  if (!PROFILE_DIMENSIONS.some((item) => item.id === dimension)) return fail(res, 400, "bad_dimension", "未知的画像维度");
-  const line = Number(req.query.line);
-  try {
-    const before = parseProfileEntries(readProfile(store));
-    const raw = deleteProfileEntry(store, dimension, line);
-    const after = parseProfileEntries(raw);
-    try {
-      syncProfileDiffToMemoryRsi(store, before, after);
-    } catch {
-      // keep USER.md write authoritative
-    }
-    res.json({ ok: true, raw, entries: after });
-  } catch (error) {
-    fail(res, 400, "memory_delete_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.get("/api/memory/revisions", (_req, res) => {
-  res.json({ ok: true, revisions: listProfileRevisions(store) });
-});
-
-app.get("/api/memory/journal", (req, res) => {
-  const date = typeof req.query.date === "string" && req.query.date.trim() ? req.query.date.trim() : undefined;
-  try {
-    const journal = readHistoryJournal(store, date);
-    res.json({ ok: true, ...journal, dates: listHistoryJournals(store) });
-  } catch (error) {
-    fail(res, 400, "bad_date", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.post("/api/memory/revisions/:name/restore", (req, res) => {
-  try {
-    const before = parseProfileEntries(readProfile(store));
-    const raw = restoreProfileRevision(store, req.params.name);
-    const after = parseProfileEntries(raw);
-    try {
-      syncProfileDiffToMemoryRsi(store, before, after);
-    } catch {
-      // keep USER.md write authoritative
-    }
-    res.json({ ok: true, raw, entries: after });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    fail(res, /不存在|ENOENT/.test(message) ? 404 : 400, "memory_restore_failed", message);
-  }
-});
-
-app.put("/api/memory", (req, res) => {
-  const raw = typeof req.body?.raw === "string" ? req.body.raw : undefined;
-  if (raw === undefined) return fail(res, 400, "bad_request", "需要 raw 文本");
-  try {
-    const before = parseProfileEntries(readProfile(store));
-    writeProfile(store, raw);
-    const after = parseProfileEntries(readProfile(store));
-    try {
-      syncProfileDiffToMemoryRsi(store, before, after);
-    } catch {
-      // keep USER.md write authoritative
-    }
-    res.json({ ok: true, entries: after });
-  } catch (error) {
-    fail(res, 400, "memory_write_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-// --------------------------------------------------------------- memory RSI
-
-app.get("/api/memory/rsi", (req, res) => {
-  const layer = typeof req.query.layer === "string" && ["episodic", "semantic", "core"].includes(req.query.layer)
-    ? (req.query.layer as MemoryLayer)
-    : undefined;
-  const status = typeof req.query.status === "string" && ["active", "superseded", "archived"].includes(req.query.status)
-    ? (req.query.status as MemoryStatus)
-    : "active";
-  const limit = Number(req.query.limit ?? 60);
-  res.json({
-    ok: true,
-    stats: memoryRsiStats(store),
-    items: listMemoryItems(store, { layer, status, limit: Number.isFinite(limit) ? limit : 60 }),
-  });
-});
-
-const VALID_MEMORY_SOURCE_KINDS = new Set([
-  "observation",
-  "user_correction",
-  "chat_conclusion",
-  "task_result",
-  "bookmark",
-  "consolidation",
-  "profile_sync",
-]);
-const VALID_MEMORY_MATCH_KINDS = new Set(["exact_boundary", "exact_entity", "hybrid", "semantic"]);
-
-app.post("/api/memory/rsi/record", (req, res) => {
-  const body = req.body ?? {};
-  const content = typeof body.content === "string" ? body.content : "";
-  if (!content.trim()) return fail(res, 400, "bad_request", "需要 content");
-  const rawSourceKind = typeof body.sourceKind === "string" ? body.sourceKind.trim() : "";
-  if (rawSourceKind && !VALID_MEMORY_SOURCE_KINDS.has(rawSourceKind)) {
-    return fail(res, 400, "bad_source_kind", `不支持的 sourceKind：${rawSourceKind}`);
-  }
-  const parsedConfidence = body.confidence !== undefined ? Number(body.confidence) : undefined;
-  const parsedSalience = body.salience !== undefined ? Number(body.salience) : undefined;
-  try {
-    const result = recordMemoryItem(store, {
-      content,
-      dimension: typeof body.dimension === "string" ? (body.dimension as ProfileDimension) : undefined,
-      layer: typeof body.layer === "string" ? (body.layer as MemoryLayer) : undefined,
-      entityKeys: Array.isArray(body.entityKeys) ? body.entityKeys.map(String) : undefined,
-      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
-      sourceKind: rawSourceKind ? (rawSourceKind as MemorySourceKind) : undefined,
-      monitorId: typeof body.monitorId === "string" ? body.monitorId : undefined,
-      confidence: parsedConfidence !== undefined && Number.isFinite(parsedConfidence) ? parsedConfidence : undefined,
-      salience: parsedSalience !== undefined && Number.isFinite(parsedSalience) ? parsedSalience : undefined,
-      pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
-      contradicts: typeof body.contradicts === "boolean" ? body.contradicts : undefined,
-    });
-    res.json({ ok: true, ...result, stats: memoryRsiStats(store) });
-  } catch (error) {
-    fail(res, 400, "memory_rsi_record_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.post("/api/memory/rsi/recall", (req, res) => {
-  const body = req.body ?? {};
-  const query = typeof body.query === "string" ? body.query : "";
-  const limit = body.limit !== undefined ? Number(body.limit) : 8;
-  try {
-    const result = recallMemories(store, {
-      query,
-      monitorId: typeof body.monitorId === "string" ? body.monitorId : undefined,
-      entityKeys: Array.isArray(body.entityKeys) ? body.entityKeys.map(String) : undefined,
-      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
-      limit: Number.isFinite(limit) ? limit : 8,
-      includeBoundaries: typeof body.includeBoundaries === "boolean" ? body.includeBoundaries : true,
-    });
-    res.json({ ok: true, ...result });
-  } catch (error) {
-    fail(res, 400, "memory_rsi_recall_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.post("/api/memory/rsi/feedback", (req, res) => {
-  const body = req.body ?? {};
-  const memoryId = typeof body.memoryId === "string" ? body.memoryId.trim() : "";
-  const signal = typeof body.signal === "string" ? body.signal : "";
-  if (!memoryId) return fail(res, 400, "bad_request", "需要 memoryId");
-  if (!["helpful", "irrelevant", "outdated", "contradicted"].includes(signal)) {
-    return fail(res, 400, "bad_signal", "signal 必须是 helpful / irrelevant / outdated / contradicted");
-  }
-  const rawMatchedVia = typeof body.matchedVia === "string" ? body.matchedVia.trim() : "";
-  if (rawMatchedVia && !VALID_MEMORY_MATCH_KINDS.has(rawMatchedVia)) {
-    return fail(res, 400, "bad_matched_via", `不支持的 matchedVia：${rawMatchedVia}`);
-  }
-  try {
-    const updated = recordMemoryFeedback(store, {
-      memoryId,
-      signal: signal as MemoryFeedbackSignal,
-      retrievalId: typeof body.retrievalId === "string" ? body.retrievalId : undefined,
-      note: typeof body.note === "string" ? body.note : undefined,
-      matchedVia: rawMatchedVia ? (rawMatchedVia as RecalledMemory["matchKind"]) : undefined,
-    });
-    res.json({ ok: true, ...updated, stats: memoryRsiStats(store) });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    fail(res, /找不到/.test(msg) ? 404 : 400, "memory_rsi_feedback_failed", msg);
-  }
-});
-
-app.post("/api/memory/rsi/consolidate", (req, res) => {
-  const syncToProfile = Boolean(req.body?.syncToProfile);
-  try {
-    const result = consolidateMemoryRsi(store, { syncToProfile });
-    res.json({ ok: true, result, stats: memoryRsiStats(store) });
-  } catch (error) {
-    fail(res, 400, "memory_rsi_consolidate_failed", error instanceof Error ? error.message : String(error));
-  }
-});
+registerMemoryRoutes(app, { store, fail, intParam });
 
 app.post("/api/settings", (req, res) => {
   const body = req.body ?? {};
@@ -888,140 +637,7 @@ app.post("/api/plugins/:id/sources", (req, res) => {
   });
 });
 
-// ---------------------------------------------------------------- feishu
-
-app.get("/api/feishu/status", (_req, res) => {
-  res.json({ ok: true, status: runtime.feishu.status() });
-});
-
-// ------------------------------------------------------------------ owner
-
-app.get("/api/owner", (_req, res) => {
-  res.json({ ok: true, owner: store.owner, account: store.account, settings: publicSettings() });
-});
-
-app.post("/api/owner", (req, res) => {
-  const body = req.body ?? {};
-  const patch: Record<string, unknown> = {};
-  if (typeof body.name === "string") patch.name = cleanOwnerName(body.name);
-  if (typeof body.timezone === "string") patch.timezone = body.timezone.trim().slice(0, 60);
-  if (Array.isArray(body.aliases)) {
-    patch.aliases = body.aliases
-      .filter((item: unknown) => typeof item === "string")
-      .map((item: string) => item.trim())
-      .filter(Boolean)
-      .slice(0, 5);
-  }
-  if (typeof body.feishuOpenId === "string") {
-    const openId = body.feishuOpenId.trim();
-    if (openId && !/^ou_[A-Za-z0-9]+$/.test(openId)) {
-      fail(res, 400, "bad_request", "飞书 open_id 形如 ou_xxx，可以用设置页的「认领最近发言人」自动填入");
-      return;
-    }
-    if (openId) {
-      // A claim, not a proof: verified stays false until the code round-trip.
-      const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 40) : undefined;
-      store.bindIdentity({
-        kind: "feishu",
-        id: openId,
-        ...(displayName ? { displayName } : {}),
-        verified: false,
-        method: "claim",
-        at: new Date().toISOString(),
-      });
-    } else {
-      store.unbindIdentity("feishu");
-    }
-  }
-  const owner = store.setOwner(patch);
-  res.json({ ok: true, owner, account: store.account, settings: publicSettings() });
-});
-
-app.delete("/api/owner/binding", (req, res) => {
-  const kind = String(req.query.kind ?? "") as "feishu" | "email" | "wecom" | "slack";
-  if (!["feishu", "email", "wecom", "slack"].includes(kind)) {
-    fail(res, 400, "bad_request", "kind 必须是 feishu / email / wecom / slack");
-    return;
-  }
-  const id = typeof req.query.id === "string" ? req.query.id : undefined;
-  const owner = store.unbindIdentity(kind, id);
-  res.json({ ok: true, owner, settings: publicSettings() });
-});
-
-/**
- * Start a Feishu identity verification.
- *
- * The code is displayed here and must be sent back from the Feishu account being
- * claimed; the inbound watcher completes the binding (see feishu-service).
- */
-app.post("/api/owner/verify", (_req, res) => {
-  const pending = runtime.feishu.startVerification();
-  res.json({ ok: true, pending, status: runtime.feishu.status() });
-});
-
-app.get("/api/owner/verify", (_req, res) => {
-  res.json({ ok: true, pending: runtime.feishu.pendingVerification() ?? null, owner: store.owner });
-});
-
-app.delete("/api/owner/verify", (_req, res) => {
-  runtime.feishu.cancelVerification();
-  res.json({ ok: true });
-});
-
-/**
- * Identity card: what makes this owner *this owner*, portable to another machine.
- *
- * Deliberately excludes API keys and app secrets — those belong to the machine,
- * not the person.
- */
-app.get("/api/identity/export", (_req, res) => {
-  res.json({
-    ok: true,
-    card: {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      account: { userId: store.account.userId, username: store.account.username },
-      owner: store.owner,
-      profile: readProfile(store),
-    },
-  });
-});
-
-app.post("/api/identity/import", (req, res) => {
-  const card = req.body?.card ?? req.body;
-  if (!card || typeof card !== "object" || Number(card.version) !== 1) {
-    fail(res, 400, "bad_request", "不是有效的身份卡（需要 version: 1）");
-    return;
-  }
-  const shouldImportProfile =
-    req.body?.includeProfile === true && typeof card.profile === "string" && Boolean(card.profile.trim());
-  if (shouldImportProfile) {
-    // Validate and write profile before mutating owner so an invalid card never half-applies.
-    const before = parseProfileEntries(readProfile(store));
-    try {
-      writeProfile(store, card.profile);
-    } catch (error) {
-      fail(res, 400, "invalid_profile", error instanceof Error ? error.message : String(error));
-      return;
-    }
-    const after = parseProfileEntries(readProfile(store));
-    try {
-      // Reconcile full diff so removed facts from the previous USER.md are archived instead of lingering as active ghosts.
-      syncProfileDiffToMemoryRsi(store, before, after);
-    } catch {
-      // Memory RSI seeding is best-effort.
-    }
-  }
-  const ownerPatch = typeof card.owner === "object" && card.owner ? (card.owner as Record<string, unknown>) : {};
-  const owner = store.setOwner({
-    ...(typeof ownerPatch.name === "string" ? { name: ownerPatch.name } : {}),
-    ...(typeof ownerPatch.timezone === "string" ? { timezone: ownerPatch.timezone } : {}),
-    ...(Array.isArray(ownerPatch.aliases) ? { aliases: ownerPatch.aliases.filter((item: unknown) => typeof item === "string") } : {}),
-    ...(Array.isArray(ownerPatch.bindings) ? { bindings: ownerPatch.bindings as OwnerProfile["bindings"] } : {}),
-    onboardedAt: new Date().toISOString(),
-  });
-  res.json({ ok: true, owner, account: store.account, settings: publicSettings() });
-});
+registerFeishuOwnerRoutes(app, { store, runtime, fail, publicSettings });
 
 /**
  * The onboarding interview, as a conversation.
@@ -1145,83 +761,6 @@ app.post("/api/onboarding", (req, res) => {
     monitor: createdMonitor ? { id: createdMonitor.id, name: createdMonitor.name } : null,
     settings: publicSettings(),
   });
-});
-
-app.post("/api/feishu/config", (req, res) => {
-  const body = req.body ?? {};
-  const patch: Record<string, unknown> = {};
-  if (typeof body.appId === "string") patch.appId = body.appId.trim();
-  if (typeof body.appSecret === "string" && body.appSecret.trim()) patch.appSecret = body.appSecret.trim();
-  if (typeof body.defaultChatId === "string") patch.defaultChatId = body.defaultChatId.trim();
-  if (typeof body.watchEnabled === "boolean") patch.watchEnabled = body.watchEnabled;
-  if (typeof body.includeSelf === "boolean") patch.includeSelf = body.includeSelf;
-  if (body.pollMs !== undefined && body.pollMs !== null && String(body.pollMs).trim() !== "") {
-    const pollMs = Number(body.pollMs);
-    if (Number.isFinite(pollMs)) patch.pollMs = Math.max(5_000, Math.min(600_000, Math.round(pollMs)));
-  }
-  if (body.mode === "auto" || body.mode === "ws" || body.mode === "poll") patch.mode = body.mode;
-  if (Array.isArray(body.watchChats)) {
-    patch.watchChats = body.watchChats.filter((item: unknown) => typeof item === "string");
-  }
-  if (!Object.keys(patch).length) {
-    fail(res, 400, "bad_request", "没有可保存的字段");
-    return;
-  }
-  try {
-    runtime.applyFeishuConfig(patch);
-    res.json({ ok: true, status: runtime.feishu.status() });
-  } catch (error) {
-    fail(res, 400, "feishu_config_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.post("/api/feishu/test", async (_req, res) => {
-  const result = await runtime.feishu.test();
-  res.json({ ...result, ok: result.ok, status: runtime.feishu.status() });
-});
-
-app.post("/api/feishu/diagnose", async (_req, res) => {
-  res.json({ ok: true, diagnosis: await runtime.feishu.diagnose() });
-});
-
-app.get("/api/feishu/chats", async (_req, res) => {
-  try {
-    const chats = await runtime.feishu.listChats();
-    res.json({ ok: true, chats });
-  } catch (error) {
-    fail(res, 400, "feishu_chats_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-/** Pull the watcher forward instead of waiting for its next interval. */
-app.post("/api/feishu/poll", async (_req, res) => {
-  try {
-    const result = await runtime.feishu.pollOnce();
-    res.json({ ok: true, ...result, status: runtime.feishu.status() });
-  } catch (error) {
-    fail(res, 400, "feishu_poll_failed", error instanceof Error ? error.message : String(error));
-  }
-});
-
-app.post("/api/feishu/send", async (req, res) => {
-  const text = String(req.body?.text ?? "").trim();
-  const chatId = typeof req.body?.chatId === "string" ? req.body.chatId.trim() : undefined;
-  const replyTo = typeof req.body?.replyToMessageId === "string" ? req.body.replyToMessageId.trim() : "";
-  if (!text) {
-    fail(res, 400, "bad_request", "需要 text");
-    return;
-  }
-  try {
-    if (replyTo) {
-      const result = await runtime.feishu.replyToMessage(replyTo, text);
-      res.json({ ok: true, messageId: result.messageId, replyTo });
-      return;
-    }
-    const result = await runtime.feishu.sendText(chatId, text);
-    res.json({ ok: true, ...result });
-  } catch (error) {
-    fail(res, 400, "feishu_send_failed", error instanceof Error ? error.message : String(error));
-  }
 });
 
 app.get("/api/search", (req, res) => {

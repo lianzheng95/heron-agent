@@ -158,6 +158,20 @@ export function resolveContainedPath(rootDir: string, candidatePath: string): st
   }
 }
 
+function decodeUtf8SafeTruncated(buf: Buffer, truncated: boolean): string {
+  if (!truncated || buf.length === 0) return buf.toString("utf8");
+  // Drop up to 3 trailing bytes of a split multi-byte UTF-8 codepoint so CJK text never ends with U+FFFD.
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  for (let trim = 0; trim <= 3 && buf.length > trim; trim += 1) {
+    try {
+      return decoder.decode(buf.subarray(0, buf.length - trim));
+    } catch {
+      continue;
+    }
+  }
+  return buf.toString("utf8");
+}
+
 /** Read a Response body up to `maxBytes` UTF-8 bytes so huge payloads cannot OOM the process. */
 export async function readBoundedResponseText(
   response: Response,
@@ -167,7 +181,7 @@ export async function readBoundedResponseText(
     const raw = await response.text();
     const buf = Buffer.from(raw, "utf8");
     if (buf.length <= maxBytes) return { text: raw, truncated: false };
-    return { text: buf.subarray(0, maxBytes).toString("utf8"), truncated: true };
+    return { text: decodeUtf8SafeTruncated(buf.subarray(0, maxBytes), true), truncated: true };
   }
 
   const reader = response.body.getReader();
@@ -194,7 +208,7 @@ export async function readBoundedResponseText(
   }
 
   const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-  return { text: merged.toString("utf8"), truncated };
+  return { text: decodeUtf8SafeTruncated(merged, truncated), truncated };
 }
 
 function stripCrossOriginHeaders(headers: Record<string, string>): Record<string, string> {

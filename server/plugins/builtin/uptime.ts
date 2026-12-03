@@ -98,8 +98,9 @@ export async function checkTlsCertificate(
   }
 
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_UPTIME_TIMEOUT_MS, 500, 30_000);
-  const now = options.now ?? new Date();
-  const port = parsed.port ? Number(parsed.port) : 443;
+  const now = options.now && Number.isFinite(options.now.getTime()) ? options.now : new Date();
+  const rawPort = parsed.port ? Number(parsed.port) : 443;
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 443;
 
   return new Promise<TlsCertInfo>((resolve) => {
     let settled = false;
@@ -195,7 +196,9 @@ export async function probeSiteUptime(
   }
 
   const expectedStatus =
-    params.expectedStatus === 0 ? 0 : clampInt(params.expectedStatus, 200, 100, 599);
+    params.expectedStatus === 0 || str(params.expectedStatus) === "0"
+      ? 0
+      : clampInt(params.expectedStatus, 200, 100, 599);
   const expectedKeyword = str(params.expectedKeyword);
   const maxLatencyMs = clampInt(params.maxLatencyMs, DEFAULT_MAX_LATENCY_MS, 100, 60_000);
   const certWarnDays = clampInt(params.certWarnDays, DEFAULT_CERT_WARN_DAYS, 1, 90);
@@ -203,7 +206,7 @@ export async function probeSiteUptime(
   const maxRetries = clampInt(options.maxRetries, 2, 0, 3);
   const doFetch = options.fetchImpl ?? fetch;
   const sleep = options.sleepImpl ?? defaultSleep;
-  const now = options.now ?? new Date();
+  const now = options.now && Number.isFinite(options.now.getTime()) ? options.now : new Date();
 
   let status: number | undefined;
   let bodyText = "";

@@ -203,21 +203,37 @@ function readBoundedUtf8(filePath: string, maxBytes = MAX_NOTE_BYTES): { text: s
       if (bytes <= 0) break;
       offset += bytes;
     }
+    const slice = buf.subarray(0, offset);
+    const truncated = stat.size > maxBytes;
+    let decoded = slice.toString("utf8");
+    if (truncated && slice.length > 0) {
+      const dec = new TextDecoder("utf-8", { fatal: true });
+      for (let trim = 0; trim <= 3 && slice.length > trim; trim += 1) {
+        try {
+          decoded = dec.decode(slice.subarray(0, slice.length - trim));
+          break;
+        } catch {
+          continue;
+        }
+      }
+    }
     return {
-      text: buf.subarray(0, offset).toString("utf8").replace(/^\uFEFF/, ""),
-      truncated: stat.size > maxBytes,
+      text: decoded.replace(/^\uFEFF/, ""),
+      truncated,
     };
   } finally {
     fs.closeSync(fd);
   }
 }
 
+const FORBIDDEN_FM_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function stripFrontmatter(raw: string): { frontmatter: Record<string, string | string[]>; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
-  if (!match) return { frontmatter: {}, body: raw };
+  if (!match) return { frontmatter: Object.create(null) as Record<string, string | string[]>, body: raw };
   const fmText = match[1];
   const body = raw.slice(match[0].length);
-  const frontmatter: Record<string, string | string[]> = {};
+  const frontmatter = Object.create(null) as Record<string, string | string[]>;
   let currentListKey: string | undefined;
 
   for (const line of fmText.split(/\r?\n/)) {
@@ -237,6 +253,10 @@ function stripFrontmatter(raw: string): { frontmatter: Record<string, string | s
       continue;
     }
     const key = kv[1].toLowerCase();
+    if (FORBIDDEN_FM_KEYS.has(key)) {
+      currentListKey = undefined;
+      continue;
+    }
     const val = kv[2].trim();
     if (!val) {
       currentListKey = key;

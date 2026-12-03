@@ -587,7 +587,7 @@ export function OpsModal({
                         void saveControls({
                           quietStart: controls.quietStart,
                           quietEnd: controls.quietEnd,
-                          dailyCostCapUsd: Number(controls.dailyCostCapUsd) || 0,
+                          dailyCostCapUsd: Math.max(0, Number(controls.dailyCostCapUsd) || 0),
                         })
                       }
                     >
@@ -783,7 +783,7 @@ export function OpsModal({
                                 autoFocus
                                 onChange={(event) => setEditing({ ...editing, text: event.target.value })}
                                 onKeyDown={(event) => {
-                                  if (event.key === "Enter") void saveMemoryEntry();
+                                  if (event.key === "Enter" && !event.nativeEvent.isComposing) void saveMemoryEntry();
                                   if (event.key === "Escape") setEditing(null);
                                 }}
                               />
@@ -817,7 +817,7 @@ export function OpsModal({
                         value={addDraft[dimension.id] ?? ""}
                         onChange={(event) => setAddDraft((current) => ({ ...current, [dimension.id]: event.target.value }))}
                         onKeyDown={(event) => {
-                          if (event.key === "Enter") void addMemoryEntry(dimension.id);
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) void addMemoryEntry(dimension.id);
                         }}
                         placeholder="添加一条长期事实…"
                       />
@@ -832,7 +832,12 @@ export function OpsModal({
                   </section>
                 );
               })}
-              <MemoryRsiPanel onProfileUpdated={() => void load()} />
+              <MemoryRsiPanel
+                onProfileUpdated={() => {
+                  void reloadMemory().catch(() => undefined);
+                  void load();
+                }}
+              />
               <details className="memory-raw">
                 <summary>历史版本（{revisions.length}）</summary>
                 {revisions.length === 0 && <p className="ops-muted">还没有可恢复的快照。</p>}

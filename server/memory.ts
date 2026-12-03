@@ -644,7 +644,20 @@ export function appendHistoryJournal(store: Store, entry: HistoryJournalEntry): 
 
 export function readHistoryJournal(store: Store, date?: string): { date: string; content: string; file: string } {
   const day = (date ?? localJournalDay(new Date())).trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("日期格式应为 YYYY-MM-DD");
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) throw new Error("日期格式应为 YYYY-MM-DD");
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const dayNum = Number(match[3]);
+  const check = new Date(year, month - 1, dayNum);
+  if (
+    Number.isNaN(check.getTime()) ||
+    check.getFullYear() !== year ||
+    check.getMonth() !== month - 1 ||
+    check.getDate() !== dayNum
+  ) {
+    throw new Error("日期无效，请提供合法的 YYYY-MM-DD 日期");
+  }
   const file = path.join(journalDir(store), `${day}.md`);
   return { date: day, content: readMemoryFile(store, file), file };
 }

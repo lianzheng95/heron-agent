@@ -313,6 +313,9 @@ function PluginCard({
     }
   }, [fieldsSignature, plugin]);
   useEffect(() => {
+    if (!plugin.enabled) setSourceOpen(false);
+  }, [plugin.enabled]);
+  useEffect(() => {
     const types = plugin.source?.types ?? [];
     if (types.length && !types.some((t) => t === sourceType)) {
       setSourceType(types[0]);
@@ -498,6 +501,7 @@ function PluginCard({
             disabled={busy !== "" || !plugin.enabled}
             title={plugin.enabled ? "添加一个来源实例" : "先启用插件才能添加来源"}
             onClick={() => {
+              setError("");
               setSourceOpen((current) => {
                 if (!current) {
                   // A fresh source gets its own callback URL; drop the old one.

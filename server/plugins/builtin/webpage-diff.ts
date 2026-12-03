@@ -17,6 +17,7 @@ import {
   clampInt,
   defaultSleep,
   fetchWithSafeRedirects,
+  readBoundedResponseText,
   str,
   stripHtmlTags,
   toolFail,
@@ -189,6 +190,7 @@ export function webpageDiffExternalId(url: string, fingerprintText: string): {
  * two text snapshots.
  */
 export function computeTextDiff(prevText: string, nextText: string, maxDiffLines = 30): string {
+  const limit = clampInt(maxDiffLines, 30, 1, 200);
   const prevLines = prevText
     .split(/\n+/)
     .map((l) => l.trim())
@@ -230,7 +232,7 @@ export function computeTextDiff(prevText: string, nextText: string, maxDiffLines
         diffLines.push(`- ${prevLines[i]}`);
         i += 1;
       }
-      if (diffLines.length >= maxDiffLines) break;
+      if (diffLines.length >= limit) break;
     }
   } else {
     const prevSet = new Set(prevLines);
@@ -238,55 +240,17 @@ export function computeTextDiff(prevText: string, nextText: string, maxDiffLines
     for (const line of prevLines) {
       if (!nextSet.has(line)) {
         diffLines.push(`- ${line}`);
-        if (diffLines.length >= maxDiffLines) break;
+        if (diffLines.length >= limit) break;
       }
     }
     for (const line of nextLines) {
-      if (!prevSet.has(line) && diffLines.length < maxDiffLines) {
+      if (!prevSet.has(line) && diffLines.length < limit) {
         diffLines.push(`+ ${line}`);
       }
     }
   }
 
   return diffLines.join("\n");
-}
-
-async function readBoundedResponseText(
-  response: Response,
-  maxBytes: number,
-): Promise<{ text: string; truncated: boolean }> {
-  if (!response.body || typeof response.body.getReader !== "function") {
-    const raw = await response.text();
-    const buf = Buffer.from(raw, "utf8");
-    if (buf.length <= maxBytes) return { text: raw, truncated: false };
-    return { text: buf.subarray(0, maxBytes).toString("utf8"), truncated: true };
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let truncated = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      if (total + value.byteLength > maxBytes) {
-        const remaining = maxBytes - total;
-        if (remaining > 0) chunks.push(value.subarray(0, remaining));
-        truncated = true;
-        await reader.cancel().catch(() => undefined);
-        break;
-      }
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-  return { text: merged.toString("utf8"), truncated };
 }
 
 /**
@@ -437,7 +401,16 @@ export async function fetchWebpageDiffSourceItems(
   );
 
   if (snapshot.notModified) return [];
-  if (previous && previous.contentHash === snapshot.contentHash) return [];
+  if (previous && previous.contentHash === snapshot.contentHash) {
+    // Refresh cached conditional validators so subsequent polls can hit 304 Not Modified.
+    setCachedSnapshot(cacheKey, {
+      ...previous,
+      etag: snapshot.etag ?? previous.etag,
+      lastModified: snapshot.lastModified ?? previous.lastModified,
+      checkedAt: new Date().toISOString(),
+    });
+    return [];
+  }
 
   const diff = previous ? computeTextDiff(previous.text, snapshot.text, 24) : "";
   setCachedSnapshot(cacheKey, {
