@@ -142,10 +142,6 @@ function decodeArchiveBytes(bytes: Uint8Array): string {
   }
 }
 
-function snapshotLine(line: string, max = 200): string {
-  return line.replace(/\s+/g, " ").trim().slice(0, max);
-}
-
 function previewOf(messages: WechatMessage[]): string {
   const first = messages.find((message) => message.text.trim().length > 0);
   if (!first) return "";

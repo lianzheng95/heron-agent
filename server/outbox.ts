@@ -5,6 +5,7 @@ import { safePostJson } from "./net.js";
 import { DEFAULT_MONITOR_OUTPUT } from "./store.js";
 import type { Store } from "./store.js";
 import type { OutboxRecord, Task } from "./types.js";
+import { USER_AGENT } from "./version.js";
 
 function parseEnvMs(raw: string | undefined, fallback: number, min: number): number {
   if (raw === undefined || raw.trim() === "") return Math.max(min, fallback);
@@ -104,7 +105,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
         // Injected transport (tests): the caller owns the trust boundary.
         const response = await doFetch(message.target, {
           method: "POST",
-          headers: { "content-type": "application/json", "user-agent": "Heron/0.0.3" },
+          headers: { "content-type": "application/json", "user-agent": USER_AGENT },
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
         });

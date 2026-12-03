@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_HF_BASE = "https://huggingface.co";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -146,7 +147,7 @@ export async function hfRequestJson<T>(
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 60_000);
   const headers: Record<string, string> = {
     accept: "application/json",
-    "user-agent": "heron-agent/0.7",
+    "user-agent": USER_AGENT,
   };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
 

@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_NOTION_API_BASE = "https://api.notion.com";
 const NOTION_VERSION = "2022-06-28";
@@ -275,7 +276,7 @@ export async function notionRequestJson<T>(
     accept: "application/json",
     authorization: `Bearer ${options.token}`,
     "notion-version": NOTION_VERSION,
-    "user-agent": "heron-agent/0.7",
+    "user-agent": USER_AGENT,
   };
   if (options.body !== undefined) headers["content-type"] = "application/json";
 

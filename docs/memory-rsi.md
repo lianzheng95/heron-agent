@@ -1,6 +1,6 @@
 # Heron Memory RSI（递归自优化记忆）架构设计
 
-> 状态：已落地实现于 `server/memory-rsi.ts`（SQLite Schema v14）并接入 `memoryPack` 与控制面 API。
+> 状态：已落地实现于 `server/memory-rsi.ts`（SQLite Schema v14 引入，当前 schema v15）并接入 `memoryPack` 与控制面 API。
 
 ## 1. 设计目标
 

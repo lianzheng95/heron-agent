@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Db } from "./db.js";
 import { nowIso, uid } from "./clock.js";
-import { MAX_PENDING_ITEMS, defaultVolumePolicy, normalizeVolumePolicy } from "./volume.js";
+import { MAX_PENDING_ITEMS, normalizeVolumePolicy } from "./volume.js";
 import { defaultModel, defaultProvider, getProvider, hasProviderEnv } from "./providers.js";
 import { appendIntentLine } from "./intent-note.js";
 import { nextOccurrence, parseFrequency, parseTimeOfDay } from "./schedules.js";

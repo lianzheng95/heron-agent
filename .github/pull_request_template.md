@@ -12,8 +12,7 @@
 - [ ] `npm run typecheck`
 - [ ] `npm test` (new or updated tests cover this)
 - [ ] `npm run build`
-- [ ] `npm run ui:smoke` for UI changes
-- [ ] Documentation updated (README.md + README.zh.md; CHANGELOG.md for a release, docs/releases.zh.md when there is something to explain)
+- [ ] Documentation updated (README.md + README.en.md; docs/CHANGELOG.md for a release)
 
 ## Risk
 

@@ -335,7 +335,7 @@ export function MonitorsModal({
           </div>
 
           <div className="form-card">
-            <div className="form-title">新建监督任务</div>
+            <div className="form-title">新建关注任务</div>
             <div className="form-hint">
               写清楚“关注什么、怎么判断、结果要什么样子”。默认有新内容就分析，每次最多 5 条；每条结果约 $0.003，每次条数随时可以改。
             </div>

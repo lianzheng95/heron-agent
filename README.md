@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-803%20Passing-15803d?style=flat-square" alt="803 Tests Passing" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-808%20Passing-15803d?style=flat-square" alt="808 Tests Passing" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -39,7 +39,7 @@
 - **46 个热插拔信息源与工具插件**：覆盖邮箱、飞书、钉钉、企微、GitHub、Obsidian、Notion、语雀、高德地图、arXiv、账单与健康数据，界面内一键启停与连接测试，**零脆弱爬虫、零封号风险**。
 - **越用越懂你的 4 层 Memory RSI**：融合精确规则匹配与双语语义检索，自动去重合并、纠错覆写、艾宾浩斯遗忘与权重自调优。
 - **全链路溯源与简报沉淀**：严格遵循 `对话 → 任务（收件箱 / 处理结果）→ 简报（日报 / 周报）→ 收藏` 闭环，每条任务、结果与记忆均持久化来源标签，一键回溯上游。
-- **完全本地优先**：单机 SQLite（WAL）存储，服务仅绑定 `127.0.0.1`，密钥仅留存本地 `config.json`，支持预算上限、静音时段与外发前人工审批。
+- **完全本地优先**：单机 SQLite（WAL）存储，服务仅绑定 `127.0.0.1`，密钥仅留存本地 `data/users/<name>/config.json`，支持预算上限、静音时段与外发前人工审批。
 
 ---
 
@@ -133,7 +133,7 @@ npm start
 启动后在浏览器打开 **http://127.0.0.1:8787**：
 
 1. 输入一个本地用户名即可开始（多用户本地目录隔离，无云端账号依赖）。
-2. 在左侧栏 **系统 → 设置** 中填写你的模型 API Key（支持 DeepSeek、Anthropic、OpenAI、Google Gemini、OpenRouter 等；也可先开启「演示模式」零成本体验）。
+2. 在左侧栏 **系统 → 设置** 中填写你的模型 API Key（支持 DeepSeek 与 Anthropic；也可先开启「演示模式」零成本体验）。
 3. 在左侧栏 **Agent 能力 → 插件** 中按需启用信息源或工具，点击「测试连接」即刻生效。
 
 ### 3. 7×24 后台常驻运行（可选）
@@ -180,7 +180,7 @@ npm run tray
 ## 隐私与安全
 
 - **仅本地监听**：默认绑定 `127.0.0.1:8787`，无遥测上报、无第三方云端托管。
-- **密钥隔离**：API Key 与插件凭证仅存于本地 `config.json`（已纳入 `.gitignore`），永不写入 SQLite，也不会下发给隔离 Worker 进程。
+- **密钥隔离**：API Key 与插件凭证仅存于本地 `data/users/<name>/config.json`（已纳入 `.gitignore`），永不写入 SQLite，也不会下发给隔离 Worker 进程。
 - **多层边界防护**：内置公网 SSRF 防护（`server/net.ts`）、本地目录 `realpathSync` 越界阻断、单次运行步数/费用/时长预算守卫，以及外发前人工审批机制。
 
 ---

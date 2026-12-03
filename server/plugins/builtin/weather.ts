@@ -3,6 +3,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_FORECAST_API_BASE = "https://api.open-meteo.com";
 export const DEFAULT_GEOCODING_API_BASE = "https://geocoding-api.open-meteo.com";
@@ -182,7 +183,7 @@ export async function weatherRequestJson<T>(url: string, options: WeatherFetchOp
     try {
       const { response } = await fetchWithSafeRedirects(url, {
         method: "GET",
-        headers: { accept: "application/json", "user-agent": "heron-agent/0.7" },
+        headers: { accept: "application/json", "user-agent": USER_AGENT },
         timeoutMs,
         providerLabel: "气象接口",
         fetchImpl: doFetch,

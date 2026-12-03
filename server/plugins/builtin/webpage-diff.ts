@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import type { Source, SourceItem } from "../../types.js";
+import { USER_AGENT } from "../../version.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
 import {
   DEFAULT_PLUGIN_MAX_RETRIES,
@@ -26,7 +27,7 @@ import {
 
 export const MAX_WEBPAGE_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 200;
-const DEFAULT_USER_AGENT = "heron-agent/0.7.0 (webpage-diff monitor)";
+const DEFAULT_USER_AGENT = `${USER_AGENT} (webpage-diff monitor)`;
 
 export interface WebpageFetchOptions {
   userAgent?: string;

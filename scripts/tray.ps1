@@ -1,5 +1,5 @@
-param(
-  [int]$Port = 8787,
+﻿param(
+  [int]$Port = 0,
   [switch]$SelfTest
 )
 
@@ -8,6 +8,7 @@ param(
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+if ($Port -le 0) { $Port = if ($env:PORT) { [int]$env:PORT } else { 8787 } }
 $url = "http://127.0.0.1:$Port"
 $icon = New-Object System.Windows.Forms.NotifyIcon
 $appIcon = Join-Path $PSScriptRoot "..\assets\brand\heron.ico"

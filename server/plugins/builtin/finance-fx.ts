@@ -3,6 +3,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_FX_API_BASE = "https://api.frankfurter.dev/v1";
 export const DEFAULT_CRYPTO_API_BASE = "https://api.coingecko.com/api/v3";
@@ -216,7 +217,7 @@ export async function marketRequestJson<T>(
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 60_000);
   const headers: Record<string, string> = {
     accept: "application/json",
-    "user-agent": "heron-agent/0.7.0 (local personal agent)",
+    "user-agent": `${USER_AGENT} (local personal agent)`,
     ...options.headers,
   };
 

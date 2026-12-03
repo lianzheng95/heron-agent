@@ -3,6 +3,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects, readBoundedResponseText } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_YOUTUBE_BASE = "https://www.youtube.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -196,7 +197,7 @@ export async function youtubeFetchText(
         method: "GET",
         headers: {
           accept: "application/atom+xml, application/xml, text/xml, text/html;q=0.9",
-          "user-agent": "heron-agent/0.7",
+          "user-agent": USER_AGENT,
         },
         timeoutMs,
         providerLabel: "YouTube",

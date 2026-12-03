@@ -203,6 +203,9 @@ export function MonitorEditor({
     if (trimmedMax && (!Number.isFinite(maxSummaryChars!) || maxSummaryChars! < 1 || maxSummaryChars! > 4_000)) {
       return setError("摘要上限填 1-4000 之间的数字，或者留空。");
     }
+    if (tools.length === 0) {
+      return setError("至少选择一个工具；全部勾选表示不限制工具。");
+    }
     setBusy(true);
     setError("");
     try {

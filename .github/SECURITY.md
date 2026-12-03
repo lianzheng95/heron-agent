@@ -48,6 +48,7 @@ What the code does defend against, and where it lives:
 | Prompt injection from fetched content | Content treated as data; tool use is confined to the bundle; outbound delivery can require approval | `server/core.ts`, `server/gateway.ts` |
 | Runaway cost | Per-run step, cost and wall-clock budgets; only `finish_task` survives budget exhaustion | `server/budget.ts`, `server/task-worker.ts` |
 | Secret exposure | Keys stay in `.env` / per-user `config.json`; workers receive a whitelisted environment; source secrets are stripped from worker payloads | `server/worker-env.ts`, `server/runtime.ts` |
+| Runaway spend or noise | Global pause, quiet hours and a daily spend ceiling on top of per-run/per-monitor budgets | `server/runtime.ts`, `server/store.ts` |
 
 Known limitations, stated plainly:
 
@@ -58,5 +59,3 @@ Known limitations, stated plainly:
   not implemented.
 - Run traces contain the full prompt (including the profile) and model output for 30
   days by default.
-- There is no global pause, quiet hours or daily spend ceiling yet; only per-run and
-  per-monitor limits.

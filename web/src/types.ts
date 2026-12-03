@@ -213,7 +213,6 @@ export interface AppState {
   chatSessions: ChatSession[];
   chat: ChatMessage[];
   schedules: Schedule[];
-  settings: { provider: string; model: string };
 }
 
 export type ScheduleFrequency = "once" | "daily" | "weekdays" | "weekly";
@@ -284,7 +283,6 @@ export interface PublicSettings {
   provider: string;
   providerLabel: string;
   model: string;
-  demoMode: boolean;
   models: string[];
   providers: Array<{ id: string; label: string; models: string[] }>;
   paused?: boolean;
@@ -551,7 +549,6 @@ export interface Bootstrap {
     leaseTtlMs?: number;
     maxAttempts?: number;
     budget?: { maxSteps: number; maxCostUsd: number; maxRuntimeMs: number };
-    demoMode?: boolean;
   };
 }
 

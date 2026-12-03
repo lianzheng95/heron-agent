@@ -1756,7 +1756,8 @@ export class EvolutionService {
 
   /**
    * Always-on cadence guard. Launches the loop in the background so the
-   * control-plane tick keeps its ~15s rhythm instead of blocking for minutes.
+   * control-plane tick keeps its 2.5s default rhythm (WORKER_TICK_MS) instead of
+   * blocking for minutes.
    */
   async tick(config: Record<string, unknown>, now: Date): Promise<void> {
     this.lastConfig = normalizeEvolutionConfig(config);

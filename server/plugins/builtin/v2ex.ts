@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_V2EX_BASE = "https://www.v2ex.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -149,7 +150,7 @@ export async function v2exRequestJson<T>(
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 60_000);
   const headers: Record<string, string> = {
     accept: "application/json",
-    "user-agent": "heron-agent/0.7.0 (local personal agent)",
+    "user-agent": `${USER_AGENT} (local personal agent)`,
   };
   if (options.useBearerToken && options.token) {
     headers.authorization = `Bearer ${options.token}`;

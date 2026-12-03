@@ -104,7 +104,7 @@ export const examplePlugin: PluginManifest = {
 3. 加测试：纯解析函数单独测；`tests/plugins.test.ts` 的通用约束（工具不重名、来源归属、权限、提示词隔离）会自动覆盖新插件。
 4. `npm run typecheck && npm test`。
 
-**约束**：不要新增 npm 依赖；凭据只放插件配置（写进 `data/users/<name>/config.json`）；插件工具不要在 worker 进程里跑（worker 只通过网关请求）；所有对外网络请求走 `server/net.ts` 的 `safeFetchText` / `safePostUrl`。
+**约束**：不要新增 npm 依赖；凭据只放插件配置（写进 `data/users/<name>/config.json`）；插件工具不要在 worker 进程里跑（worker 只通过网关请求）；所有对外网络请求走 `server/plugins/http-kit.ts` 的 `pluginRequestText` / `pluginRequestJson`（统一 SSRF、超时与退避重试）。
 
 ## 5. 插件页（UI）
 

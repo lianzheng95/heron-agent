@@ -1,5 +1,5 @@
 import type { Monitor, MonitorOutput, SourceItem } from "./types.js";
-import { formatCostEstimate, formatVolumePolicy } from "./volume.js";
+import { formatCostEstimate } from "./volume.js";
 import { CHINESE_STYLE_RULES } from "./style.js";
 
 export interface MemoryPack {

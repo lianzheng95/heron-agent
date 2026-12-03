@@ -192,7 +192,32 @@ export function parseMonitorConfig(
     return { ok: false, error: "根节点必须是一个 JSON object。" };
   }
 
-  const object = value as Record<string, unknown>;
+  let object = value as Record<string, unknown>;
+  // The share button downloads a portable bundle (`{ version, monitor, sources }`).
+  // Accept it here too, mapping its source names onto this instance's sources, so
+  // a downloaded config can be pasted back without a separate import step.
+  if (object.monitor !== undefined) {
+    const bundleMonitor = object.monitor;
+    if (typeof bundleMonitor !== "object" || bundleMonitor === null || Array.isArray(bundleMonitor)) {
+      return { ok: false, error: "分享包的 monitor 字段必须是 JSON object。" };
+    }
+    const bundleSources = Array.isArray(object.sources) ? object.sources : [];
+    const sourceIds = bundleSources
+      .map((entry) =>
+        entry && typeof entry === "object" ? String((entry as Record<string, unknown>).name ?? "").trim() : "",
+      )
+      .filter(Boolean)
+      .map((name) => sources.find((source) => source.name === name)?.id)
+      .filter((id): id is string => Boolean(id));
+    object = {
+      ...(bundleMonitor as Record<string, unknown>),
+      id: current.id,
+      createdAt: current.createdAt,
+      enabled: current.enabled,
+      sourceIds: sourceIds.length ? sourceIds : current.sourceIds,
+    };
+  }
+
   const unknown = Object.keys(object).filter((key) => !ALLOWED_KEYS.has(key));
   if (unknown.length) {
     return { ok: false, error: `不支持的字段：${unknown.join(", ")}。` };

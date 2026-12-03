@@ -3,7 +3,7 @@
 > 状态：v0.5 规划基线 + v0.7 实现补充（见 §8）。
 > 范围：**只做 AI 信息流**。其他领域/工具在 v1 明确回复"未接入，暂时无法完成"。
 >
-> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 11 个插件、11 种来源类型、21 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
+> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 46 个插件、47 种来源类型、95 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
 
 本文件把 v1 的 Source、Tool、Permission 定义完整，作为实现与评审的基线。
 
@@ -36,7 +36,7 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 - **Source**：持续观测目标 + 连接配置。
 - **Tool**：模型可调用的能力；由插件提供，可被任意 Source 的 allowlist 引用。
-- **Monitor**：用户通过 Chat 创建的监督任务（intent + sourceIds + tools + 权限 + 输出）；控制面检测到 active monitor 后开始监控。
+- **Monitor**：用户通过 Chat 创建的关注任务（intent + sourceIds + tools + 权限 + 输出）；控制面检测到 active monitor 后开始监控。
 - **Task Item**：source 事件或用户请求进入队列后的一条工作；一个 source、一个问题、一个 session。
 - **Permission**：默认 deny；Source/Monitor 只能收紧，不能超过插件 manifest/全局策略。
 
@@ -82,7 +82,7 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 | `sources.list/get` | read | 查看 source 配置/工具 |
 | `sources.add/update/remove/test/pause/resume` | write | 配置 source |
 | `tools.list/get` | read | 查看工具目录 |
-| `monitors.create/update/pause/resume/remove/list/get` | write | 开启/管理监督任务 |
+| `monitors.create/update/pause/resume/remove/list/get` | write | 开启/管理关注任务 |
 | `tasks.list/get/add/cancel/retry` | read/write | 任务列表 |
 | `memory.read/write/search` | read/write | 用户偏好/画像 |
 | `send_message` | write | 回复用户 |
@@ -182,10 +182,10 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 完整清单与统计见 [`sources.md`](./sources.md)。要点：
 
-- **来源（插件）**：arXiv、RSS/Atom、日历 ICS、微信/企业微信（本地归档或推送）、支付宝账单 CSV；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件。
-- **工具（21 个）**：core 4（`remember` `notify_user` `read_file` `list_files`）、arXiv 1、日历 2、微信 2、支付宝 2、飞书 6、网页 2、引用/GitHub 2；外加 worker 内置 `finish_task`。
+- **来源（插件）**：46 个插件 / 47 种来源类型，完整清单见 [`sources.md`](./sources.md)；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件，轮询覆盖 arXiv、RSS/Atom、IMAP 邮箱、日历 ICS、GitHub 等。
+- **工具（95 个）**：完整清单见 [`sources.md`](./sources.md)；外加 worker 内置 `finish_task`。
 - **权限**：插件开关 + 工具级开关 + Monitor 收窄，三层取交集；所有调用经同一网关审计，被拒绝记为 `denied`。
 - **上下文隔离**：worker 只收到自己任务所属插件的工具 schema 与提示词片段。
 - **画像**：`memory/USER.md`；onboarding 与定时询问都写这里。
 - **常驻**：自进化（training-free RSI），默认开启，提案需用户确认。
-- **明确不支持**：个人微信/QQ 官方 API、IMAP 邮箱轮询、shell、通用日历写入、浏览器自动化、PDF/Office 解析。
+- **明确不支持**：个人微信/QQ 官方 API、shell、浏览器自动化、PDF/Office 解析。

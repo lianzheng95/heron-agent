@@ -7,17 +7,19 @@
  * clean exit or a stop signal shuts the supervisor down. Logs go to
  * logs/daemon.log, and the supervisor pid is written to logs/daemon.pid.
  */
+import "dotenv/config";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { decideRestart } from "../dist/server/supervisor.js";
 
 const root = process.cwd();
 const entry = path.join(root, "dist", "server", "index.js");
-if (!fs.existsSync(entry)) {
-  console.error("dist/server/index.js 不存在，请先运行 npm run build");
+const supervisorEntry = path.join(root, "dist", "server", "supervisor.js");
+if (!fs.existsSync(entry) || !fs.existsSync(supervisorEntry)) {
+  console.error("dist/server 不存在，请先运行 npm run build");
   process.exit(1);
 }
+const { decideRestart } = await import("../dist/server/supervisor.js");
 
 const port = Number(process.env.PORT || 8787);
 const dataDir = process.env.DATA_DIR || path.join(root, "data");

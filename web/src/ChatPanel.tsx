@@ -18,9 +18,9 @@ const COMPOSER_HINT = "让我盯什么，或者直接问…";
 /** Deterministic shortcuts: no model call, no tokens, always available. */
 export const SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "/status", description: "系统状态：队列、待审批、成本、来源健康" },
-  { name: "/monitors", description: "列出所有监督任务和它们的投递方式" },
-  { name: "/pause <名称>", description: "暂停某个监督任务" },
-  { name: "/resume <名称>", description: "重新启用某个监督任务" },
+  { name: "/monitors", description: "列出所有关注任务和它们的投递方式" },
+  { name: "/pause <名称>", description: "暂停某个关注任务" },
+  { name: "/resume <名称>", description: "重新启用某个关注任务" },
   { name: "/last", description: "最近 5 条结果" },
   { name: "/help", description: "查看全部指令" },
 ];

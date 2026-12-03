@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl, stripHtml } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_HN_API_BASE = "https://hn.algolia.com/api/v1";
 const HN_ITEM_URL = "https://news.ycombinator.com/item?id=";
@@ -113,7 +114,7 @@ export async function hnRequestJson<T>(
         method: "GET",
         headers: {
           accept: "application/json",
-          "user-agent": "heron-agent/0.7",
+          "user-agent": USER_AGENT,
         },
         timeoutMs,
         providerLabel: "Hacker News",

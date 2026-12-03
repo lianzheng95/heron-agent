@@ -6,6 +6,7 @@
  *   npm run desktop -- --tray  # also show the tray icon
  *   npm run desktop -- --dry-run
  */
+import "dotenv/config";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -64,7 +65,7 @@ try {
   app.unref();
   console.log(`Heron 已在独立窗口打开：${url}`);
   if (withTray) {
-    const tray = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(root, "scripts", "tray.ps1")], {
+    const tray = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(root, "scripts", "tray.ps1"), "-Port", String(port)], {
       detached: true,
       stdio: "ignore",
     });

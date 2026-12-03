@@ -82,6 +82,7 @@ import { displayNameFor } from "./identity.js";
 import { inQuietHours, startOfLocalDay } from "./schedules.js";
 import { workerEnv } from "./worker-env.js";
 import { SCHEMA_VERSION } from "./db.js";
+import { VERSION } from "./version.js";
 import type { ChatMessage, ChatToolTrace, RunRecord, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult, WorkerToolSpec } from "./types.js";
 
 function parseEnvNumber(raw: string | undefined, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -118,8 +119,6 @@ export function sanitizeSourceConfigForWorker<T extends Record<string, unknown>>
   }
   return safe;
 }
-
-export const VERSION = "0.7.0";
 
 type Emit = (event: Record<string, unknown>) => void;
 
@@ -206,15 +205,12 @@ export class Runtime {
   private stopping = false;
   private startedAt = 0;
   private lastPruneAt = 0;
-  private lastBackupDate = "";
   private backupDir: string;
   private autoBackup: boolean;
   private owner = `runtime:${process.pid}`;
   /** Task id → child process (undefined while a demo run is in flight). */
   private active = new Map<string, ChildProcess | undefined>();
   private chatAgents = new Map<string, Agent>();
-  private chatModel?: string;
-  private chatProvider?: string;
   private chatChain: Promise<void> = Promise.resolve();
 
   constructor(store: Store, options: RuntimeOptions = {}) {
@@ -1201,9 +1197,6 @@ export class Runtime {
    * Rebuilding is cheap; stale context is not.
    */
   private getChatAgent(sessionId: string, incoming?: string, precomputedRsi?: string): Agent {
-    const settings = this.store.getSettings();
-    this.chatModel = settings.model;
-    this.chatProvider = settings.provider;
     const recent = this.store
       .listChat(12, sessionId)
       .filter((message) => message.role !== "system")
@@ -1537,8 +1530,6 @@ export class Runtime {
 
   resetChat(): void {
     this.chatAgents.clear();
-    this.chatModel = undefined;
-    this.chatProvider = undefined;
   }
 
   private async demoChat(message: string, emit: Emit, sessionId?: string): Promise<void> {

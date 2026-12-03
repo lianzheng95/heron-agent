@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Monitor, Source } from "./types";
 import { deleteMonitor, cloneMonitor, downloadFile, getIntentHistory, replaceMonitor, restoreIntent, updateMonitor } from "./api";
 import type { IntentHistoryEntry } from "./types";
-import { formatCostEstimate, formatMonitorConfig, formatVolumePolicy, monitorConfigDocument, parseMonitorConfig } from "./monitor-config";
+import { formatCostEstimate, formatMonitorConfig, monitorConfigDocument, parseMonitorConfig } from "./monitor-config";
 import { JsonView } from "./JsonView";
 import { MonitorEditor } from "./MonitorEditor";
 import { diffWords } from "./intent-diff";

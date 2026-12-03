@@ -327,7 +327,6 @@ export async function saveSettings(input: {
   clearKey?: boolean;
   provider?: string;
   model?: string;
-  demoMode?: boolean;
 }): Promise<void> {
   await request("/api/settings", { method: "POST", body: JSON.stringify(input) });
 }

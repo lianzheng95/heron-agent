@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/Plugins-46%20Built--in%20%C2%B7%2095%20Tools-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4--Layer%20Hybrid-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-803%20Passing-15803d?style=flat-square" alt="803 Tests Passing" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-808%20Passing-15803d?style=flat-square" alt="808 Tests Passing" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -39,7 +39,7 @@ Instead of a stateless chat window or brittle cron scripts, Heron pairs a reside
 - **46 Hot-Pluggable Plugins (95 Tools)**: Mail (IMAP), Feishu, DingTalk, WeCom, Telegram, Slack, GitHub, Obsidian, Notion, Yuque, Todoist, TickTick, CalDAV, arXiv, Amap, finance, weather, and health — official APIs, open protocols, and offline archives only (zero brittle scrapers).
 - **4-Layer Memory RSI**: Combines deterministic exact matching (boundaries, entity keys, tags) with bilingual BM25 + semantic retrieval, automatic merge/superseding, Ebbinghaus decay, and online weight adaptation.
 - **End-to-End Provenance & Briefings**: Clean `Chat → Task (Inbox / Results) → Briefing (Daily / Weekly) → Saved` workflow with persisted provenance tags across SQLite, Memory RSI, and daily on-disk journals (`memory/journal/YYYY-MM-DD.md`).
-- **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
+- **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `data/users/<name>/config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
 
 ---
 
@@ -106,7 +106,7 @@ npm start
 
 Open **http://127.0.0.1:8787** in your browser:
 1. Choose any local username (isolated per-user local directory).
-2. Add your model API key in **Settings** (DeepSeek, Anthropic, OpenAI, Gemini, OpenRouter, etc., or try Demo Mode first).
+2. Add your model API key in **Settings** (DeepSeek or Anthropic, or try Demo Mode first).
 3. Enable & test any connector live on the **Plugins** page — no restart required.
 
 ### Optional 24/7 Background Daemon
@@ -114,6 +114,10 @@ Open **http://127.0.0.1:8787** in your browser:
 ```bash
 npm run daemon       # Start supervised background daemon
 npm run daemon:stop  # Stop daemon
+
+# Optional Windows autostart / tray
+npm run autostart:install
+npm run tray
 ```
 
 ---
@@ -124,6 +128,27 @@ npm run daemon:stop  # Stop daemon
 - **Daily Morning Schedule**: *"Every morning at 08:30, check my commute route, unread IMAP emails, and due tasks, and compile a concise morning briefing."*
 - **One-Off Background Task**: *"Read `https://example.com/post` and extract 3 concrete architecture takeaways."*
 - **Daily & Weekly Review**: Open **Briefings → Daily / Weekly** in the left rail (or ask *"Give me this week's report"* in chat) to review Mon–Sun output trends, source splits, bookmarked highlights, and clickable provenance links back to the originating task or conversation.
+
+---
+
+## Privacy & Security
+
+- **Local-only listener**: bound to `127.0.0.1:8787`, no telemetry, no third-party cloud hosting.
+- **Credential isolation**: API keys and plugin credentials live only in `data/users/<name>/config.json` (gitignored), never in SQLite, and are never forwarded to isolated worker processes.
+- **Layered guards**: public-URL SSRF protection (`server/net.ts`), `realpath`-based path containment, per-run step/cost/time budgets, and optional human approval before outbound delivery.
+
+---
+
+## Documentation
+
+| Doc | What it covers |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | Control plane / task plane design |
+| [`docs/sources.md`](docs/sources.md) | 46 built-in plugins and 95 tools |
+| [`docs/plugins.md`](docs/plugins.md) | Plugin SDK and custom plugin guide |
+| [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
+| [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
+| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |
 
 ---
 

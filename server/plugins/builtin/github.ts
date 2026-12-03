@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -165,7 +166,7 @@ export async function githubRequestJson<T>(
   const headers: Record<string, string> = {
     accept: "application/vnd.github+json",
     "x-github-api-version": "2022-11-28",
-    "user-agent": "heron-agent/0.7",
+    "user-agent": USER_AGENT,
   };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
 

@@ -2,6 +2,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { VERSION } from "../../version.js";
 
 export const DEFAULT_REDDIT_BASE = "https://www.reddit.com";
 export const REDDIT_OAUTH_BASE = "https://oauth.reddit.com";
@@ -150,7 +151,7 @@ export async function redditRequestJson<T>(
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 60_000);
   const headers: Record<string, string> = {
     accept: "application/json",
-    "user-agent": "desktop:heron-agent:v0.7.0 (local personal agent)",
+    "user-agent": `desktop:heron-agent:v${VERSION} (local personal agent)`,
   };
   if (options.oauthToken) headers.authorization = `Bearer ${options.oauthToken}`;
 

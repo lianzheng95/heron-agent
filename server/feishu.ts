@@ -367,10 +367,6 @@ export class FeishuClient {
     return this.options.now ? this.options.now() : Date.now();
   }
 
-  private async sleep(ms: number): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
   /** Tenant token, cached until just before it expires. */
   async tenantToken(force = false): Promise<string> {
     if (!force && this.tokenValue && this.now() < this.tokenExpiresAt) return this.tokenValue;

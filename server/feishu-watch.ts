@@ -12,7 +12,7 @@
  */
 import type { SourceItem } from "./types.js";
 import type { Store } from "./store.js";
-import type { FeishuChat, FeishuClient, FeishuMessage } from "./feishu.js";
+import type { FeishuChat, FeishuClient } from "./feishu.js";
 import { messageToItem } from "./feishu.js";
 import { bindingOf, displayNameFor } from "./identity.js";
 

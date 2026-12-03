@@ -3,6 +3,8 @@
 > 状态：设计基线（2026-11-25）+ v0.7 实现补充（见 §18）。工具与边界的当前实现见 [`capability-catalog.md`](./capability-catalog.md)；插件清单见 [`sources.md`](./sources.md)。
 > 核心模型：**控制面常驻，任务面由时间唤起；独立 worker + CapabilityBundle；Source 只定义来源与工具；Chat 创建 Monitor；Event Box 关联历史任务；L0 用户画像。**
 > v0.7 起：**能力全部插件化**（每个插件一个来源/通道/工具集/常驻循环，可热插拔）；worker 只拿到自己那条任务所用插件的工具与提示词；L0 画像文件为 `memory/USER.md`；新增「定时询问」与「自进化（training-free RSI）」。
+>
+> 说明：§1–§17 是 2026-11-25 的设计基线，其中 Electron / better-sqlite3 / pnpm / Vitest 等选型**未采纳**；当前实现是 Node 24 + Express + `node:sqlite` 的本地 Web 应用（多本地用户），以 §18、README 与 `package.json` 为准。
 
 ---
 
@@ -12,7 +14,7 @@
 
 - **控制面常驻**：持续观测 Sources、维护 Event Box、Monitor、工作队列、状态与权限。
 - **任务面短命**：Scheduler 按时间 tick 唤起 Task Runner Supervisor，为每条 Task Item 启动**独立 worker**；worker 只带自己的 CapabilityBundle，执行完退出。
-- **Source 只定义"从哪来 + 能用哪些工具"**；用户通过 **Chat 创建 Monitor（监督任务）**，由控制面检测到 active monitor 后开始监控。
+- **Source 只定义"从哪来 + 能用哪些工具"**；用户通过 **Chat 创建 Monitor（关注任务）**，由控制面检测到 active monitor 后开始监控。
 - **Event Box** 保存 source 事件与历史任务关联；执行时注入相关任务上下文。
 - **L0 用户画像**（USER.md）注入所有 session；每次任务后选择性更新。
 
@@ -20,11 +22,11 @@
 
 ## 1. 产品形态与首个场景
 
-- 单用户、本地优先、PC 桌面应用（Electron + React）。
+- 本地多用户、本地优先；产品形态是浏览器访问的本地 Web 应用（Node + Express + React/Vite），Windows 托盘与开机自启为可选脚本。
 - 应用可常驻托盘；控制面只为至少一个启用 Monitor 订阅的 source 观测，并调度属于启用 Monitor 的任务。
 - v1 UX：**Chat + 任务面板 + Sources 勾选/配置页 + Event Box**。
 - 每个 arXiv 查询、每个博客、每个会议都是独立 **Source**；Source 上配置可用 **Tools**。
-- 首个场景：**AI 信息流**。用户在 Chat 里创建监督任务（Monitor），例如"高引、有开源代码的 agent 论文"；系统持续产出 Task Item 与摘要。
+- 首个场景：**AI 信息流**。用户在 Chat 里创建关注任务（Monitor），例如"高引、有开源代码的 agent 论文"；系统持续产出 Task Item 与摘要。
 - **v1 只做信息流**：其他领域（邮件、日历、shell…）Chat 明确回复"未接入 source/工具，暂时无法完成"。
 
 ---
@@ -63,7 +65,7 @@
 | **Execution Worker** | 独立进程；一条 Task Item 的一次执行；只带 CapabilityBundle | 不是常驻 agent，不是 Source Task |
 | **Source** | 持续观测目标 + 连接 + 可用工具清单 | 不是任务规则 |
 | **Tool** | 模型可调用的能力（搜索/引用/代码/web） | 不是 Source 本身 |
-| **Monitor** | 用户通过 Chat 创建的监督任务：intent + sourceIds + tools + 权限 + 输出 | 不是写死在 Source 的 criteria |
+| **Monitor** | 用户通过 Chat 创建的关注任务：intent + sourceIds + tools + 权限 + 输出 | 不是写死在 Source 的 criteria |
 | **Event Box** | Source 发现的事件/条目；按 active Monitors 路由成 Task Item | 不是任务列表本身 |
 | **Task Item** | 一条 Event Box 事件或用户请求，带状态与结果 | 不是固定自动化 |
 | **Intent** | Monitor.intent / Chat 当前消息 / Memory 长期偏好 | 不是 Source 配置 |
@@ -78,20 +80,20 @@
 
 | 层 | 选择 |
 |---|---|
-| 桌面壳 | Electron（全 TypeScript；托盘/自启/通知/Keychain） |
-| 渲染层 | React + Vite + Tailwind + shadcn/ui + Radix + Lucide + Motion |
-| 语言 | TypeScript（strict）+ Node.js LTS |
-| 数据库 | SQLite（WAL）+ better-sqlite3 + Drizzle |
-| 校验 | Zod |
-| Monorepo | pnpm + Turborepo |
-| 模型 | Anthropic SDK（默认）+ OpenAI-compatible |
-| 日志 | pino |
-| 测试 | Vitest + Playwright（Electron） |
-| CLI | `ao` |
+| 运行形态 | 本地 Web 服务（Express 5，仅绑定 `127.0.0.1`）+ 浏览器 UI；托盘/自启为 PowerShell 脚本 |
+| 渲染层 | React 19 + Vite 7 + 手写 CSS（无 Tailwind/shadcn） |
+| 语言 | TypeScript strict + Node.js 24（内置 `node:sqlite`） |
+| 数据库 | SQLite（WAL，`node:sqlite`），无 ORM |
+| 校验 | 手写参数校验（无 Zod） |
+| 仓库 | 单包 npm（无 pnpm/Turborepo） |
+| 模型 | DeepSeek / Anthropic（`@earendil-works/pi-ai`） |
+| 日志 | 自研 JSON 行 logger（`server/logger.ts`） |
+| 测试 | `node:test`（808 个用例）+ 可选 Playwright UI smoke |
+| CLI | `npm run ...` 脚本（无 `ao`） |
 
 ---
 
-## 5. 进程与执行拓扑
+## 5. 进程与执行拓扑（设计基线）
 
 ```
 ┌────────────────────────── Electron ─────────────────────────────┐
@@ -230,7 +232,7 @@ Tool 是模型可调用的能力，由插件提供；Source 的 `tools.allow` �
 
 ## 8. Monitor 与 Event Box
 
-### 8.1 Monitor：Chat 开启的监督任务
+### 8.1 Monitor：Chat 开启的关注任务
 
 ```ts
 interface MonitorConfig {
@@ -263,7 +265,7 @@ interface MonitorConfig {
 - Monitor 由 Chat 通过 `monitors.create` 创建；写操作需审批 diff。
 - 控制面检测到 `status=active` 的 Monitor 后，订阅 `sourceIds`，开始监控。
 - 一个 Source 可被多个 Monitor 订阅（如"全部论文" + "高引+代码"），各自产出 Task Item。
-- Monitor 的 intent/tools 是用户此次监督任务的配置；不是 Source 的固定规则。
+- Monitor 的 intent/tools 是用户此次关注任务的配置；不是 Source 的固定规则。
 - `volume` 控制高频来源的处理节奏：`immediate` 每条处理；`rate_limited` 先排队，每隔 `minIntervalMinutes` 最多创建 `topK` 条；`maxTasksPerDay` 是硬成本上限。低流量来源天然不会排队，不需要提前判断高频/低频。
 - `monitors.update/pause/resume/remove` 通过 Chat 或 UI。
 
@@ -305,7 +307,7 @@ interface MonitorConfig {
 
 ### 9.1 Intent 来源
 
-- `Monitor.intent`：当前监督任务的自然语言需求。
+- `Monitor.intent`：当前关注任务的自然语言需求。
 - Chat 当前消息：临时意图/追问。
 - Memory L0/L1：长期画像/偏好。
 - Worker 上下文按优先级组合：当前消息 > L1 > L0 > L2 > 默认。
@@ -602,7 +604,7 @@ Scheduler tick（15s）
 
 - 控制面常驻；任务面由时间 tick 唤起；**独立 Execution Worker**
 - Source 只定义连接/观测/tools/permissions/output；**没有固定 Source Task / criteria / prompt**
-- **Chat 创建 Monitor（监督任务）**：`monitors.create` → active → 控制面订阅 source
+- **Chat 创建 Monitor（关注任务）**：`monitors.create` → active → 控制面订阅 source
 - **Event Box**：source 事件先入 Event Box，按 active Monitors 路由成 Task Item；未监控可见
 - **相关任务**：执行时注入历史任务摘要/状态（只读，不自动修改旧任务）
 - **L0 用户画像**：USER.md 注入所有 session；任务后通过 profileNotes 选择性更新
@@ -647,7 +649,7 @@ PluginManifest = {
 - **上下文隔离**：`workerInstructionsFor(sourceType, tools)` 只拼接来源插件（及提供该 bundle 工具且有提示词片段的插件）的片段；能力类插件通常不提供片段。于是「微信 worker」看不到「支付宝/飞书」的系统指令。
 - **UI**：左侧「插件」页 = 目录 + 开关 + 配置 + 测试连接 + 添加来源 + 逐工具权限。后端接口见 `docs/plugins.md`。
 
-现有插件（11 个）：core、arxiv、rss、calendar、wechat、alipay、webhook、feishu、web、research、evolution。
+当前插件共 46 个（47 种来源类型、95 个工具），完整清单见 [`sources.md`](./sources.md)。
 
 ### 18.2 定时询问（画像）
 

@@ -15,6 +15,7 @@ import {
   toolOk,
 } from "../http-kit.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_UPTIME_TIMEOUT_MS = 10_000;
 export const DEFAULT_CERT_WARN_DAYS = 14;
@@ -219,7 +220,7 @@ export async function probeSiteUptime(
       const { response } = await fetchWithSafeRedirects(normalizedUrl, {
         method: "GET",
         headers: {
-          "user-agent": "heron-agent/0.7.0 uptime-monitor",
+          "user-agent": `${USER_AGENT} uptime-monitor`,
           accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
         },
         timeoutMs,

@@ -2,7 +2,8 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_MONITOR_OUTPUT, Store, nowIso } from "./store.js";
-import { Runtime, VERSION } from "./runtime.js";
+import { Runtime } from "./runtime.js";
+import { VERSION } from "./version.js";
 import { PROVIDERS, getProvider, providerModels } from "./providers.js";
 import { connectorById, isPushSourceType } from "./connectors.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
@@ -29,7 +30,6 @@ import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { registerPluginOpsRoutes } from "./routes/plugins-ops.js";
 import { registerChatTaskRoutes } from "./routes/chat-tasks.js";
 import { budgetFromEnv } from "./budget.js";
-import { readOnboarding } from "./onboarding.js";
 import { MAX_ATTEMPTS } from "./queue.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
 import { renderMetrics } from "./metrics.js";
@@ -142,7 +142,6 @@ function publicSettings() {
 }
 
 app.get("/api/bootstrap", (_req, res) => {
-  const settings = store.getSettings();
   res.json({
     state: store.state,
     settings: publicSettings(),

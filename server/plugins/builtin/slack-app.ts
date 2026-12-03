@@ -4,7 +4,6 @@ import {
   PluginHttpError,
   asRecord,
   clampInt,
-  finiteNum,
   normalizeBaseUrl,
   pluginRequestJson,
   safeHttpUrl,

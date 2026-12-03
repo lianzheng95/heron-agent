@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SafeFetchError, assertPublicUrl } from "../net.js";
 import type { ToolExecutionResult } from "./types.js";
+import { USER_AGENT } from "../version.js";
 
 export const DEFAULT_PLUGIN_TIMEOUT_MS = 15_000;
 export const DEFAULT_PLUGIN_MAX_RETRIES = 2;
@@ -329,7 +330,7 @@ export async function pluginRequestText(
   const maxRetries = clampInt(options.maxRetries, DEFAULT_PLUGIN_MAX_RETRIES, 0, 4);
   const maxBytes = clampInt(options.maxBytes, DEFAULT_PLUGIN_MAX_BYTES, 1024, 20 * 1024 * 1024);
   const headers: Record<string, string> = {
-    "user-agent": "heron-agent/0.7.0 (local personal agent)",
+    "user-agent": `${USER_AGENT} (local personal agent)`,
     ...options.headers,
   };
 

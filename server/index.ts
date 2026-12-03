@@ -3,7 +3,7 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { nowIso } from "./store.js";
-import { VERSION } from "./runtime.js";
+import { VERSION } from "./version.js";
 import { errorHandler, notFound, originGuard, requestContext } from "./http.js";
 import { log } from "./logger.js";
 import { UserRegistry, decodeUsernameHeader } from "./users.js";

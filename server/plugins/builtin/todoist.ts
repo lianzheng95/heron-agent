@@ -3,6 +3,7 @@ import { SafeFetchError, assertPublicUrl } from "../../net.js";
 import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { USER_AGENT } from "../../version.js";
 
 export const DEFAULT_TODOIST_API_BASE = "https://api.todoist.com/rest/v2";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -211,7 +212,7 @@ export async function todoistRequestJson<T>(
   const headers: Record<string, string> = {
     accept: "application/json",
     authorization: `Bearer ${token}`,
-    "user-agent": "heron-agent/0.7.0 (local personal agent)",
+    "user-agent": `${USER_AGENT} (local personal agent)`,
   };
   let serializedBody: string | undefined;
   if (method === "POST" && options.body !== undefined) {

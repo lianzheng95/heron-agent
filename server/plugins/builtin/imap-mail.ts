@@ -2,6 +2,7 @@ import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { assertPublicUrl } from "../../net.js";
 import type { Source, SourceItem } from "../../types.js";
+import { VERSION } from "../../version.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
 import {
   PluginHttpError,
@@ -380,7 +381,7 @@ export class ImapClient {
     }
     if (sendImapId) {
       // RFC 2971 ID command required by NetEase (163/126/Yeah/Enterprise) before SELECT.
-      await this.command('ID ("name" "heron-agent" "version" "0.7.0" "vendor" "heron")');
+      await this.command(`ID ("name" "heron-agent" "version" "${VERSION}" "vendor" "heron")`);
     }
   }
 

@@ -609,10 +609,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function formatLocalTime(ms: number): string {
-  return formatLocalDateTime(new Date(ms));
-}
-
 /**
  * The tools read the plugin-level `billsDir`, falling back to the first Alipay
  * source that has a path, so they work whether the user configured the plugin

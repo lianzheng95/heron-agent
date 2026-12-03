@@ -3,7 +3,6 @@ import type {
   Bootstrap,
   ChatMessage,
   ChatToolTrace,
-  Monitor,
   ProfileProbeAction,
   ProfileProbeQuestion,
   SearchResults,
@@ -14,9 +13,7 @@ import {
   ApiError,
   approveAllOutboxMessages,
   bulkAppendIntent,
-  cancelTask,
   createChatSession,
-  deleteMonitor,
   getBootstrap,
   getChatMessages,
   getCurrentUser,
@@ -25,7 +22,6 @@ import {
   logout,
   pinChatSession,
   rejectAllOutboxMessages,
-  retryTask,
   setCurrentUser,
   searchAll,
   setMonitorsEnabled,
@@ -576,13 +572,13 @@ function App() {
                       }`,
                   )
                   .join("\n")
-              : "目前还没有监督任务。",
+              : "目前还没有关注任务。",
           );
           return;
         case "/pause":
         case "/resume": {
           if (!argument) {
-            push(`用法：${command} <监督任务名称>。可用：${monitors.map((monitor) => monitor.name).join("、") || "（没有）"}`);
+            push(`用法：${command} <关注任务名称>。可用：${monitors.map((monitor) => monitor.name).join("、") || "（没有）"}`);
             return;
           }
           const monitor = findMonitor(argument);
@@ -794,8 +790,6 @@ function App() {
   const needsSetup = bootstrap && !bootstrap.settings.hasKey;
   const sourceErrors = bootstrap?.state.sources.filter((source) => source.lastError) ?? [];
   const pendingApprovals = bootstrap?.system?.outbox.pendingApproval ?? 0;
-  const failedLastHour = bootstrap?.system?.queue.failedLastHour ?? 0;
-  const opsBadge = pendingApprovals + failedLastHour;
 
   if (!user) {
     return <LoginScreen onDone={handleLogin} initial={loginSeed} />;

@@ -13,6 +13,7 @@ import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import { PluginService } from "./plugins/service.js";
 import { fetchWithSafeRedirects, readBoundedResponseText } from "./plugins/http-kit.js";
 import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "./plugins/types.js";
+import { USER_AGENT } from "./version.js";
 
 /**
  * Every tool any built-in plugin exposes. A Monitor's CapabilityBundle is a
@@ -319,7 +320,7 @@ async function runCitations(context: ToolContext, args: Record<string, unknown>)
   const { response } = await fetchWithSafeRedirects(url, {
     timeoutMs: 20_000,
     providerLabel: "Semantic Scholar",
-    headers: { "user-agent": "Heron/0.7.0" },
+    headers: { "user-agent": USER_AGENT },
   });
   if (!response.ok) return text(`Semantic Scholar HTTP ${response.status}`, true);
   const { text: rawBody } = await readBoundedResponseText(response, 1_000_000);
@@ -371,7 +372,7 @@ async function runGithubSearch(service: PluginService, args: Record<string, unkn
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
-        "user-agent": "Heron/0.7.0",
+        "user-agent": USER_AGENT,
       },
     },
   );
@@ -401,7 +402,7 @@ async function runArxivSearch(args: Record<string, unknown>): Promise<ToolExecut
   const { response } = await fetchWithSafeRedirects(url, {
     timeoutMs: 25_000,
     providerLabel: "arXiv",
-    headers: { "user-agent": "Heron/0.7.0" },
+    headers: { "user-agent": USER_AGENT },
   });
   if (!response.ok) return text(`arXiv HTTP ${response.status}`, true);
   const { text: xml } = await readBoundedResponseText(response, 4_000_000);
@@ -466,7 +467,7 @@ async function runWebSearch(service: PluginService, args: Record<string, unknown
       {
         timeoutMs: 25_000,
         providerLabel: "Brave",
-        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": "Heron/0.7.0" },
+        headers: { accept: "application/json", "x-subscription-token": brave, "user-agent": USER_AGENT },
       },
     );
     if (response.ok) {
