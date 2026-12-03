@@ -10,9 +10,13 @@ export const DEFAULT_PLUGIN_MAX_REDIRECTS = 5;
 
 const SENSITIVE_REDIRECT_HEADERS = new Set([
   "authorization",
+  "proxy-authorization",
   "cookie",
   "x-api-key",
+  "x-api-token",
   "x-auth-token",
+  "x-token",
+  "x-subscription-token",
   "private-token",
   "x-cg-demo-api-key",
   "x-acs-dingtalk-access-token",
@@ -103,9 +107,10 @@ export function safeIsoFromSec(sec: number | undefined): string | undefined {
 }
 
 export function localDayString(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
+  const safe = Number.isFinite(date.getTime()) ? date : new Date();
+  const y = safe.getFullYear();
+  const m = String(safe.getMonth() + 1).padStart(2, "0");
+  const d = String(safe.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
@@ -274,6 +279,12 @@ export async function fetchWithSafeRedirects(
       ) {
         currentMethod = "GET";
         currentBody = undefined;
+        const cleaned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(currentHeaders)) {
+          const lower = k.toLowerCase();
+          if (lower !== "content-type" && lower !== "content-length") cleaned[k] = v;
+        }
+        currentHeaders = cleaned;
       }
       currentUrl = resolved.toString();
       continue;

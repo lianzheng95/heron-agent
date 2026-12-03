@@ -1,3 +1,4 @@
+import { assertPublicUrlSyntax } from "../net.js";
 import type { PluginField } from "./types.js";
 
 /**
@@ -18,6 +19,9 @@ export function buildPluginSourceConfig(
     const raw = body[field.key];
     if (field.type === "number") {
       if (raw !== undefined && raw !== null && raw !== "") {
+        if (typeof raw === "boolean" || typeof raw === "object") {
+          return { ok: false, code: "bad_field", error: `${field.label} 必须是数字` };
+        }
         const num = Number(raw);
         if (!Number.isFinite(num)) {
           return { ok: false, code: "bad_field", error: `${field.label} 必须是数字` };
@@ -57,8 +61,19 @@ export function buildPluginSourceConfig(
     if (field.required && !resolved) {
       return { ok: false, code: "missing_field", error: `需要填写「${field.label}」` };
     }
-    if (resolved && field.type === "url" && !/^https?:\/\//i.test(resolved)) {
-      return { ok: false, code: "bad_url", error: `「${field.label}」必须是 http(s) 链接` };
+    if (resolved && field.type === "url") {
+      if (!/^https?:\/\//i.test(resolved)) {
+        return { ok: false, code: "bad_url", error: `「${field.label}」必须是 http(s) 链接` };
+      }
+      try {
+        assertPublicUrlSyntax(resolved);
+      } catch (error) {
+        return {
+          ok: false,
+          code: "bad_url",
+          error: `「${field.label}」${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
     }
     if (resolved && field.type === "select" && field.options?.length) {
       const allowed = field.options.map((opt) => opt.value);

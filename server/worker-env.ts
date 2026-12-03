@@ -48,7 +48,12 @@ export function workerEnv(
     if (value !== undefined) env[key] = value;
   }
   if (overrideKey?.trim()) {
-    env[getProvider(providerId).env] = overrideKey.trim();
+    const provider = getProvider(providerId);
+    if (provider.id === "anthropic") {
+      delete env.ANTHROPIC_AUTH_TOKEN;
+      delete env.ANTHROPIC_OAUTH_TOKEN;
+    }
+    env[provider.env] = overrideKey.trim();
   }
   return env;
 }

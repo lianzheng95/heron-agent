@@ -4,11 +4,14 @@ import { log } from "./logger.js";
 
 const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-/** Attach a request id and emit one structured access log line per request. */
+/** Attach a request id, baseline security headers, and emit one structured access log line per request. */
 export function requestContext(req: Request, res: Response, next: NextFunction): void {
   const id = randomUUID().slice(0, 12);
   res.locals.requestId = id;
   res.setHeader("x-request-id", id);
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  res.setHeader("referrer-policy", "no-referrer");
   const started = Date.now();
   res.on("finish", () => {
     log.info("http", {
