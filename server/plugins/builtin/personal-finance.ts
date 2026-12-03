@@ -77,14 +77,24 @@ export function decodeFinanceText(input: Uint8Array): string {
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
     return buf.subarray(3).toString("utf8");
   }
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
-  } catch {
+  const utf8 = (candidate: Buffer): string | undefined => {
     try {
-      return new TextDecoder("gb18030").decode(buf);
+      return new TextDecoder("utf-8", { fatal: true }).decode(candidate);
     } catch {
-      return buf.toString("utf8");
+      return undefined;
     }
+  };
+  const direct = utf8(buf);
+  if (direct !== undefined) return direct;
+  // Tolerate a truncated trailing multi-byte UTF-8 character before falling back to GB18030.
+  for (let trim = 1; trim <= 3 && buf.length > trim; trim += 1) {
+    const partial = utf8(buf.subarray(0, buf.length - trim));
+    if (partial !== undefined) return partial;
+  }
+  try {
+    return new TextDecoder("gb18030").decode(buf);
+  } catch {
+    return buf.toString("utf8");
   }
 }
 

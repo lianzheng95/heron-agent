@@ -1,6 +1,6 @@
 import { XMLParser } from "fast-xml-parser";
 import { SafeFetchError, assertPublicUrl } from "../../net.js";
-import { fetchWithSafeRedirects } from "../http-kit.js";
+import { fetchWithSafeRedirects, readBoundedResponseText } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
 
@@ -50,7 +50,17 @@ export class YoutubeFeedError extends Error {
   }
 }
 
+const MAX_HANDLE_CACHE = 200;
+const MAX_YOUTUBE_RESPONSE_BYTES = 1_024 * 1024;
 const handleCache = new Map<string, string>();
+
+function setHandleCache(key: string, channelId: string): void {
+  if (handleCache.size >= MAX_HANDLE_CACHE && !handleCache.has(key)) {
+    const oldest = handleCache.keys().next().value;
+    if (oldest !== undefined) handleCache.delete(oldest);
+  }
+  handleCache.set(key, channelId);
+}
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -66,15 +76,19 @@ function extractXmlText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) {
-    for (const entry of value) {
-      const text = extractXmlText(entry);
-      if (text) return text;
-    }
-    return "";
+    return value.map(extractXmlText).filter(Boolean).join(" ").trim();
   }
   if (typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    if (obj["#text"] !== undefined) return extractXmlText(obj["#text"]);
+    const parts: string[] = [];
+    if (obj["#text"] !== undefined) parts.push(extractXmlText(obj["#text"]));
+    if (obj["#cdata"] !== undefined) parts.push(extractXmlText(obj["#cdata"]));
+    for (const [key, nested] of Object.entries(obj)) {
+      if (key === "#text" || key === "#cdata" || key.startsWith("@_")) continue;
+      const text = extractXmlText(nested);
+      if (text) parts.push(text);
+    }
+    return parts.filter(Boolean).join(" ").trim();
   }
   return "";
 }
@@ -191,7 +205,8 @@ export async function youtubeFetchText(
       });
 
       if (response.ok) {
-        return await response.text();
+        const { text } = await readBoundedResponseText(response, MAX_YOUTUBE_RESPONSE_BYTES);
+        return text;
       }
 
       if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < MAX_RETRIES) {
@@ -280,7 +295,7 @@ export async function resolveFeedUrlForTarget(
   if (!channelId) {
     throw new YoutubeFeedError(`无法从 ${parsed.handle} 页面解析频道 ID，请改用 UC... 频道 ID 或完整 feeds/videos.xml 链接。`);
   }
-  if (!options.fetchImpl) handleCache.set(cacheKey, channelId);
+  if (!options.fetchImpl) setHandleCache(cacheKey, channelId);
   return {
     feedUrl: `${base}/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`,
     target: { kind: "channel", id: channelId },
@@ -366,7 +381,9 @@ export function parseYoutubeAtomFeed(
     const rawPublished = extractXmlText(entry.published).trim() || extractXmlText(entry.updated).trim();
     const publishedMs = rawPublished ? Date.parse(rawPublished) : Number.NaN;
     const publishedAt = Number.isFinite(publishedMs) ? new Date(publishedMs).toISOString() : undefined;
-    const rawViews = Number(mediaGroup["media:community"]?.["media:statistics"]?.["@_views"]);
+    const rawViewsAttr = mediaGroup["media:community"]?.["media:statistics"]?.["@_views"];
+    const rawViewsStr = rawViewsAttr === undefined || rawViewsAttr === null ? "" : String(rawViewsAttr).trim();
+    const rawViews = rawViewsStr !== "" ? Number(rawViewsStr) : Number.NaN;
     const views = Number.isFinite(rawViews) && rawViews >= 0 ? Math.floor(rawViews) : undefined;
 
     seen.add(videoId);

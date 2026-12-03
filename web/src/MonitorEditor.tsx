@@ -213,7 +213,7 @@ export function MonitorEditor({
         intent: intent.trim(),
         volume,
         maxSummaryChars,
-        ...(tools.length === TOOLS.length ? {} : { tools }),
+        tools: tools.length === TOOLS.length ? [] : tools,
         output:
           channel === "webhook"
             ? { channel, notify: approval ? "approval" : "always", webhookUrl: webhookUrl.trim() }

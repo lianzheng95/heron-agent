@@ -52,6 +52,7 @@ export function MemoryRsiPanel({ onProfileUpdated }: { onProfileUpdated?: () => 
     }
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const res = await recallMemoryRsi(q, 8);
       setHits(res.results);
@@ -71,6 +72,7 @@ export function MemoryRsiPanel({ onProfileUpdated }: { onProfileUpdated?: () => 
   ) => {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const res = await sendMemoryRsiFeedback(id, signal, matchedVia);
       setStats(res.stats);
@@ -89,6 +91,7 @@ export function MemoryRsiPanel({ onProfileUpdated }: { onProfileUpdated?: () => 
   const runConsolidate = async () => {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const res = await consolidateMemoryRsiApi(true);
       setStats(res.stats);
@@ -153,7 +156,7 @@ export function MemoryRsiPanel({ onProfileUpdated }: { onProfileUpdated?: () => 
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void runRecall();
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) void runRecall();
           }}
           placeholder="测试混合召回（例如：通勤、USD/CNY、红线）…"
           aria-label="测试 Memory RSI 混合召回"
@@ -169,7 +172,9 @@ export function MemoryRsiPanel({ onProfileUpdated }: { onProfileUpdated?: () => 
       </div>
 
       {latencyMs !== null && (
-        <p className="ops-muted">命中 {hits?.length ?? 0} 条 · 耗时 {latencyMs.toFixed(1)} ms</p>
+        <p className="ops-muted">
+          命中 {displayList.length} 条{hits && displayList.length !== hits.length ? `（总计 ${hits.length} 条）` : ""} · 耗时 {latencyMs.toFixed(1)} ms
+        </p>
       )}
       {notice && <p className="rsi-notice" role="status">{notice}</p>}
       {error && <p className="config-error" role="alert">{error}</p>}

@@ -74,15 +74,19 @@ function extractXmlText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) {
-    for (const entry of value) {
-      const text = extractXmlText(entry);
-      if (text) return text;
-    }
-    return "";
+    return value.map(extractXmlText).filter(Boolean).join(" ").trim();
   }
   if (typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    if (obj["#text"] !== undefined) return extractXmlText(obj["#text"]);
+    const parts: string[] = [];
+    if (obj["#text"] !== undefined) parts.push(extractXmlText(obj["#text"]));
+    if (obj["#cdata"] !== undefined) parts.push(extractXmlText(obj["#cdata"]));
+    for (const [key, nested] of Object.entries(obj)) {
+      if (key === "#text" || key === "#cdata" || key.startsWith("@_")) continue;
+      const text = extractXmlText(nested);
+      if (text) parts.push(text);
+    }
+    return parts.filter(Boolean).join(" ").trim();
   }
   return "";
 }
@@ -104,8 +108,8 @@ export function parsePodcastFeedUrl(raw: unknown): string | undefined {
 export function formatPodcastDuration(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (/^\d+$/.test(trimmed)) {
-    const total = Number(trimmed);
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const total = Math.floor(Number(trimmed));
     if (!Number.isFinite(total) || total <= 0) return "";
     const hours = Math.floor(total / 3600);
     const mins = Math.floor((total % 3600) / 60);
