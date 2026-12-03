@@ -9,8 +9,7 @@
 ## How it was verified
 
 - [ ] `npm run check:secrets`
-- [ ] `npm run typecheck`
-- [ ] `npm test` (new or updated tests cover this)
+- [ ] `npm run typecheck:app`
 - [ ] `npm run build`
 - [ ] Documentation updated (README.md + README.en.md; docs/CHANGELOG.md for a release)
 

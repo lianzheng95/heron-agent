@@ -1,6 +1,6 @@
 /**
  * Single source of truth for the release version and the default outbound
- * User-Agent. Bump `VERSION` together with `package.json`; `tests/version.test.ts`
+ * User-Agent. Bump `VERSION` together with `package.json`; the internal QA suite
  * fails when the two drift apart.
  */
 export const VERSION = "0.7.0";

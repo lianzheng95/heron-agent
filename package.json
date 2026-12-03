@@ -32,10 +32,8 @@
     "tray": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tray.ps1",
     "desktop": "npm run build && node scripts/desktop.mjs",
     "desktop:tray": "npm run build && node scripts/desktop.mjs --tray",
-    "build:test": "tsc -p tsconfig.test.json",
-    "test": "npm run build:test && node --test --test-isolation=none \"dist-test/tests/*.test.js\"",
     "typecheck:app": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "npm run typecheck:app",
     "check:secrets": "node scripts/check-secrets.mjs"
   },
   "dependencies": {

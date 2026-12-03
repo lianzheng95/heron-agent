@@ -101,8 +101,7 @@ export const examplePlugin: PluginManifest = {
 
 1. 在 `server/plugins/registry.ts` 的 `BUILTIN_PLUGINS` 里加 import + 一行。
 2. 需要来源类型时，把新 `SourceType` 加进 `server/types.ts` 的联合类型（`web/src/types.ts` 同步）。
-3. 加测试：纯解析函数单独测；`tests/plugins.test.ts` 的通用约束（工具不重名、来源归属、权限、提示词隔离）会自动覆盖新插件。
-4. `npm run typecheck && npm test`。
+3. `npm run typecheck:app && npm run build` 确认类型与构建通过（回归测试由维护者在内部 QA 树运行）。
 
 **约束**：不要新增 npm 依赖；凭据只放插件配置（写进 `data/users/<name>/config.json`）；插件工具不要在 worker 进程里跑（worker 只通过网关请求）；所有对外网络请求走 `server/plugins/http-kit.ts` 的 `pluginRequestText` / `pluginRequestJson`（统一 SSRF、超时与退避重试）。
 

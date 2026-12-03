@@ -88,7 +88,7 @@
 | 仓库 | 单包 npm（无 pnpm/Turborepo） |
 | 模型 | DeepSeek / Anthropic（`@earendil-works/pi-ai`） |
 | 日志 | 自研 JSON 行 logger（`server/logger.ts`） |
-| 测试 | `node:test`（808 个用例）+ 可选 Playwright UI smoke |
+| 测试 | `node:test`（维护者内部回归套件，不随发行树发布） |
 | CLI | `npm run ...` 脚本（无 `ao`） |
 
 ---

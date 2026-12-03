@@ -23,7 +23,7 @@ tick（控制面每 ~15s 唤起，插件自己判断节奏）
     3. 实验    git worktree add -b evolution/<id> <path> <baseline>
                一个无 thinking 的模型循环（≤25 步，~4 分钟），工具：
                repo_list / repo_read / repo_grep / repo_write
-               run_tests（tsc + 相关 node --test）
+               run_tests（tsc；若仓库含 tests/ 再跑相关 node --test）
                propose_change（校验改动路径安全 → 再跑一次检查 → 提交）
     4. 提案    存 diff、分支、commit、测试证据、风险等级、来源方法
                （改动路径不得触碰 data/、node_modules/、dist*/、.git/ 等）

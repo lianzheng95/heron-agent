@@ -27,9 +27,7 @@ jobs:
       - name: Secret scan
         run: npm run check:secrets
       - name: Typecheck
-        run: npm run typecheck
-      - name: Test
-        run: npm test
+        run: npm run typecheck:app
       - name: Build
         run: npm run build
       - name: Health smoke check

@@ -89,7 +89,7 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 2. 在 `server/plugins/registry.ts` 的 `BUILTIN_PLUGINS` 里注册，并同步更新 `server/types.ts`、`web/src/types.ts`、`server/connectors.ts`、`server/weekly.ts`、`web/src/monitor-config.ts` 与 `web/src/MonitorEditor.tsx`。
 3. 需要常驻循环的插件实现 `onTick`；需要联动的配置变更实现 `onConfigChanged`。
 4. 工具执行在控制面完成（凭据不出控制面），worker 只拿工具清单，调用经同一网关审计与预算护栏。
-5. 加测试：`tests/plugins.test.ts` 覆盖通用约束（工具不重名、来源归属、权限收窄、提示词隔离），并为新插件补充独立 `tests/plugin-<id>.test.ts`。
+
 
 ## 4. 已知边界（诚实说明）
 

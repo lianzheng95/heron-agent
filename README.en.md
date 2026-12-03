@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/Plugins-46%20Built--in%20%C2%B7%2095%20Tools-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4--Layer%20Hybrid-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-808%20Passing-15803d?style=flat-square" alt="808 Tests Passing" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -149,15 +149,6 @@ npm run tray
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |
-
----
-
-## Testing & CI
-
-- **808 tests**: `npm test` runs the full `node:test` suite (server, 46 plugins, security boundaries, memory engine and scheduling).
-- **Full typecheck**: `npm run typecheck` covers the web, server and test tsconfigs.
-- **Secret scan**: `npm run check:secrets` checks every tracked file for key-shaped strings.
-- **CI**: Ubuntu and Windows run the gate above, the production build, and a real `/api/health` smoke (asserting `degraded === false`).
 
 ---
 

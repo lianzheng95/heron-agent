@@ -85,6 +85,12 @@ test-results/
 audit/
 *.out.txt
 
+# local development/QA tree (not part of the user-facing release)
+tests/
+tsconfig.test.json
+.editorconfig
+.nvmrc
+
 # brand source material and local-only QA tooling (kept on disk, not published)
 assets/brand/source/
 assets/brand/alternatives/

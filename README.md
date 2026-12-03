@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-808%20Passing-15803d?style=flat-square" alt="808 Tests Passing" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -195,15 +195,6 @@ npm run tray
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4 层 Memory RSI 记忆引擎设计规范 |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | 安全模型与漏洞反馈说明 |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 版本演进与更新日志 |
-
----
-
-## 测试与 CI
-
-- **808 个测试**：`npm test` 用 `node:test` 跑完整回归（服务端、46 个插件、安全边界、记忆引擎与调度）。
-- **全量类型检查**：`npm run typecheck` 覆盖前端、服务端与测试三套 tsconfig。
-- **密钥扫描**：`npm run check:secrets` 扫描所有跟踪文件中的密钥样式。
-- **CI**：Ubuntu 与 Windows 双平台执行以上门禁、生产构建，并对 `/api/health` 做真实冒烟（要求 `degraded === false`）。
 
 ---
 

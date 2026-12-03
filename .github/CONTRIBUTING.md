@@ -10,7 +10,7 @@ cp .env.example .env      # a model key is required for anything that calls a mo
 npm run dev               # API :8787, UI :5173
 ```
 
-Node 24 is required (`node:sqlite`). The repository includes `.nvmrc`.
+Node 24 is required (`node:sqlite`).
 
 ## Before opening a pull request
 
@@ -18,15 +18,12 @@ Run the same gate CI runs:
 
 ```bash
 npm run check:secrets     # scans every tracked file for key-looking strings
-npm run typecheck
-npm test
+npm run typecheck:app
 npm run build
 ```
 
-A Playwright UI smoke run lives in the internal QA tree (it needs a built server on
-:8787 plus Chrome/Edge); it is optional and not part of the public gate.
-
-`npm test` compiles `server/` and `tests/` with `tsc` first, then runs `node --test`. A pull request that changes behaviour without a test is likely to be asked for one — this project's history is a series of small, verifiable fixes.
+The full regression suite is maintained outside the public tree and is not required
+for a pull request. A Playwright UI smoke run likewise lives in the internal QA tree.
 
 ## Conventions
 
@@ -43,7 +40,7 @@ Tools ship as part of a plugin:
 1. Add a `PluginManifest` in `server/plugins/builtin/<id>.ts` with its `fields`, optional `source`, `tools`, `workerInstructions`, `chatHint` and `test` hook.
 2. Register it in `server/plugins/registry.ts` (`BUILTIN_PLUGINS`). Workers and chat receive the plugin's tools automatically; there is no hardcoded tool list to edit.
 3. If it introduces a new source type, extend `server/types.ts` and `web/src/types.ts`, then the editor lists in `web/src/MonitorEditor.tsx` and `web/src/monitor-config.ts`.
-4. Tests in `tests/plugin-<id>.test.ts`, plus the generic constraints in `tests/plugins.test.ts` (unique tool names, source ownership, permissions, prompt isolation).
+4. Regression tests live in the maintainers' private QA tree; keep the plugin typed and self-contained so it can be covered there.
 5. Update the catalog in `docs/sources.md` and the SDK notes in `docs/plugins.md`.
 
 ## Upgrading Pi
@@ -51,7 +48,7 @@ Tools ship as part of a plugin:
 Pi is pinned to an exact version. When bumping it:
 
 1. Change both `@earendil-works/pi-agent-core` and `@earendil-works/pi-ai` in `package.json`, run `npm install --package-lock-only`.
-2. Run `npm test` — `tests/pi-loop.test.ts` and `tests/chat-tools.test.ts` use Pi's faux provider and catch contract drift.
+2. Run the private QA suite (not shipped in this repository) — its Pi faux-provider tests catch contract drift.
 3. Manually run one chat turn and one background task: the app depends on `initialState.messages`, `state.systemPrompt`, the `subscribe` event shapes and the `terminate` tool-result convention.
 4. Note the upgrade in `docs/CHANGELOG.md`.
 

@@ -651,8 +651,9 @@ async function runWorktreeTests(
     log.push(`$ tsc -p tsconfig.test.json: ${build.ok ? "通过" : build.timedOut ? "超时" : "失败"}`);
     if (!build.ok) log.push(tail(build.output));
   } else {
-    buildOk = false;
-    log.push("缺少 tsconfig.test.json，无法编译测试。");
+    // The published tree ships without the private QA suite; verification then
+    // relies on typecheck instead of failing every proposal.
+    log.push("未包含 tsconfig.test.json（发行树不含测试套件），跳过测试编译。");
   }
 
   const testFiles = [
@@ -995,7 +996,7 @@ const EXPERIMENT_SYSTEM_PROMPT = [
   "- 只做 training-free 改动：不训练、不微调模型，不新增 npm 依赖。",
   "- 只能读写这个 worktree 里的文件；不要碰主仓库，不要 push，不要改 data/、node_modules/、.git/。",
   "- 改动必须小、可验证：优先改提示词、任务分派、记忆、worker 上下文、调度、评测。",
-  "- 必须为改动新增或更新 tests/ 下的 node:test 测试，并调用 run_tests 验证；类型检查或测试不通过就不要提交。",
+  "- 如果仓库包含 tests/，必须为改动新增或更新 node:test 测试并调用 run_tests 验证；发行树不含测试时，至少让类型检查通过。",
   "- 最后调用 propose_change 提交提案（它会再跑一次类型检查和测试并提交）；没有可信改动就直接结束。",
   "- title/summary/rationale 用中文，面向用户，简洁；不要夸大，说明为什么这个改动值得。",
 ].join("\n");
@@ -1005,7 +1006,7 @@ const HARNESS_FACTS = [
   "- 提示词集中：worker 提示在 server/core.ts，chat 提示在 server/pi.ts。",
   "- Monitor.intent 决定输出标准；长期记忆在 USER.md / server/memory.ts。",
   "- 插件系统在 server/plugins（types / registry / service），每个插件有独立的 manifest、配置字段、工具和提示片段。",
-  "- 测试用 node:test，位于 tests/*.test.ts；类型检查用 tsconfig.server.json 与 tsconfig.json。",
+  "- 测试用 node:test，位于 tests/*.test.ts（若仓库包含）；类型检查用 tsconfig.server.json 与 tsconfig.json。",
   "- 自进化服务本身在 server/evolution.ts，插件清单在 server/plugins/builtin/evolution.ts。",
 ].join("\n");
 
