@@ -329,6 +329,17 @@ app.get("/api/templates", (_req, res) => {
 app.post("/api/templates/:id/apply", (req, res) => {
   try {
     const result = applyTemplate(store, req.params.id);
+    try {
+      appendHistoryJournal(store, {
+        kind: "monitor_created",
+        title: `模板创建关注任务「${result.monitor.name}」`,
+        detail: result.monitor.intent.slice(0, 160),
+        monitorId: result.monitor.id,
+        provenanceTags: result.monitor.provenanceTags,
+      });
+    } catch {
+      // non-fatal
+    }
     if (!isPushSourceType(result.source.type)) runtime.wake([result.source.id]);
     res.json({ ok: true, monitor: result.monitor, sourceId: result.source.id });
   } catch (error) {
@@ -1451,6 +1462,18 @@ app.post("/api/monitors", (req, res) => {
 app.post("/api/monitors/:id/clone", (req, res) => {
   try {
     const monitor = cloneMonitor(store, req.params.id);
+    try {
+      appendHistoryJournal(store, {
+        kind: "monitor_created",
+        title: `复制关注任务「${monitor.name}」`,
+        detail: monitor.intent.slice(0, 160),
+        chatSessionId: monitor.originChatSessionId,
+        monitorId: monitor.id,
+        provenanceTags: monitor.provenanceTags,
+      });
+    } catch {
+      // non-fatal
+    }
     runtime.wake(monitor.sourceIds);
     res.json({ ok: true, monitor });
   } catch (error) {
@@ -1525,6 +1548,17 @@ app.post("/api/monitors/import", (req, res) => {
   }
   try {
     const imported = importMonitorBundle(store, raw?.bundle ?? raw);
+    try {
+      appendHistoryJournal(store, {
+        kind: "monitor_created",
+        title: `导入关注任务「${imported.monitor.name}」`,
+        detail: imported.monitor.intent.slice(0, 160),
+        monitorId: imported.monitor.id,
+        provenanceTags: imported.monitor.provenanceTags,
+      });
+    } catch {
+      // non-fatal
+    }
     for (const source of imported.sources) {
       if (!isPushSourceType(source.type)) runtime.wake([source.id]);
     }

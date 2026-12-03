@@ -238,6 +238,7 @@ function itemFromChatEvent(raw: unknown): SourceItem | undefined {
     textValue(contentObject?.content) ??
     textValue(event.text) ??
     textValue(object.content) ??
+    textValue(object.Content) ??
     textValue(object.text) ??
     textValue(object.body);
   if (!text) return undefined;
@@ -245,11 +246,13 @@ function itemFromChatEvent(raw: unknown): SourceItem | undefined {
   const externalId =
     firstString(
       object.msgId,
+      object.MsgId,
       object.msgid,
       object.message_id,
       object.messageId,
       object.event_id,
       event.msgId,
+      event.MsgId,
       event.msgid,
       event.message_id,
       message?.msgid,
@@ -258,6 +261,7 @@ function itemFromChatEvent(raw: unknown): SourceItem | undefined {
   const url = firstString(object.url, object.link, event.url, event.link, message?.link);
   const publishedAt =
     dateValue(object.createAt) ??
+    dateValue(object.CreateTime) ??
     dateValue(object.create_time) ??
     dateValue(object.timestamp) ??
     dateValue(event.create_time) ??

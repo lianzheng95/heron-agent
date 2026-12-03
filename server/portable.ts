@@ -1,5 +1,6 @@
 import { connectorById } from "./connectors.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
+import { assertPublicUrlSyntax } from "./net.js";
 import { BUILTIN_PLUGINS, pluginForSourceType } from "./plugins/registry.js";
 import { buildPluginSourceConfig } from "./plugins/source-config.js";
 import type { Monitor, MonitorOutput, Source, SourceConfig, SourceType, VolumePolicy } from "./types.js";
@@ -115,6 +116,7 @@ function cleanSource(raw: unknown): SourceSpec {
     if (typeof rawConfig.url === "string" && rawConfig.url.trim()) {
       const url = rawConfig.url.trim();
       if (!/^https?:\/\//i.test(url)) throw new Error("来源地址必须是 http(s)");
+      assertPublicUrlSyntax(url);
       config.url = url.slice(0, 500);
     } else if (type === "rss" || type === "calendar") {
       throw new Error(`${type} 来源缺少 http(s) 地址`);
@@ -151,6 +153,10 @@ export function cloneMonitor(store: Store, monitorId: string, suffix = "（副�
     tools: monitor.tools,
     ...(monitor.group ? { group: monitor.group } : {}),
     ...(monitor.maxSummaryChars ? { maxSummaryChars: monitor.maxSummaryChars } : {}),
+    originType: "clone",
+    originChatSessionId: monitor.originChatSessionId,
+    provenanceTags: [`clone:${monitor.id}`],
+    intentSource: "clone",
   });
 }
 
@@ -180,9 +186,7 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
 
   const volume = (rawMonitor.volume ?? {}) as VolumePolicy;
   const rawOutput = (rawMonitor.output ?? {}) as Record<string, unknown>;
-  const notify = ["always", "relevant", "approval", "never"].includes(String(rawOutput.notify))
-    ? (String(rawOutput.notify) as MonitorOutput["notify"])
-    : "always";
+  const notify: MonitorOutput["notify"] = rawOutput.notify === "approval" ? "approval" : "always";
   const chatId = typeof rawOutput.chatId === "string" ? rawOutput.chatId.trim().slice(0, 120) : "";
   let channel: MonitorOutput["channel"] =
     rawOutput.channel === "webhook" ? "webhook" : rawOutput.channel === "feishu" && chatId ? "feishu" : "local";
@@ -192,6 +196,7 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
     // A webhook output without a target used to be silently downgraded to local;
     // fail loudly instead so a shared bundle cannot quietly lose its delivery.
     if (!/^https?:\/\//i.test(url)) throw new Error("webhook 输出缺少有效的 webhookUrl");
+    assertPublicUrlSyntax(url);
     webhookUrl = url.slice(0, 500);
   }
   if (channel === "feishu" && !chatId) channel = "local";
@@ -228,6 +233,8 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
       rawMonitor.maxSummaryChars <= 4_000
         ? Math.round(rawMonitor.maxSummaryChars)
         : undefined,
+    originType: "import",
+    intentSource: "import",
   });
 
   return { monitor, sources };

@@ -67,7 +67,7 @@ export function bindingOf(owner: OwnerProfile | undefined, kind: IdentityBinding
 }
 
 /**
- * People answer "怎么称呼你" with a sentence: "你好，我叫连政。"
+ * People answer "怎么称呼你" with a sentence: "你好，我叫小明。"
  *
  * The name is used in prompts and in the voice of every result, so reduce it to
  * the name itself instead of storing the whole greeting.

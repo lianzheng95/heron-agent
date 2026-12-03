@@ -92,11 +92,11 @@ function isBlockedHostname(hostname: string): boolean {
 export class SafeFetchError extends Error {}
 
 /**
- * Validate a URL for outbound fetches. Checks the protocol, the literal host
- * and the resolved addresses, so a DNS name pointing at 127.0.0.1 or a cloud
- * metadata endpoint is rejected as well.
+ * Synchronous URL safety check: validates http/https protocol, rejects blocked
+ * internal hostnames (localhost, *.internal) and literal private/loopback/metadata IPs.
+ * Does not perform DNS lookup — safe for synchronous config/import validation.
  */
-export async function assertPublicUrl(raw: string): Promise<URL> {
+export function assertPublicUrlSyntax(raw: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
@@ -109,10 +109,21 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
   if (isBlockedHostname(url.hostname)) throw new SafeFetchError("拒绝访问本地/内部地址");
 
   const literalHost = unwrapIp(url.hostname);
-  if (net.isIP(literalHost)) {
-    if (isPrivateIp(literalHost)) throw new SafeFetchError("拒绝访问本地/私网地址");
-    return url;
+  if (net.isIP(literalHost) && isPrivateIp(literalHost)) {
+    throw new SafeFetchError("拒绝访问本地/私网地址");
   }
+  return url;
+}
+
+/**
+ * Validate a URL for outbound fetches. Checks the protocol, the literal host
+ * and the resolved addresses, so a DNS name pointing at 127.0.0.1 or a cloud
+ * metadata endpoint is rejected as well.
+ */
+export async function assertPublicUrl(raw: string): Promise<URL> {
+  const url = assertPublicUrlSyntax(raw);
+  const literalHost = unwrapIp(url.hostname);
+  if (net.isIP(literalHost)) return url;
 
   let addresses: Array<{ address: string }>;
   try {

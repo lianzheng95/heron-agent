@@ -130,6 +130,9 @@ export function applyTemplate(store: Store, id: string): { monitor: Monitor; sou
     volume: template.volume,
     output: template.output,
     tools: template.tools,
+    originType: "template",
+    intentSource: "template",
+    provenanceTags: [`template:${template.id}`],
   });
   return { monitor, source };
 }

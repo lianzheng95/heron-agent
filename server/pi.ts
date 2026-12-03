@@ -1254,7 +1254,18 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
             task.status
           ] ?? task.status;
         const monitor = state.monitors.find((item) => item.id === task.monitorId);
+        const triggerLabels: Record<string, string> = {
+          monitor: "关注任务自动触发",
+          inbox_route: "收件箱手动分派",
+          chat_oneoff: "对话一次性派发",
+          schedule: "定时计划触发",
+          manual: "手动创建",
+        };
         const lines = [`《${task.title}》${statusText}${monitor ? `，属于「${monitor.name}」` : ""}。`];
+        const provParts: string[] = [];
+        if (task.triggerKind) provParts.push(`触发方式：${triggerLabels[task.triggerKind] ?? task.triggerKind}`);
+        if (task.provenanceTags?.length) provParts.push(`溯源标签：${task.provenanceTags.join("、")}`);
+        if (provParts.length) lines.push(provParts.join("；"));
         if (task.summary) lines.push(task.summary);
         if (task.cancelReason) lines.push(`没有采用它：${task.cancelReason}`);
         if (task.error) lines.push(`这次没有完成：${task.error}`);
@@ -1428,6 +1439,19 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         const state = ctx.getState();
         const limit = Math.max(1, Math.min(30, Number(params?.limit) || 10));
         const day = typeof params?.day === "string" ? params.day.trim() : "";
+        if (day) {
+          const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+          if (!match) {
+            return textResult(`日期格式不对（需要 YYYY-MM-DD，收到：${day}）。`, true);
+          }
+          const year = Number(match[1]);
+          const month = Number(match[2]);
+          const dateNum = Number(match[3]);
+          const probe = new Date(year, month - 1, dateNum);
+          if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== dateNum) {
+            return textResult(`无效日期：${day}（请提供真实存在的 YYYY-MM-DD 日期）。`, true);
+          }
+        }
         const localDayOf = (finishedAt?: string, createdAt?: string) => {
           for (const iso of [finishedAt, createdAt]) {
             if (!iso) continue;

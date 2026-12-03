@@ -1,5 +1,4 @@
 import type { Store } from "./store.js";
-import type { Task } from "./types.js";
 
 export interface ExportOptions {
   monitorId?: string;
@@ -40,6 +39,31 @@ interface ExportRow {
   source_name: string;
   monitor_id: string | null;
   monitor_name: string | null;
+  trigger_kind: string | null;
+  origin_chat_session_id: string | null;
+  schedule_id: string | null;
+  event_id: string | null;
+  provenance_tags_json: string | null;
+}
+
+const TRIGGER_LABELS: Record<string, string> = {
+  monitor: "关注任务触发",
+  inbox_route: "收件箱分派",
+  chat_oneoff: "对话派发",
+  schedule: "定时计划触发",
+  manual: "手动创建",
+};
+
+function parseTags(raw: string | null): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    const tags = parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    return tags.length ? tags : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function statusLabel(status: string): string {
@@ -69,7 +93,8 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
 
   const rows = store.db.all<ExportRow>(
     `SELECT t.id, t.title, t.url, t.status, t.summary, t.cancel_reason, t.finished_at,
-            t.source_name, t.monitor_id, m.name AS monitor_name
+            t.source_name, t.monitor_id, m.name AS monitor_name,
+            t.trigger_kind, t.origin_chat_session_id, t.schedule_id, t.event_id, t.provenance_tags_json
        FROM tasks t
        LEFT JOIN monitors m ON m.id = t.monitor_id
       WHERE t.status IN ('done', 'cancelled') AND t.finished_at >= ? ${monitorClause} ${bookmarkClause}
@@ -86,6 +111,12 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
     skipReason: row.cancel_reason ?? undefined,
     source: row.source_name,
     monitor: row.monitor_name ?? undefined,
+    monitorId: row.monitor_id ?? undefined,
+    triggerKind: row.trigger_kind ?? undefined,
+    originChatSessionId: row.origin_chat_session_id ?? undefined,
+    scheduleId: row.schedule_id ?? undefined,
+    eventId: row.event_id ?? undefined,
+    provenanceTags: parseTags(row.provenance_tags_json),
     finishedAt: row.finished_at,
   }));
 
@@ -113,6 +144,10 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
       body.push(`### ${item.title}`, "");
       body.push(`- 状态：${statusLabel(item.status)}`);
       body.push(`- 来源：${item.source}${item.monitor ? ` · ${item.monitor}` : ""}`);
+      const provParts: string[] = [];
+      if (item.triggerKind) provParts.push(TRIGGER_LABELS[item.triggerKind] ?? item.triggerKind);
+      if (item.provenanceTags?.length) provParts.push(item.provenanceTags.join(", "));
+      if (provParts.length) body.push(`- 溯源：${provParts.join(" · ")}`);
       if (item.url) body.push(`- 链接：${item.url}`);
       if (item.finishedAt) body.push(`- 完成时间：${item.finishedAt}`);
       body.push("");
