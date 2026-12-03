@@ -154,18 +154,6 @@ const TEST_TIMEOUT_MS = 90_000;
 
 const FALLBACK_ARXIV_QUERIES = ["self-improving agents", "self-refine language models", "training-free adaptation"];
 
-const FORBIDDEN_PATH_PREFIXES = [
-  "node_modules",
-  "data",
-  "data-", // data-<user>/ per-user dirs
-  ".git",
-  "dist",
-  "dist-test",
-  "vendor",
-  "logs",
-  "screenshots",
-];
-
 const SKIP_TREE_ENTRIES = new Set([
   "node_modules",
   "dist",
@@ -288,9 +276,10 @@ export function parseApplyConflicts(stderr: string, files: string[]): string[] {
 }
 
 const FORBIDDEN_ANY_SEGMENT = new Set(["node_modules", ".git"]);
-const FORBIDDEN_TOP_SEGMENTS = new Set(["data", "dist", "dist-test", "vendor", "logs", "screenshots"]);
+const FORBIDDEN_TOP_SEGMENTS = new Set(["data", "dist", "dist-test", "vendor", "logs", "screenshots", ".github"]);
 
 function unsafePathReason(file: string): string | undefined {
+  if (file.includes("\0")) return "路径包含非法空字节";
   const normalized = file.replaceAll("\\", "/").trim();
   if (!normalized) return "路径为空";
   if (normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) return "不能使用绝对路径";
@@ -298,13 +287,15 @@ function unsafePathReason(file: string): string | undefined {
   if (segments.length === 0) return "路径为空";
   if (segments.includes("..")) return "路径不能包含 ..";
   for (const segment of segments) {
-    if (FORBIDDEN_ANY_SEGMENT.has(segment)) return "不能改动 " + segment;
-    if (segment === ".env" || (segment.startsWith(".env.") && segment !== ".env.example")) {
+    const lower = segment.toLowerCase();
+    if (FORBIDDEN_ANY_SEGMENT.has(lower)) return "不能改动 " + segment;
+    if (lower === ".env" || (lower.startsWith(".env.") && lower !== ".env.example")) {
       return "不能改动环境变量文件 " + segment;
     }
   }
   const first = segments[0];
-  if (FORBIDDEN_TOP_SEGMENTS.has(first) || first.startsWith("data-")) {
+  const firstLower = first.toLowerCase();
+  if (FORBIDDEN_TOP_SEGMENTS.has(firstLower) || firstLower.startsWith("data-")) {
     return "不能改动 " + first;
   }
   return undefined;

@@ -71,10 +71,18 @@ export function normalizeArxivId(raw: string | undefined): string | undefined {
 function xmlText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map(xmlText).filter(Boolean).join(" ");
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
-    if (typeof record["#text"] === "string") return record["#text"];
-    if (typeof record["#cdata"] === "string") return record["#cdata"];
+    const parts: string[] = [];
+    if (typeof record["#text"] === "string") parts.push(record["#text"]);
+    if (typeof record["#cdata"] === "string") parts.push(record["#cdata"]);
+    for (const [key, nested] of Object.entries(record)) {
+      if (key === "#text" || key === "#cdata" || key.startsWith("@_")) continue;
+      const textPart = xmlText(nested);
+      if (textPart) parts.push(textPart);
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
   }
   return "";
 }
@@ -153,10 +161,14 @@ function pluginToolContext(
   });
 }
 
-const SENSITIVE_ARG_KEY = /(secret|token|password|passwd|apikey|api_key|cookie|auth|privatekey|private_key)/i;
+const SENSITIVE_ARG_KEY = /(secret|token|password|passwd|api[-_]?key|cookie|auth|credential|private[-_]?key)/i;
+const SENSITIVE_URL_QUERY = /([?&](?:token|api_key|apikey|secret|key|access_token)=)[^&#\s]+/gi;
 
-/** Recursively mask credential-like tool argument keys before writing to SQLite audit logs. */
+/** Recursively mask credential-like tool argument keys and URL token query params before writing to SQLite audit logs. */
 export function redactToolArgs(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") {
+    return value.replace(SENSITIVE_URL_QUERY, "$1[REDACTED]");
+  }
   if (depth > 6 || value === null || value === undefined || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => redactToolArgs(item, depth + 1));
   const out: Record<string, unknown> = {};
@@ -520,6 +532,9 @@ function runRemember(store: Store, context: ToolContext, args: Record<string, un
     return text("dimension 必须是 identity / goals / interests / output / boundaries。", true);
   }
   if (!content) return text("缺少 content", true);
+  if (content.length > 300) {
+    return text("一条记忆最多 300 字，请精简后再写入。", true);
+  }
   const dim = dimension as ProfileDimension;
   const result = appendProfileEntryDetailed(store, dim, content);
   try {
@@ -535,6 +550,8 @@ function runRemember(store: Store, context: ToolContext, args: Record<string, un
       dimension: dim,
       layer: "semantic",
       monitorId: context.monitorId,
+      taskId: context.taskId,
+      provenanceTags: ["origin:worker_remember"],
       sourceKind: result.outcome === "superseded" ? "user_correction" : "observation",
       contradicts: result.outcome === "superseded",
       confidence: result.outcome === "superseded" ? 0.9 : 0.78,
@@ -552,8 +569,8 @@ function runRemember(store: Store, context: ToolContext, args: Record<string, un
 }
 
 function runNotify(store: Store, context: ToolContext, args: Record<string, unknown>): ToolExecution {
-  const title = String(args.title ?? "").trim();
-  const body = String(args.body ?? "").trim();
+  const title = String(args.title ?? "").trim().slice(0, 200);
+  const body = String(args.body ?? "").trim().slice(0, 4_000);
   if (!title || !body) return text("需要 title 和 body", true);
   const monitor = context.monitorId ? store.getMonitor(context.monitorId) : undefined;
   const output = monitor?.output;

@@ -136,7 +136,8 @@ export class UserRegistry {
   }
 
   find(username: string): UserInstance | undefined {
-    const name = this.canonical.get(username.toLowerCase());
+    const key = username.trim().normalize("NFC").toLowerCase();
+    const name = this.canonical.get(key);
     return name ? this.instances.get(name) : undefined;
   }
 
