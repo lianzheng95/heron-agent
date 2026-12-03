@@ -21,7 +21,7 @@ import { buildMonitorBundle, cloneMonitor, importMonitorBundle } from "./portabl
 import { buildSourceHealth } from "./source-health.js";
 import { searchAll } from "./search.js";
 import { TEMPLATES, applyTemplate } from "./templates.js";
-import { approveOutbox, listOutbox, outboxStats, rejectOutbox } from "./outbox.js";
+import { approveAllOutbox, approveOutbox, listOutbox, outboxStats, rejectAllOutbox, rejectOutbox } from "./outbox.js";
 import { recordMemoryItem } from "./memory-rsi.js";
 import { appendHistoryJournal, ensureMemoryFiles } from "./memory.js";
 import { registerMemoryRoutes } from "./routes/memory.js";
@@ -432,6 +432,19 @@ app.get("/api/outbox", (req, res) => {
   }
   const status = rawStatus ? (rawStatus as never) : undefined;
   res.json({ ok: true, outbox: listOutbox(store, limit, status), stats: outboxStats(store) });
+});
+
+app.post("/api/outbox/approve-all", (_req, res) => {
+  const count = approveAllOutbox(store);
+  if (count > 0) runtime.wake();
+  log.info("outbox_approved_all", { count });
+  res.json({ ok: true, count, stats: outboxStats(store) });
+});
+
+app.post("/api/outbox/reject-all", (_req, res) => {
+  const count = rejectAllOutbox(store);
+  log.info("outbox_rejected_all", { count });
+  res.json({ ok: true, count, stats: outboxStats(store) });
 });
 
 app.post("/api/outbox/:id/approve", (req, res) => {

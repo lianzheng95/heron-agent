@@ -308,11 +308,26 @@ export function approveOutbox(store: Store, id: string, now = new Date()): Outbo
   return outboxFromRow(store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id)!);
 }
 
+/** Approve all currently parked messages in one atomic statement. */
+export function approveAllOutbox(store: Store, now = new Date()): number {
+  const result = store.db.run(
+    "UPDATE outbox SET status = 'draft', approved_at = ? WHERE status = 'pending_approval'",
+    now.toISOString(),
+  );
+  return result.changes;
+}
+
 export function rejectOutbox(store: Store, id: string): OutboxRecord | undefined {
   const row = store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id);
   if (!row || row.status !== "pending_approval") return undefined;
   store.db.run("UPDATE outbox SET status = 'rejected' WHERE id = ?", id);
   return outboxFromRow(store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", id)!);
+}
+
+/** Reject all currently parked messages in one atomic statement. */
+export function rejectAllOutbox(store: Store): number {
+  const result = store.db.run("UPDATE outbox SET status = 'rejected' WHERE status = 'pending_approval'");
+  return result.changes;
 }
 
 /**

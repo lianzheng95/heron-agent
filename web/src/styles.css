@@ -1285,6 +1285,7 @@ a {
 }
 
 .home-context {
+  pointer-events: auto;
   width: min(820px, 100%);
   margin: 12px auto 0;
   display: flex;
@@ -1335,6 +1336,7 @@ a {
 }
 
 .home-starters {
+  pointer-events: auto;
   width: min(820px, 100%);
   margin: 16px auto 0;
   display: flex;
@@ -1365,6 +1367,7 @@ a {
 }
 
 .home-recent {
+  pointer-events: auto;
   width: min(820px, 100%);
   margin: 18px auto 0;
   padding: 4px;
@@ -3645,10 +3648,11 @@ textarea {
 /* --------------------------------------------------------------- slash hints */
 
 .chat-pending {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(820px, calc(100% - 48px));
+  width: min(820px, 100%);
   margin: 0 auto 8px;
   padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line));

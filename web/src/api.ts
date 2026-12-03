@@ -632,9 +632,15 @@ export async function importIdentity(card: unknown, includeProfile: boolean): Pr
   return body.owner;
 }
 
-export async function getOutbox(status?: string): Promise<{ outbox: OutboxMessage[]; stats: SystemStatus["outbox"] }> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return request<{ outbox: OutboxMessage[]; stats: SystemStatus["outbox"] }>(`/api/outbox${query}`);
+export async function getOutbox(
+  status?: string,
+  limit?: number,
+): Promise<{ outbox: OutboxMessage[]; stats: SystemStatus["outbox"] }> {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (limit !== undefined) params.set("limit", String(limit));
+  const query = params.toString();
+  return request<{ outbox: OutboxMessage[]; stats: SystemStatus["outbox"] }>(`/api/outbox${query ? `?${query}` : ""}`);
 }
 
 export async function approveOutboxMessage(id: string): Promise<void> {
@@ -643,6 +649,18 @@ export async function approveOutboxMessage(id: string): Promise<void> {
 
 export async function rejectOutboxMessage(id: string): Promise<void> {
   await request(`/api/outbox/${encodeURIComponent(id)}/reject`, { method: "POST" });
+}
+
+export async function approveAllOutboxMessages(): Promise<{ count: number; stats: SystemStatus["outbox"] }> {
+  return request<{ ok: boolean; count: number; stats: SystemStatus["outbox"] }>("/api/outbox/approve-all", {
+    method: "POST",
+  });
+}
+
+export async function rejectAllOutboxMessages(): Promise<{ count: number; stats: SystemStatus["outbox"] }> {
+  return request<{ ok: boolean; count: number; stats: SystemStatus["outbox"] }>("/api/outbox/reject-all", {
+    method: "POST",
+  });
 }
 
 export async function getEvents(

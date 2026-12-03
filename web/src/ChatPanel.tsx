@@ -324,6 +324,9 @@ export function ChatPanel({
   onSend,
   onSlash,
   onProbeResolved,
+  onApproveAll,
+  onRejectAll,
+  onOpenApprovals,
 }: {
   messages: ChatMessage[];
   streaming: boolean;
@@ -344,11 +347,15 @@ export function ChatPanel({
   onSend: (text: string) => void;
   onSlash: (command: string) => void;
   onProbeResolved: (question: ProfileProbeQuestion, action: ProfileProbeAction) => void;
+  onApproveAll?: () => Promise<void> | void;
+  onRejectAll?: () => Promise<void> | void;
+  onOpenApprovals?: () => void;
 }) {
   const [input, setInput] = useState("");
   const [showJump, setShowJump] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"approve" | "reject" | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Follow streaming output only while the user is already at the bottom.
@@ -375,6 +382,21 @@ export function ChatPanel({
     list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
     stickToBottomRef.current = true;
     setShowJump(false);
+  };
+
+  const runPendingDecision = async (kind: "approve" | "reject") => {
+    if (pendingAction) return;
+    const handler = kind === "approve" ? onApproveAll : onRejectAll;
+    if (handler) {
+      setPendingAction(kind);
+      try {
+        await handler();
+      } finally {
+        setPendingAction(null);
+      }
+      return;
+    }
+    onSend(kind === "approve" ? "把待发送的消息都批准，然后告诉我结果" : "把待发送的消息都拒绝");
   };
 
   const submit = () => {
@@ -546,19 +568,31 @@ export function ChatPanel({
         {pendingApprovals > 0 && (
           <div className="chat-pending">
             <span>有 {pendingApprovals} 条消息等你决定是否发送</span>
+            {onOpenApprovals && (
+              <button
+                type="button"
+                className="text-btn"
+                disabled={pendingAction !== null}
+                onClick={onOpenApprovals}
+              >
+                查看
+              </button>
+            )}
             <button
+              type="button"
               className="primary-btn small"
-              disabled={streaming}
-              onClick={() => onSend("把待发送的消息都批准，然后告诉我结果")}
+              disabled={pendingAction !== null || (!onApproveAll && streaming)}
+              onClick={() => void runPendingDecision("approve")}
             >
-              全部批准
+              {pendingAction === "approve" ? "批准中…" : "全部批准"}
             </button>
             <button
+              type="button"
               className="ghost-btn small"
-              disabled={streaming}
-              onClick={() => onSend("把待发送的消息都拒绝")}
+              disabled={pendingAction !== null || (!onRejectAll && streaming)}
+              onClick={() => void runPendingDecision("reject")}
             >
-              全部拒绝
+              {pendingAction === "reject" ? "处理中…" : "全部拒绝"}
             </button>
           </div>
         )}
@@ -567,6 +601,7 @@ export function ChatPanel({
             <div className="mention-menu-head">引用</div>
             {mentionMatches.map((item, index) => (
               <button
+                type="button"
                 key={`${item.kind}:${item.label}`}
                 className={`mention-item ${index === activeMenuIndex ? "active" : ""}`}
                 role="option"
@@ -584,6 +619,7 @@ export function ChatPanel({
           <div className="slash-hints" role="listbox" aria-label="可用指令">
             {slashMatches.map((command, index) => (
               <button
+                type="button"
                 key={command.name}
                 className={`slash-hint ${index === activeMenuIndex ? "active" : ""}`}
                 role="option"
@@ -642,7 +678,7 @@ export function ChatPanel({
             rows={1}
             disabled={streaming}
           />
-          <button className="send-btn" onClick={submit} disabled={streaming || !input.trim()} aria-label="发送">
+          <button type="button" className="send-btn" onClick={submit} disabled={streaming || !input.trim()} aria-label="发送">
             <ChatIcon name="send" />
           </button>
         </div>
@@ -664,7 +700,7 @@ export function ChatPanel({
             </div>
             <div className="home-starters" aria-label="试试这些">
               {HOME_STARTERS.map((starter) => (
-                <button key={starter} className="home-starter" onClick={() => onSend(starter)} disabled={streaming}>
+                <button type="button" key={starter} className="home-starter" onClick={() => onSend(starter)} disabled={streaming}>
                   {starter}
                 </button>
               ))}
@@ -673,12 +709,12 @@ export function ChatPanel({
               <section className="home-recent" aria-label="最近结果">
                 <div className="home-recent-head">
                   <span>最近结果</span>
-                  <button className="text-btn" onClick={home.onOpenResults}>
+                  <button type="button" className="text-btn" onClick={home.onOpenResults}>
                     全部 →
                   </button>
                 </div>
                 {home.recent.map((item) => (
-                  <button key={item.id} className="home-recent-row" onClick={home.onOpenResults}>
+                  <button type="button" key={item.id} className="home-recent-row" onClick={home.onOpenResults}>
                     <span className={`home-recent-dot ${item.status}`} aria-hidden />
                     <span className="home-recent-title">{item.title}</span>
                     <span className="home-recent-meta">

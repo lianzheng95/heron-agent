@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   appendMemory,
+  approveAllOutboxMessages,
   approveOutboxMessage,
   createSchedule,
   deleteMemoryEntry,
@@ -16,6 +17,7 @@ import {
   getSystem,
   getToolCalls,
   listSchedules,
+  rejectAllOutboxMessages,
   rejectOutboxMessage,
   runBackup,
   runExport,
@@ -106,15 +108,18 @@ export function OpsModal({
   onClose,
   refresh,
   embedded = false,
+  initialTab = "overview",
 }: {
   bootstrap: Bootstrap;
   onClose: () => void;
   refresh: () => Promise<void> | void;
   embedded?: boolean;
+  initialTab?: Tab;
 }) {
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [system, setSystem] = useState<SystemStatus | undefined>(bootstrap.system);
   const [outbox, setOutbox] = useState<OutboxMessage[]>([]);
+  const [pendingOutbox, setPendingOutbox] = useState<OutboxMessage[]>([]);
   const [toolCalls, setToolCalls] = useState<ToolCallRecord[]>([]);
   const [memory, setMemory] = useState<MemoryDoc | null>(null);
   const [profileDraft, setProfileDraft] = useState("");
@@ -149,6 +154,10 @@ export function OpsModal({
   }, []);
 
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
     return () => {
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     };
@@ -156,14 +165,16 @@ export function OpsModal({
 
   const load = useCallback(async () => {
     try {
-      const [next, box, exported, nextSchedules] = await Promise.all([
+      const [next, box, pendingBox, exported, nextSchedules] = await Promise.all([
         getSystem(),
         getOutbox(),
+        getOutbox("pending_approval", 200),
         getExports(),
         listSchedules(),
       ]);
       setSystem(next);
       setOutbox(box.outbox);
+      setPendingOutbox(pendingBox.outbox);
       setArchives(exported.files);
       setArchiveMeta({ dir: exported.dir, hour: exported.hour });
       setSchedules(nextSchedules);
@@ -290,6 +301,25 @@ export function OpsModal({
       await load();
       await refresh();
       flash(approve ? "已批准，正在立即发送" : "已拒绝", false);
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decideAll = async (approve: boolean) => {
+    setBusy(true);
+    try {
+      const result = approve ? await approveAllOutboxMessages() : await rejectAllOutboxMessages();
+      await load();
+      await refresh();
+      flash(
+        approve
+          ? `已全部批准（${result.count} 条），正在立即发送`
+          : `已全部拒绝（${result.count} 条）`,
+        false,
+      );
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), true);
     } finally {
@@ -431,7 +461,7 @@ export function OpsModal({
     }
   };
 
-  const pending = outbox.filter((message) => message.status === "pending_approval");
+  const pending = pendingOutbox;
   const failureCount = system?.queue.failedLastHour ?? 0;
 
   return (
@@ -682,6 +712,17 @@ export function OpsModal({
               {pending.length === 0 && (
                 <p className="ops-empty">没有待审批的消息。关注任务选择了“发送前需要我审批”时，结果会停在这里等你决定。</p>
               )}
+              {pending.length > 1 && (
+                <div className="ops-actions">
+                  <span className="ops-muted">共 {pending.length} 条待审批</span>
+                  <button type="button" className="primary-btn small" disabled={busy} onClick={() => void decideAll(true)}>
+                    全部批准
+                  </button>
+                  <button type="button" className="ghost-btn small" disabled={busy} onClick={() => void decideAll(false)}>
+                    全部拒绝
+                  </button>
+                </div>
+              )}
               {pending.map((message) => (
                 <article key={message.id} className="ops-card">
                   <header>
@@ -692,8 +733,8 @@ export function OpsModal({
                   <footer>
                     <span className="ops-muted">{message.channel}{message.target ? ` · ${message.target}` : ""}{message.replyTo ? " · 回复原消息" : ""} · {timeAgo(message.createdAt)}</span>
                     <div className="ops-actions">
-                      <button className="primary-btn small" disabled={busy} onClick={() => void decide(message.id, true)}>批准发送</button>
-                      <button className="ghost-btn small" disabled={busy} onClick={() => void decide(message.id, false)}>拒绝</button>
+                      <button type="button" className="primary-btn small" disabled={busy} onClick={() => void decide(message.id, true)}>批准发送</button>
+                      <button type="button" className="ghost-btn small" disabled={busy} onClick={() => void decide(message.id, false)}>拒绝</button>
                     </div>
                   </footer>
                 </article>

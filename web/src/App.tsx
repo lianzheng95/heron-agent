@@ -12,6 +12,7 @@ import type {
 } from "./types";
 import {
   ApiError,
+  approveAllOutboxMessages,
   bulkAppendIntent,
   cancelTask,
   createChatSession,
@@ -23,6 +24,7 @@ import {
   getSystem,
   logout,
   pinChatSession,
+  rejectAllOutboxMessages,
   retryTask,
   setCurrentUser,
   searchAll,
@@ -127,6 +129,7 @@ function App() {
   const [streaming, setStreaming] = useState(false);
   const [modal, setModal] = useState<"monitors" | "settings" | "ops" | "digest" | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
+  const [opsInitialTab, setOpsInitialTab] = useState<"overview" | "approvals">("overview");
   /** Which settings block to scroll to when the user is sent there from elsewhere. */
   const [settingsFocus, setSettingsFocus] = useState<"feishu" | undefined>(undefined);
   /** First run: the interview takes over the chat surface until the user dismisses it. */
@@ -275,6 +278,29 @@ function App() {
     void send(`关于这条结果：${task.title}（结果 ID：${task.id}），帮我解释关键点，并给出下一步建议。`);
   };
 
+  const openOps = (tab: "overview" | "approvals" = "overview") => {
+    setOpsInitialTab(tab);
+    setView("ops");
+  };
+
+  const handleBatchOutbox = async (approve: boolean) => {
+    try {
+      const result = approve ? await approveAllOutboxMessages() : await rejectAllOutboxMessages();
+      await refresh();
+      showToast(
+        approve ? "已全部批准" : "已全部拒绝",
+        result.count > 0
+          ? approve
+            ? `${result.count} 条待审批消息已放行，正在发送。`
+            : `已拒绝 ${result.count} 条待发送消息。`
+          : "当前没有待审批消息。",
+        false,
+      );
+    } catch (err) {
+      showToast("审批操作失败", err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const toggleMonitorGroup = async (ids: string[], enabled: boolean) => {
     try {
       await setMonitorsEnabled(ids, enabled);
@@ -295,6 +321,12 @@ function App() {
   const taskStatusRef = useRef<Map<string, TaskStatus>>(new Map());
   const initializedRef = useRef(false);
   const toastTimerRef = useRef<number | undefined>(undefined);
+
+  const showToast = useCallback((title: string, body: string, isError = false) => {
+    setToast({ title, body, error: isError });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 7000);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -812,7 +844,7 @@ function App() {
           <button
             type="button"
             className={`topbar-status-pill ${activeMonitors > 0 ? "active" : ""}`}
-            onClick={() => setView("ops")}
+            onClick={() => openOps("overview")}
             title="打开运行台查看实时状态"
           >
             <span className="topbar-status-dot" aria-hidden="true" />
@@ -889,7 +921,7 @@ function App() {
           onNewMonitor={() => setModal("monitors")}
           onOpenPlugins={() => setView("plugins")}
           onOpenEvolution={() => setView("evolution")}
-          onOpenOps={() => setView("ops")}
+          onOpenOps={() => openOps("overview")}
           onOpenSettings={() => openSettings()}
         />
 
@@ -986,6 +1018,9 @@ function App() {
                 }}
                 onSend={send}
                 onSlash={(command) => void runSlash(command)}
+                onApproveAll={() => handleBatchOutbox(true)}
+                onRejectAll={() => handleBatchOutbox(false)}
+                onOpenApprovals={() => openOps("approvals")}
               />
             </main>
           )}
@@ -1097,6 +1132,7 @@ function App() {
             <OpsModal
               embedded
               bootstrap={bootstrap}
+              initialTab={opsInitialTab}
               onClose={() => setView("chat")}
               refresh={refresh}
             />
@@ -1211,7 +1247,7 @@ function App() {
             { id: "nav-saved", group: "导航", label: "收藏夹", hint: "查看已收藏的高价值结果", keywords: "saved bookmarks", action: () => setView("saved") },
             { id: "nav-plugins", group: "Agent 能力", label: "插件中心（46 个内置插件）", hint: "热插拔信息源与工具授权", keywords: "plugin 插件 amap imap todoist", action: () => setView("plugins") },
             { id: "nav-evolution", group: "Agent 能力", label: "自进化（RSI）", hint: "查看与合入实验提案", keywords: "evolution rsi", action: () => setView("evolution") },
-            { id: "nav-ops", group: "系统", label: "运行台（Ops）", hint: "队列、定时器、审计与指标", keywords: "ops metrics", action: () => setView("ops") },
+            { id: "nav-ops", group: "系统", label: "运行台（Ops）", hint: "队列、定时器、审计与指标", keywords: "ops metrics", action: () => openOps("overview") },
             { id: "nav-settings", group: "系统", label: "设置与记忆画像", hint: "API Key、USER.md 与偏好", keywords: "settings memory", action: () => openSettings() },
             { id: "nav-inbox", group: "任务", label: "全部收件箱", hint: "查看所有来源捕获的原始事件", keywords: "inbox events", action: () => setView("inbox") },
             { id: "nav-results", group: "任务", label: "全部结果", hint: "查看已完成的 Worker 交付报告", keywords: "results tasks", action: () => { setResultMonitorFilter("all"); setView("results"); } },
