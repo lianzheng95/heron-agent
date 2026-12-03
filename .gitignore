@@ -8,11 +8,16 @@ dist-test/
 out/
 release/
 *.tsbuildinfo
+*.tgz
+*.zip
+*.tar.gz
 
 # env / secrets / personal config
 .env
 .env.*
 !.env.example
+.envrc
+.npmrc
 *.pem
 *.p8
 *.pfx
@@ -41,11 +46,13 @@ tmp/
 # screenshots are generated locally by ui:smoke; the repository ships no binaries
 screenshots/
 *.db
+*.db-journal
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
 *.log
+*.pid
 logs/
 .cache/
 .desktop-profile/
@@ -56,9 +63,17 @@ vendor/
 # editors / OS
 .DS_Store
 Thumbs.db
+desktop.ini
 .idea/
+.history/
 .vscode/*
 !.vscode/extensions.json
+*.swp
+*.swo
+*.orig
+*.rej
+.eslintcache
+.stylelintcache
 
 # test / coverage
 coverage/
