@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist-test",
+    "noEmit": false
+  },
+  "include": [
+    "server/**/*.ts",
+    "tests/**/*.ts",
+    "web/src/types.ts",
+    "web/src/monitor-config.ts",
+    "web/src/sidebar-model.ts",
+    "web/src/thread-model.ts",
+    "web/src/markdown-model.ts",
+    "web/src/download-filename.ts",
+    "web/src/intent-diff.ts"
+  ]
+}

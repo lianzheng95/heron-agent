@@ -27,18 +27,19 @@ jobs:
       - name: Secret scan
         run: npm run check:secrets
       - name: Typecheck
-        run: npm run typecheck:app
+        run: npm run typecheck
+      - name: Test
+        run: npm test
       - name: Build
         run: npm run build
       - name: Health smoke check
         shell: bash
         env:
-          ALLOW_ANONYMOUS: "1"
           DATA_DIR: data-ci
         run: |
           node dist/server/index.js > server.log 2>&1 &
           SERVER_PID=$!
-          node -e "const end=Date.now()+45000;(async()=>{while(Date.now()<end){try{const r=await fetch('http://127.0.0.1:8787/api/health');if(r.ok)process.exit(0)}catch{}await new Promise(r=>setTimeout(r,500))}console.error('server did not become healthy');process.exit(1)})()"
+          node -e "const end=Date.now()+45000;(async()=>{while(Date.now()<end){try{const r=await fetch('http://127.0.0.1:8787/api/health');if(r.ok){const b=await r.json();if(b.degraded===false)process.exit(0)}}catch{}await new Promise(r=>setTimeout(r,500))}console.error('server did not become healthy or is degraded');process.exit(1)})()"
           STATUS=$?
           kill $SERVER_PID 2>/dev/null || true
           if [ $STATUS -ne 0 ]; then cat server.log; exit $STATUS; fi

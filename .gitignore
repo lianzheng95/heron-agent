@@ -7,6 +7,7 @@ dist/
 dist-test/
 out/
 release/
+.tmp-build/
 *.tsbuildinfo
 *.tgz
 *.zip
@@ -84,11 +85,7 @@ test-results/
 audit/
 *.out.txt
 
-# internal dev/test tooling (kept locally for QA, excluded from GitHub release tree)
-tests/
-tsconfig.test.json
-.editorconfig
-.nvmrc
+# brand source material and local-only QA tooling (kept on disk, not published)
 assets/brand/source/
 assets/brand/alternatives/
 assets/brand/prompts.json
