@@ -68,3 +68,18 @@ test-results/
 # transient audit workspaces (parallel agent output, never published)
 audit/
 *.out.txt
+
+# internal dev/test tooling (kept locally for QA, excluded from GitHub release tree)
+tests/
+tsconfig.test.json
+.editorconfig
+.nvmrc
+assets/brand/source/
+assets/brand/alternatives/
+assets/brand/prompts.json
+assets/brand/README.md
+scripts/brand-from-aigc.py
+scripts/soak-test.mjs
+scripts/ui-smoke.mjs
+scripts/ui-scroll-check.mjs
+scripts/seed-demo.mjs

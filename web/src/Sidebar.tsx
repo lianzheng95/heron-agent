@@ -45,6 +45,7 @@ export function Sidebar({
   view,
   activeMonitorId,
   activeMonitorTab,
+  resultMonitorFilter = "all",
   briefingPeriod,
   monitors,
   tasks,
@@ -76,6 +77,7 @@ export function Sidebar({
   view: WorkspaceView;
   activeMonitorId?: string;
   activeMonitorTab: MonitorSubTab;
+  resultMonitorFilter?: string;
   briefingPeriod: BriefingPeriod;
   monitors: Monitor[];
   tasks: Task[];
@@ -240,7 +242,7 @@ export function Sidebar({
             <div className="rail-head-actions">
               {(resultCounts.all > 0 || inboxCount > 0) && (
                 <button
-                  className={`text-btn rail-head-link ${view === "results" || view === "inbox" ? "is-active" : ""}`}
+                  className={`text-btn rail-head-link ${(view === "results" && resultMonitorFilter !== "__standalone__") || view === "inbox" ? "is-active" : ""}`}
                   onClick={() => onSelectResults("all", "all")}
                   title="查看所有任务的结果总览"
                 >
@@ -407,7 +409,7 @@ export function Sidebar({
               {(standaloneTasks.length > 0 || schedules.length > 0) && (
                 <div className="rail-task rail-task-standalone">
                   <button
-                    className={`rail-item ${view === "results" ? "active" : ""}`}
+                    className={`rail-item ${view === "results" && resultMonitorFilter === "__standalone__" ? "active" : ""}`}
                     onClick={() => onSelectResults("all", "__standalone__")}
                     title="对话派发的一次性任务与定时计划产出"
                   >

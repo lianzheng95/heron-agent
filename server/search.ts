@@ -60,15 +60,36 @@ export function searchAll(store: Store, rawQuery: string, limit = 15): SearchRes
     pattern,
     safeLimit,
   );
-  const taskRows = store.db.all<SearchTaskRow>(
-    `SELECT id FROM tasks
-      WHERE title LIKE ? ESCAPE '!' OR summary LIKE ? ESCAPE '!' OR cancel_reason LIKE ? ESCAPE '!'
-      ORDER BY created_at DESC LIMIT ?`,
-    pattern,
-    pattern,
-    pattern,
-    safeLimit,
-  );
+  const tagSearch = query.includes(":");
+  const taskRows = tagSearch
+    ? store.db.all<SearchTaskRow>(
+        `SELECT id FROM tasks
+          WHERE title LIKE ? ESCAPE '!'
+             OR summary LIKE ? ESCAPE '!'
+             OR cancel_reason LIKE ? ESCAPE '!'
+             OR instruction LIKE ? ESCAPE '!'
+             OR provenance_tags_json LIKE ? ESCAPE '!'
+          ORDER BY created_at DESC LIMIT ?`,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        safeLimit,
+      )
+    : store.db.all<SearchTaskRow>(
+        `SELECT id FROM tasks
+          WHERE title LIKE ? ESCAPE '!'
+             OR summary LIKE ? ESCAPE '!'
+             OR cancel_reason LIKE ? ESCAPE '!'
+             OR instruction LIKE ? ESCAPE '!'
+          ORDER BY created_at DESC LIMIT ?`,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        safeLimit,
+      );
   const eventRows = store.db.all<SearchEventRow>(
     `SELECT id, source_id AS sourceId, dedupe_key AS dedupeKey, title, url, abstract,
             published_at AS publishedAt, received_at AS receivedAt, status, routed_count AS routedCount

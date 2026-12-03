@@ -35,13 +35,11 @@ import {
   getFeishuChats,
   pollFeishu,
   importMonitor,
-  login,
   logout,
   pinChatSession,
   retryTask,
   saveFeishuConfig,
   diagnoseFeishu,
-  saveOnboarding,
   saveOwner,
   saveSettings,
   startFeishuVerification,
@@ -49,14 +47,10 @@ import {
   exportIdentity,
   importIdentity,
   getMemory,
-  getOnboarding,
   updateMemoryEntry,
   deleteMemoryEntry,
   updateProfileProbeConfig,
-  answerOnboarding,
-  skipOnboarding,
   unbindOwnerIdentity,
-  type OnboardingView,
   setCurrentUser,
   searchAll,
   setMonitorsEnabled,
@@ -70,8 +64,9 @@ import { formatVolumePolicy } from "./monitor-config";
 import { MonitorConfigCard } from "./MonitorConfigCard";
 import { JsonView } from "./JsonView";
 import { OpsModal } from "./OpsModal";
-import { DigestModal } from "./DigestModal";
 import { Markdown } from "./Markdown";
+import { LoginScreen } from "./LoginScreen";
+import { OnboardingChat } from "./OnboardingChat";
 import { Sidebar, type BriefingPeriod, type MonitorSubTab, type WorkspaceView } from "./Sidebar";
 import { HeronGlyph } from "./HeronGlyph";
 import { BriefingWorkspace, InboxWorkspace, MonitorWorkspace, ResultsWorkspace, SavedWorkspace, SearchWorkspace } from "./WorkspaceViews";
@@ -1277,134 +1272,6 @@ function MonitorsModal({
  * becomes USER.md, which is what actually shapes its judgement.
  */
 /**
- * The first-run interview, as a conversation instead of a form.
- *
- * Scripted server-side (so it works without a model, never wanders, and saves
- * each answer as it is given); rendered here with the same bubbles and composer
- * as the normal chat, so it feels like talking to Heron rather than filling in a
- * profile. Everything recorded is editable afterwards in Settings → 我的资料.
- */
-function OnboardingChat({ onDone }: { onDone: () => void }) {
-  const [view, setView] = useState<OnboardingView | null>(null);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const listRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let alive = true;
-    getOnboarding()
-      .then((next) => {
-        if (alive) setView(next);
-      })
-      .catch((err) => {
-        if (alive) setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const list = listRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
-  }, [view]);
-
-  const send = async () => {
-    const text = input.trim();
-    if (!text || busy) return;
-    setBusy(true);
-    setError("");
-    setInput("");
-    try {
-      const next = await answerOnboarding(text);
-      setView(next);
-    } catch (err) {
-      setInput(text);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const skipAll = async () => {
-    setBusy(true);
-    try {
-      await skipOnboarding();
-      onDone();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const history = view?.history ?? [];
-
-  return (
-    <main className="main-single">
-      <div className="chat-panel">
-        <div className="chat-scroll" ref={listRef}>
-          <div className="chat-inner">
-            <div className="chat-day">第一次见面</div>
-            {history.map((message, index) => (
-              <div key={index} className={`message ${message.role === "user" ? "message-user" : "message-agent"}`}>
-                {message.role === "agent" && <div className="message-mark" aria-label="Heron"><HeronGlyph /></div>}
-                <div className="message-body">
-                  {message.role === "agent" ? <Markdown text={message.text} /> : <p>{message.text}</p>}
-                </div>
-              </div>
-            ))}
-            {busy && <div className="stream-caret" aria-hidden />}
-          </div>
-        </div>
-        {error && <div className="banner error">{error}</div>}
-        <div className="composer-wrap">
-          {view?.done ? (
-            <div className="composer-hint" style={{ pointerEvents: "auto", textAlign: "center" }}>
-              <button className="primary-btn" onClick={onDone} disabled={busy}>
-                开始使用
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="composer">
-                <textarea
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      void send();
-                    }
-                  }}
-                  placeholder={view?.question?.optional ? "回答，或者回「跳过」" : "回答后按 Enter"}
-                  rows={1}
-                  disabled={busy}
-                />
-                <button className="send-btn" onClick={() => void send()} disabled={busy || !input.trim()} aria-label="发送">
-                  <Icon name="send" />
-                </button>
-              </div>
-              <button className="text-btn" style={{ pointerEvents: "auto" }} onClick={() => void skipAll()} disabled={busy}>
-                整个先跳过
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    </main>
-  );
-}
-
-/**
- * "我的资料": everything the agent believes about its owner, editable.
- *
- * The interview records as it goes; this is the review surface. It reads the
- * same USER.md the prompts use, so editing here changes behaviour on the next
- * turn — and each change is versioned by the memory layer.
- */
-/**
  * "我的资料": everything the agent believes about its owner, editable.
  *
  * The interview records as it goes; this is the review surface. It reads the
@@ -2277,60 +2144,6 @@ function SettingsModal({
   );
 }
 
-/** Login = registration: no password, the username IS the local identity. */
-function LoginScreen({ onDone, initial }: { onDone: (username: string) => void; initial?: string }) {
-  const [value, setValue] = useState(initial ?? "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const submit = async () => {
-    const username = value.trim();
-    if (!username || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await login(username);
-      onDone(result.username);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="boot-screen login-screen">
-      <div className="brand-glyph large"><HeronGlyph /></div>
-      <h1>Heron</h1>
-      <p>输入用户名即可，未注册会自动创建</p>
-      <form
-        className="login-card"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <input
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          placeholder="用户名"
-          aria-label="用户名"
-          autoComplete="username"
-          maxLength={32}
-          autoFocus
-        />
-        <button className="primary-btn" type="submit" disabled={busy || !value.trim()}>
-          {busy ? "进入中…" : "进入 / 注册"}
-        </button>
-      </form>
-      {error && <p className="login-error">{error}</p>}
-      <p className="login-hint">
-        支持中文、字母、数字、下划线和短横线，1-32 个字符。数据只保存在本机，并按用户目录隔离。
-      </p>
-    </div>
-  );
-}
-
 function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [user, setUser] = useState<string | null>(() => getCurrentUser());
@@ -3074,6 +2887,7 @@ function App() {
           view={view}
           activeMonitorId={activeMonitorId}
           activeMonitorTab={activeMonitorTab}
+          resultMonitorFilter={resultMonitorFilter}
           briefingPeriod={briefingPeriod}
           monitors={bootstrap.state.monitors}
           tasks={tasks}
@@ -3416,7 +3230,6 @@ function App() {
       {modal === "ops" && (
         <OpsModal bootstrap={bootstrap} onClose={() => setModal(null)} refresh={refresh} />
       )}
-      {modal === "digest" && <DigestModal onClose={() => setModal(null)} />}
       <CommandPalette
         open={cmdkOpen}
         onClose={() => setCmdkOpen(false)}

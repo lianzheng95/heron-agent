@@ -863,8 +863,16 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           return textResult(`找不到 Monitor ${id}。现有：${known}`, true);
         }
         const patch: Parameters<ChatToolContext["updateMonitor"]>[1] = {};
-        if (params.name !== undefined) patch.name = String(params.name);
-        if (params.intent !== undefined) patch.intent = String(params.intent);
+        if (params.name !== undefined) {
+          const cleanName = String(params.name).trim();
+          if (!cleanName) return textResult("更新失败：name 不能为空。", true);
+          patch.name = cleanName;
+        }
+        if (params.intent !== undefined) {
+          const cleanIntent = String(params.intent).trim();
+          if (!cleanIntent) return textResult("更新失败：intent 不能为空。", true);
+          patch.intent = cleanIntent;
+        }
         if (params.enabled !== undefined) patch.enabled = Boolean(params.enabled);
         if (params.volume !== undefined) patch.volume = params.volume;
         if (params.maxSummaryChars !== undefined) {
@@ -877,13 +885,20 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
             }
             patch.maxSummaryChars = Math.floor(parsedMax);
           }
-        } else if (params.intent !== undefined) {
-          const derived = summaryLimitFromIntent(String(params.intent));
+        } else if (patch.intent !== undefined) {
+          const derived = summaryLimitFromIntent(patch.intent);
           if (derived) patch.maxSummaryChars = derived;
         }
         if (params.tools !== undefined) {
-          if (!Array.isArray(params.tools)) return textResult("tools 必须是字符串数组。", true);
-          patch.tools = params.tools.map(String);
+          if (!Array.isArray(params.tools) || !params.tools.every((item: unknown) => typeof item === "string")) {
+            return textResult("更新失败：tools 必须是工具名字符串数组。", true);
+          }
+          const allowedToolSet = new Set(allMonitorToolNames());
+          const unknownTools = (params.tools as string[]).filter((toolName) => !allowedToolSet.has(toolName));
+          if (unknownTools.length) {
+            return textResult(`更新失败：未知工具 ${unknownTools.join(", ")}。`, true);
+          }
+          patch.tools = [...new Set(params.tools as string[])];
         }
         if (params.output !== undefined) patch.output = params.output;
         if (params.sourceIds !== undefined) {

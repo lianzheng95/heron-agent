@@ -161,7 +161,14 @@ function sessionGroups(
   const order: string[] = [];
   const groups = new Map<string, Task[]>();
   for (const task of tasks) {
-    const key = task.sessionId && byId.has(task.sessionId) ? task.sessionId : "__loose";
+    const key =
+      task.sessionId && byId.has(task.sessionId)
+        ? task.sessionId
+        : !task.monitorId
+          ? task.scheduleId || task.triggerKind === "schedule"
+            ? "__schedule"
+            : "__oneoff"
+          : "__loose";
     if (!groups.has(key)) {
       groups.set(key, []);
       order.push(key);
@@ -180,11 +187,13 @@ function sessionGroups(
     const done = list.filter((task) => task.status === "done").length;
     const cancelled = list.filter((task) => task.status === "cancelled").length;
     const cost = session?.costUsd ?? 0;
+    const fallbackLabel =
+      key === "__schedule" ? "定时计划产出" : key === "__oneoff" ? "对话与手动任务" : "更早的结果";
     return {
       key,
       session,
       tasks: list,
-      label: session ? sessionLabel(session, session.title, stamp) : "更早的结果",
+      label: session ? sessionLabel(session, session.title, stamp) : fallbackLabel,
       meta: [
         `${list.length} 条`,
         done ? `${done} 完成` : "",

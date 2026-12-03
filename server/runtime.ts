@@ -1265,6 +1265,20 @@ export class Runtime {
           ...patch,
           ...(patch.intent !== undefined ? { intentSource: "chat" } : {}),
         });
+        if (updated) {
+          try {
+            appendHistoryJournal(this.store, {
+              kind: "monitor_updated",
+              title: `更新关注任务「${updated.name}」`,
+              detail: Object.keys(patch).join(", "),
+              provenanceTags: updated.provenanceTags,
+              chatSessionId: sessionId,
+              monitorId: updated.id,
+            });
+          } catch {
+            // non-fatal
+          }
+        }
         if (updated?.enabled) this.wake(updated.sourceIds);
         return updated;
       },

@@ -11,7 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-713%20Passing-15803d?style=flat-square" alt="713 Tests Passing" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/Tests-723%20Passing-15803d?style=flat-square" alt="723 Tests Passing" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -193,8 +193,8 @@ npm run tray
 | [`docs/sources.md`](docs/sources.md) | 46 个内置插件与 95 个工具完整清单 |
 | [`docs/plugins.md`](docs/plugins.md) | 插件 SDK 与自定义插件开发指南 |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4 层 Memory RSI 记忆引擎设计规范 |
-| [`SECURITY.md`](SECURITY.md) | 安全模型与漏洞反馈说明 |
-| [`CHANGELOG.md`](CHANGELOG.md) | 版本演进与更新日志 |
+| [`.github/SECURITY.md`](.github/SECURITY.md) | 安全模型与漏洞反馈说明 |
+| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 版本演进与更新日志 |
 
 ---
 
