@@ -19,22 +19,51 @@ let traceMessages: TraceMessage[] = [];
 let traceUsage: { inputTokens: number; outputTokens: number; costUsd?: number } = { inputTokens: 0, outputTokens: 0 };
 let traceStartedAt = new Date().toISOString();
 
+export function buildTraceForPayload(
+  payload: WorkerPayload,
+  input: {
+    startedAt: string;
+    endedAt?: string;
+    messages: TraceMessage[];
+    usage: { inputTokens: number; outputTokens: number; costUsd?: number };
+    result?: { status: string; summary?: string; reason?: string; error?: string };
+  },
+): RunTrace {
+  return {
+    runId: payload.runId,
+    taskId: payload.task.id,
+    monitorId: payload.task.monitorId,
+    provenance: {
+      triggerKind: payload.task.triggerKind,
+      originChatSessionId: payload.task.originChatSessionId ?? payload.monitor?.originChatSessionId,
+      monitorId: payload.task.monitorId,
+      monitorName: payload.monitor?.name,
+      scheduleId: payload.task.scheduleId,
+      eventId: payload.task.eventId,
+      sourceId: payload.task.sourceId,
+      sourceName: payload.task.sourceName,
+      tags: payload.task.provenanceTags,
+    },
+    provider: payload.provider,
+    model: payload.model,
+    startedAt: input.startedAt,
+    endedAt: input.endedAt ?? new Date().toISOString(),
+    systemPrompt: payload.systemPrompt,
+    userMessage: payload.userMessage,
+    messages: input.messages,
+    usage: input.usage,
+    result: input.result,
+  };
+}
+
 function buildTrace(result?: { status: string; summary?: string; reason?: string; error?: string }): RunTrace | undefined {
   if (!currentPayload) return undefined;
-  return {
-    runId: currentPayload.runId,
-    taskId: currentPayload.task.id,
-    monitorId: currentPayload.task.monitorId,
-    provider: currentPayload.provider,
-    model: currentPayload.model,
+  return buildTraceForPayload(currentPayload, {
     startedAt: traceStartedAt,
-    endedAt: new Date().toISOString(),
-    systemPrompt: currentPayload.systemPrompt,
-    userMessage: currentPayload.userMessage,
     messages: traceMessages,
     usage: traceUsage,
     result,
-  };
+  });
 }
 
 export function normalizeCancelReason(raw: unknown): string {

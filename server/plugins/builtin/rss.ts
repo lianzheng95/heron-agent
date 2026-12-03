@@ -20,15 +20,19 @@ function extractXmlText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) {
-    for (const entry of value) {
-      const text = extractXmlText(entry);
-      if (text) return text;
-    }
-    return "";
+    return value.map(extractXmlText).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   }
   if (typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    if (obj["#text"] !== undefined) return extractXmlText(obj["#text"]);
+    const parts: string[] = [];
+    if (obj["#text"] !== undefined) parts.push(extractXmlText(obj["#text"]));
+    if (obj["#cdata"] !== undefined) parts.push(extractXmlText(obj["#cdata"]));
+    for (const [key, nested] of Object.entries(obj)) {
+      if (key === "#text" || key === "#cdata" || key.startsWith("@_")) continue;
+      const piece = extractXmlText(nested);
+      if (piece) parts.push(piece);
+    }
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   }
   return "";
 }
@@ -48,8 +52,8 @@ function extractRssLink(item: any): string {
 
 export function parseRssItems(text: string, maxItems = 4): SourceItem[] {
   const parsed = parser.parse(text) as any;
-  const rawItems = asArray(parsed?.rss?.channel?.item ?? parsed?.feed?.entry);
-  const max = Math.max(1, Math.min(20, maxItems));
+  const rawItems = asArray(parsed?.rss?.channel?.item ?? parsed?.feed?.entry ?? parsed?.["rdf:RDF"]?.item);
+  const max = Number.isFinite(maxItems) ? Math.max(1, Math.min(20, Math.floor(maxItems))) : 4;
   return rawItems
     .slice(0, max)
     .map((item: any): SourceItem | undefined => {

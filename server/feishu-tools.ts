@@ -169,7 +169,7 @@ async function doc(service: FeishuService, args: Record<string, unknown>): Promi
   const raw = str(args.documentId) || str(args.url);
 
   if (action === "create") {
-    const title = str(args.title) || "Heron 文档";
+    const title = (str(args.title) || "Heron 文档").slice(0, 200);
     const created = await client.createDocument(title, str(args.folderToken) || undefined);
     return ok(`已创建文档《${created.title}》\ndocumentId: ${created.documentId}${created.url ? `\n${created.url}` : ""}`);
   }
@@ -193,11 +193,17 @@ async function doc(service: FeishuService, args: Record<string, unknown>): Promi
   if (action === "append") {
     const text = str(args.text);
     if (!text) return fail("append 需要 text");
+    if (text.length > 20_000) return fail("追加内容太长（上限 20000 字），请分段追加。");
     const documentId = await documentIdFrom(service, raw);
     const rawIndex = args.index;
     const index =
-      rawIndex !== undefined && rawIndex !== null && rawIndex !== "" && Number.isFinite(Number(rawIndex))
-        ? Number(rawIndex)
+      rawIndex !== undefined &&
+      rawIndex !== null &&
+      rawIndex !== "" &&
+      typeof rawIndex !== "boolean" &&
+      Number.isFinite(Number(rawIndex)) &&
+      Number(rawIndex) >= 0
+        ? Math.floor(Number(rawIndex))
         : undefined;
     await client.appendDocumentText(documentId, text, {
       parentBlockId: str(args.parentBlockId) || undefined,

@@ -18,10 +18,18 @@ function asArray<T>(value: T | T[] | undefined): T[] {
 function xmlText(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map(xmlText).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
-    if (typeof record["#text"] === "string") return record["#text"];
-    if (typeof record["#cdata"] === "string") return record["#cdata"];
+    const parts: string[] = [];
+    if (typeof record["#text"] === "string") parts.push(record["#text"]);
+    if (typeof record["#cdata"] === "string") parts.push(record["#cdata"]);
+    for (const [key, nested] of Object.entries(record)) {
+      if (key === "#text" || key === "#cdata" || key.startsWith("@_")) continue;
+      const piece = xmlText(nested);
+      if (piece) parts.push(piece);
+    }
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   }
   return "";
 }
