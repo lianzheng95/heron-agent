@@ -1301,7 +1301,7 @@ function App() {
         items={
           [
             { id: "nav-chat", group: "导航", label: "回到对话编排器", hint: "实时问答与任务派发", keywords: "chat 对话", action: () => setView("chat") },
-            { id: "nav-workbench", group: "导航", label: "打开工作台目录", hint: "31 个专业场景，每个工作台一段专属对话", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => { setActiveWorkbenchId(undefined); setView("workbench"); } },
+            { id: "nav-workbench", group: "导航", label: "打开工作台目录", hint: "34 个专业场景，每个工作台一段专属对话", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => { setActiveWorkbenchId(undefined); setView("workbench"); } },
             { id: "act-new-chat", group: "操作", label: "新建对话", hint: "开启一段全新会话", keywords: "new chat", action: () => void newChat() },
             { id: "nav-daily", group: "简报", label: "打开日报（每日摘要）", hint: "按天查看结果汇总与导出", keywords: "digest daily 日报 摘要", action: () => { setBriefingPeriod("day"); setView("briefing"); } },
             { id: "nav-weekly", group: "简报", label: "打开周报（每周汇总）", hint: "查看本周趋势、分布与收藏精选", keywords: "weekly 周报 汇总 趋势", action: () => { setBriefingPeriod("week"); setView("briefing"); } },

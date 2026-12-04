@@ -38,7 +38,7 @@ Instead of a stateless chat window or brittle cron scripts, Heron pairs a reside
 
 - **Resident Orchestrator + Isolated Workers**: Chat in real time while standing monitors, scheduled jobs, and one-off tasks run in short-lived isolated worker processes — even after you close the browser tab.
 - **46 Hot-Pluggable Plugins (95 Tools)**: Mail (IMAP), Feishu, DingTalk, WeCom, Telegram, Slack, GitHub, Obsidian, Notion, Yuque, Todoist, TickTick, CalDAV, arXiv, Amap, finance, weather, and health — official APIs, open protocols, and offline archives only (zero brittle scrapers).
-- **31 Professional Workbenches, each with its own conversation**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, media and life services. A **Workbench** button sits next to **Plugins** under Agent capabilities; pick a scenario, configure it, then click **Start conversation** — the chat is merged into the left conversation list with a scenario icon and a small “Workbench · scenario” hint, while messages and artifacts stay isolated and can be saved as Markdown, Word, Excel, PowerPoint or web pages.
+- **34 Professional Workbenches, each with its own conversation**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, media and life services. A **Workbench** button sits next to **Plugins** under Agent capabilities; pick a scenario, configure it, then click **Start conversation** — the chat is merged into the left conversation list with a scenario icon and a small “Workbench · scenario” hint, while messages and artifacts stay isolated and can be saved as Markdown, Word, Excel, PowerPoint or web pages.
 - **4-Layer Memory RSI**: Combines deterministic exact matching (boundaries, entity keys, tags) with bilingual BM25 + semantic retrieval, automatic merge/superseding, Ebbinghaus decay, and online weight adaptation.
 - **End-to-End Provenance & Briefings**: Clean `Chat → Task (Inbox / Results) → Briefing (Daily / Weekly) → Saved` workflow with persisted provenance tags across SQLite, Memory RSI, and daily on-disk journals (`memory/journal/YYYY-MM-DD.md`).
 - **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `data/users/<name>/config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
@@ -142,9 +142,10 @@ npm run desktop:dist   # Windows installer + portable build in release/
 
 A **Workbench** button now sits next to **Plugins** and **Self-evolution** under Agent capabilities. Click it to open the workbench catalog: choose a scenario, configure its name, instructions and skills, then click **Start conversation**. The chat is merged into the left conversation list with a scenario icon and a small “Workbench · scenario” hint under the title; the artifact canvas sits beside it.
 
-- 31 scenarios: investment research, consulting, FP&A, marketing, creative design, e-commerce, teaching, healthcare, academic research, legal, HR, admin, product, engineering, project management, data analysis, growth, long-form writing, media, translation, sales, customer support, careers, personal assistant, university student, new-media creation, story writing, video assembly, game production, travel planning and home renovation.
+- 34 scenarios: investment research, consulting, FP&A, accounting, marketing, creative design, e-commerce, teaching, healthcare, academic research, legal, HR, admin, product, engineering, coding, project management, data analysis, growth, long-form writing, media, translation, sales, formal documents, customer support, careers, personal assistant, university student, new-media creation, story writing, video assembly, game production, travel planning and home renovation.
 - Selecting a scenario opens a configuration dialog first; existing workbenches can be reconfigured via **Configure / Continue** without losing their conversation or artifacts.
 - 18 composable skills: deep research, data analysis, spreadsheets, long documents, slides, web pages, summaries, translation, review, meeting notes, planning, creative briefs, business writing, technical design, fact-checking, interviews, role-play and more.
+- **22/22 Doubao Work coverage**: formal documents, coding and accounting are the three standalone workbenches identified from the official 22-workbench screenshot; the remaining directions are covered by the same or more granular Heron scenarios. See [`docs/doubao-workbench-coverage.md`](docs/doubao-workbench-coverage.md).
 - The university-student, new-media, story, video, game, travel and home-renovation scenarios follow the first batch of Doubao Work workbenches; Heron keeps finer splits for finance/admin and product/project where useful.
 - Six deliverable formats beside the conversation: Markdown, HTML, CSV, Excel, Word and PowerPoint, with preview, download and delete; any reply can be saved as an artifact.
 - Each workbench conversation is isolated from normal chat and from other workbenches; the fallback for ordinary chat never attaches to a workbench session.
@@ -178,7 +179,8 @@ A **Workbench** button now sits next to **Plugins** and **Self-evolution** under
 | [`docs/sources.md`](docs/sources.md) | 46 built-in plugins and 95 tools |
 | [`docs/plugins.md`](docs/plugins.md) | Plugin SDK and custom plugin guide |
 | [`docs/desktop.md`](docs/desktop.md) | Desktop architecture, tray/autostart, packaging and tests |
-| [`docs/workbench.md`](docs/workbench.md) | 31 professional workbenches, skills, artifact formats and API |
+| [`docs/workbench.md`](docs/workbench.md) | 34 professional workbenches, skills, artifact formats and API |
+| [`docs/doubao-workbench-coverage.md`](docs/doubao-workbench-coverage.md) | Doubao Work's 22 workbenches mapped to Heron |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |
