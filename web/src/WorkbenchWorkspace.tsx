@@ -1007,6 +1007,13 @@ export function WorkbenchWorkspace({
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<WorkbenchArtifact | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const rootRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    // Switching between catalog and a workbench should start at the top, not
+    // inherit the previous surface's scroll position.
+    rootRef.current?.scrollTo({ top: 0 });
+  }, [activeWorkbenchId]);
 
   const showToast = (message: string) => {
     setToast(message);
@@ -1215,7 +1222,7 @@ export function WorkbenchWorkspace({
   }, [workbenches]);
 
   return (
-    <section className="workbench">
+    <section className="workbench" ref={rootRef}>
       <div className="wb-hero">
         <div className="wb-hero-copy">
           <div className="wb-kicker">WORKBENCH · 专业工作空间</div>
