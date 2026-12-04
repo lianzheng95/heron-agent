@@ -12,6 +12,7 @@
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.8.0-0f766e?style=flat-square" alt="v0.8.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 

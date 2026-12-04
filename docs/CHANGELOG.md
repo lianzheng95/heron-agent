@@ -6,7 +6,7 @@ project uses [semantic versioning](https://semver.org/). While the major version
 
 This file is the single authoritative release list.
 
-## Unreleased
+## 0.8.0 — 2026-12-04
 
 ### Added
 
@@ -206,9 +206,9 @@ This file is the single authoritative release list.
 
 - 709 tests (was 370), adding Round 1–10 checkup suites (`tests/checkup-r1.test.ts` .. `tests/checkup-r10.test.ts`), 35 dedicated plugin unit test suites (`tests/plugin-*.test.ts`) covering all 46 built-in plugins, `tests/memory-rsi.test.ts`, and `tests/p0-r1.test.ts` .. `tests/p0-r18.test.ts` (Hourly P0 optimization regression suites). `npm run ui:smoke` walks the plugin catalog, self-evolution page and profile-question settings.
 
-## Unreleased
+### 0.7.0 detailed notes
 
-### Added
+#### Added
 
 - **Feishu results answer in the thread.** A task that came from a Feishu message now delivers its result as a threaded reply to that message instead of a loose group message: the outbox remembers the message id (`outbox.reply_to`, schema v12), `recordTaskResult` fills it from the task's Feishu message id, and delivery uses `im/v1/messages/:id/reply`. Approval still applies — approving the parked message sends the reply. `POST /api/feishu/send` also accepts `replyToMessageId` for ad-hoc replies, and Ops shows 回复原消息 on those rows.
 - **Local accounts and owner identity, in two layers.** Every data directory now carries an `account.json` with an immutable `userId` (usernames can change; the id cannot) and the username for display. The owner profile in `config.json` gains `bindings[]` — one entry per external identity (Feishu `ou_...`, email, WeCom, Slack) with a `verified` flag, a `displayName`, and how it was established. Old configs that stored a bare `feishuOpenId` are normalised on read, so there is no migration step.
@@ -226,11 +226,11 @@ This file is the single authoritative release list.
   - **Configured in the web UI, not on a terminal.** Settings → 飞书 holds App ID / App Secret / default chat / transport, with 测试连接, 读取会话 and 立即拉取 buttons; the new-monitor dialog links straight to that block. Chat can also answer "飞书接好了吗" via `feishu_status` and save the non-secret half (App ID, default chat, transport) via `feishu_configure` — the App Secret is deliberately refused in chat so it never lands in the conversation log.
   - The tenant token is cached and refreshed once on an expired-token error; Feishu error codes are translated into actionable hints (missing scope, bot not in chat, rate limited). The app secret never reaches a worker process.
 
-### Changed
+#### Changed
 
 - **Settings is one card per concept, with no duplicated fields.** 我是谁 now holds only the Heron-level identity (称呼, 时区, the local account, and a read-only list of bound identities) plus the identity-card actions; the Feishu open_id, the claim button and the verification code moved into 飞书 / Lark → 我的飞书身份, where the app they belong to lives. The provider/key block and 我的资料 use the same card layout (title, description, label-column rows, actions on their own line), and PROFILE entries are listed as rows with inline 编辑/删除. `POST /api/owner` now takes an explicit `displayName`, so claiming a sender no longer overwrites the Heron-level name.
 
-### Fixed
+#### Fixed
 
 - **A connected-but-silent Feishu socket never fell back.** The long connection can authenticate and stay up while Feishu delivers nothing (event subscription missing or configured for a callback URL). `auto` mode used to trust the socket forever, so messages sat unread even after the read scope was granted. A watchdog now reads the default chat every minute: two consecutive observations of "messages newer than anything we received" mean the socket is silent, so `auto` switches to polling and records why, while a pinned `ws` keeps the user's choice and surfaces the check to run (event subscription + publish).
 - **A Feishu bot that could not read messages looked identical to a quiet group.** The connected long connection plus zero events was indistinguishable from "nobody is talking". `POST /api/feishu/diagnose` now probes the actual read path and Answers the real reason (`230027 need scope: im:message.group_msg`), the Settings block gained a 检查权限 button that shows it, and the 230027 error text names the two scopes to add (`im:message.group_msg` for every group message, `im:message.group_at_msg:readonly` for @-mentions) plus the reminder to publish a new version.
