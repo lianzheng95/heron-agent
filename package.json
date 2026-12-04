@@ -1,6 +1,6 @@
 {
   "name": "heron-agent",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.cjs",
@@ -45,9 +45,12 @@
     "@earendil-works/pi-agent-core": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@larksuiteoapi/node-sdk": "^1.77.0",
+    "docx": "^9.16.2",
     "dotenv": "^17.2.3",
+    "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "fast-xml-parser": "^5.2.5",
+    "pptxgenjs": "^4.0.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
   },

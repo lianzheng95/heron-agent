@@ -29,6 +29,7 @@ import { registerMemoryRoutes } from "./routes/memory.js";
 import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { registerPluginOpsRoutes } from "./routes/plugins-ops.js";
 import { registerChatTaskRoutes } from "./routes/chat-tasks.js";
+import { registerWorkbenchRoutes } from "./routes/workbench.js";
 import { budgetFromEnv } from "./budget.js";
 import { MAX_ATTEMPTS } from "./queue.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
@@ -1057,6 +1058,7 @@ app.post("/api/tasks/:id/bookmark", (req, res) => {
 });
 
 registerChatTaskRoutes(app, { store, runtime, fail, publicSettings });
+registerWorkbenchRoutes(app, { store, runtime, fail });
 
   return app;
 }

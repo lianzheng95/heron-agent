@@ -5,6 +5,7 @@ import type { ChatSession, Monitor, Schedule, Session, Task, TaskStatus } from "
 
 export type WorkspaceView =
   | "chat"
+  | "workbench"
   | "monitor"
   | "inbox"
   | "results"
@@ -57,6 +58,7 @@ export function Sidebar({
   inboxCount,
   seen,
   onSelectChat,
+  onOpenWorkbench,
   onPinChat,
   onSelectMonitor,
   onSelectMonitorTab,
@@ -89,6 +91,7 @@ export function Sidebar({
   inboxCount: number;
   seen: Record<string, string>;
   onSelectChat: (id: string) => void;
+  onOpenWorkbench: () => void;
   onNewChat: () => void;
   onPinChat: (id: string, pinned: boolean) => void;
   onSelectMonitor: (id: string) => void;
@@ -124,7 +127,10 @@ export function Sidebar({
     }
     return map;
   }, [tasks]);
-  const standaloneTasks = useMemo(() => tasks.filter((task) => !task.monitorId), [tasks]);
+  const standaloneTasks = useMemo(
+    () => tasks.filter((task) => !task.monitorId && !(task.provenanceTags ?? []).includes("workbench")),
+    [tasks],
+  );
   const savedTasks = useMemo(() => tasks.filter((task) => task.bookmarked).reverse(), [tasks]);
   const savedCount = savedTasks.length;
   const groups = useMemo(() => groupRailRows(rows), [rows]);
@@ -195,6 +201,21 @@ export function Sidebar({
   return (
     <aside className="rail" aria-label="工作区">
       <nav className="rail-primary" aria-label="核心工作区">
+        {/* 0. 工作台：专业场景 + 画布 + 产物 */}
+        <div className="rail-section rail-workbench-section">
+          <button
+            className={`rail-item rail-workbench ${view === "workbench" ? "active" : ""}`}
+            onClick={onOpenWorkbench}
+            title="打开工作台：24 个专业场景，文档 / 表格 / 演示 / 网页"
+          >
+            <span className="rail-icon" aria-hidden>🧰</span>
+            <span className="rail-label">
+              <span className="rail-name">工作台</span>
+              <span className="rail-sub">24 个专业场景 · 交付物画布</span>
+            </span>
+          </button>
+        </div>
+
         {/* 1. 对话 */}
         <div className="rail-section">
           {sectionHead(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Bootstrap,
   ChatMessage,
@@ -45,6 +45,10 @@ import { buildChatNotes, discussedTaskIds, discussedTaskSessions, shouldSyncBoot
 import { PluginsView } from "./PluginsView";
 import { EvolutionView } from "./EvolutionView";
 import { CommandPalette, type CommandItem } from "./CommandPalette";
+
+const WorkbenchWorkspace = lazy(() =>
+  import("./WorkbenchWorkspace").then((module) => ({ default: module.WorkbenchWorkspace })),
+);
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: "排队中",
@@ -894,6 +898,7 @@ function App() {
           inboxCount={bootstrap.system?.events.total ?? 0}
           seen={seen}
           onSelectChat={(id) => void openChat(id)}
+          onOpenWorkbench={() => setView("workbench")}
           onNewChat={() => void newChat()}
           onPinChat={(id, pinned) => void pinChat(id, pinned)}
           onSelectResults={(status, monitorFilter) => {
@@ -1120,6 +1125,12 @@ function App() {
 
           {view === "plugins" && <PluginsView refresh={refresh} />}
 
+          {view === "workbench" && (
+            <Suspense fallback={<div className="wb-view-loading">正在打开工作台…</div>}>
+              <WorkbenchWorkspace />
+            </Suspense>
+          )}
+
           {view === "evolution" && <EvolutionView onOpenPlugins={() => setView("plugins")} />}
 
           {view === "ops" && (
@@ -1235,6 +1246,7 @@ function App() {
         items={
           [
             { id: "nav-chat", group: "导航", label: "回到对话编排器", hint: "实时问答与任务派发", keywords: "chat 对话", action: () => setView("chat") },
+            { id: "nav-workbench", group: "导航", label: "打开工作台", hint: "24 个专业场景，文档 / 表格 / 演示 / 网页", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => setView("workbench") },
             { id: "act-new-chat", group: "操作", label: "新建对话", hint: "开启一段全新会话", keywords: "new chat", action: () => void newChat() },
             { id: "nav-daily", group: "简报", label: "打开日报（每日摘要）", hint: "按天查看结果汇总与导出", keywords: "digest daily 日报 摘要", action: () => { setBriefingPeriod("day"); setView("briefing"); } },
             { id: "nav-weekly", group: "简报", label: "打开周报（每周汇总）", hint: "查看本周趋势、分布与收藏精选", keywords: "weekly 周报 汇总 趋势", action: () => { setBriefingPeriod("week"); setView("briefing"); } },

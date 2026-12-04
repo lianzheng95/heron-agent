@@ -6,6 +6,26 @@ project uses [semantic versioning](https://semver.org/). While the major version
 
 This file is the single authoritative release list.
 
+## 0.9.0 — 2026-12-04
+
+### Added
+
+- **工作台（Workbench）.** 左侧栏新增独立入口，内置 24 个专业场景（金融投研、咨询顾问、财务分析、市场营销、创意设计、电商运营、教学备课、医疗健康、科研学术、法律合规、人力资源、行政办公、产品经理、软件研发、项目管理、数据分析、运营增长、内容写作、媒体新闻、翻译本地化、销售商务、客户支持、求职招聘、个人助理）。每个工作台预置岗位要求、3–5 个快速开始任务、18 个可组合技能中的推荐组合、推荐工具与交付格式；支持自定义名称/要求/技能、置顶、复制和分享配置。
+- **工作台画布与产物.** 每个工作台有独立的产物画布和执行记录；产物支持 Markdown、网页、CSV、Excel、Word、PowerPoint 六种格式，服务端生成后可预览、下载、删除；Agent 执行完成后可把结果一键保存为任意格式。
+- **工作台执行链.** 「开始执行」复用现有 Worker：场景要求 + 启用技能 + 用户任务被编译成 Worker 指令，创建带 `workbench` 溯源标签的普通任务，结果仍由 `tasks`/`runs`/审计/预算链负责；工作台运行不会混入侧栏的「定时与一次性任务」。
+- **持久化与接口.** SQLite schema v16 新增 `workbenches` / `workbench_runs` / `workbench_artifacts`；产物文件按用户存放在 `data/users/<name>/workbench-files/<workbenchId>/`；新增 `/api/workbench/*` 的目录、CRUD、运行、产物、预览与下载接口，下载使用 RFC 5987 中文文件名。
+
+### Changed
+
+- 工作台前端按需加载（`WorkbenchWorkspace` 独立 chunk），不增加首屏体积；版本号提升到 0.9.0。
+- 桌面版、Web 版和打包版共享同一份工作台实现；工作台任务不进入普通独立任务侧栏，但仍保留在全局结果/审计链中。
+
+### Verified
+
+- 私有工作台单元/集成测试 5 项：目录完整性、6 种产物生成、Markdown 解析、Service CRUD/落盘、HTTP API 下载头。
+- Playwright Electron UI E2E：目录 24 个场景 → 创建工作台 → 生成 Markdown 产物 → 预览 → Agent 运行 → 保存为 Word → 设置 → 刷新后产物持久化 → 无控制台错误。
+- 完整私有回归套件 **819/819 通过**；`npm run typecheck`、`npm run build` 通过；打包后的 0.9.0 `Heron.exe` 验证 24 个工作台目录可用。
+
 ## 0.8.0 — 2026-12-04
 
 ### Added

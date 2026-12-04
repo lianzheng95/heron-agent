@@ -12,7 +12,7 @@
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/Plugins-46%20Built--in%20%C2%B7%2095%20Tools-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4--Layer%20Hybrid-0369a1?style=flat-square" alt="Memory RSI" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.8.0-0f766e?style=flat-square" alt="v0.8.0" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.9.0-0f766e?style=flat-square" alt="v0.9.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -38,6 +38,7 @@ Instead of a stateless chat window or brittle cron scripts, Heron pairs a reside
 
 - **Resident Orchestrator + Isolated Workers**: Chat in real time while standing monitors, scheduled jobs, and one-off tasks run in short-lived isolated worker processes — even after you close the browser tab.
 - **46 Hot-Pluggable Plugins (95 Tools)**: Mail (IMAP), Feishu, DingTalk, WeCom, Telegram, Slack, GitHub, Obsidian, Notion, Yuque, Todoist, TickTick, CalDAV, arXiv, Amap, finance, weather, and health — official APIs, open protocols, and offline archives only (zero brittle scrapers).
+- **24 Professional Workbenches with an Artifact Canvas**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, business and personal productivity — each with a role brief, starter tasks and skills. Agent results become Markdown, Word, Excel, PowerPoint or web pages on the canvas, with pin, duplicate and config sharing.
 - **4-Layer Memory RSI**: Combines deterministic exact matching (boundaries, entity keys, tags) with bilingual BM25 + semantic retrieval, automatic merge/superseding, Ebbinghaus decay, and online weight adaptation.
 - **End-to-End Provenance & Briefings**: Clean `Chat → Task (Inbox / Results) → Briefing (Daily / Weekly) → Saved` workflow with persisted provenance tags across SQLite, Memory RSI, and daily on-disk journals (`memory/journal/YYYY-MM-DD.md`).
 - **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `data/users/<name>/config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
@@ -133,9 +134,19 @@ npm run desktop:dist   # Windows installer + portable build in release/
 
 - Packaged data lives in `%APPDATA%\Heron\data`; development uses the repo `data/`.
 - Closing the window hides it to the tray and keeps the service running; the tray can open data/log folders, toggle autostart, or quit.
-- Markdown/JSON exports are saved to the OS downloads folder with a notification; chat, monitors, briefings, plugins, self-evolution and settings are all shared with the web mode.
+- Markdown/JSON exports are saved to the OS downloads folder with a notification; chat, monitors, briefings, plugins, self-evolution, settings and the workbench are all shared with the web mode.
 - Builds are unsigned, so SmartScreen may warn; use `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` behind slow networks.
 - See [`docs/desktop.md`](docs/desktop.md).
+
+### 5. Workbench
+
+Open **Workbench** from the left rail, pick one of 24 professional scenarios or create your own. Each workbench ships with a role brief, starter tasks, skills and recommended tools; hand it a complete task and the deliverables land on the canvas.
+
+- 24 scenarios: investment research, consulting, FP&A, marketing, creative design, e-commerce, teaching, healthcare, academic research, legal, HR, admin, product, engineering, project management, data analysis, growth, long-form writing, media, translation, sales, customer support, careers and personal assistant.
+- 18 composable skills: deep research, data analysis, spreadsheets, long documents, slides, web pages, summaries, translation, review, meeting notes, planning, creative briefs, business writing, technical design, fact-checking, interviews, role-play and more.
+- Six deliverable formats: Markdown, HTML, CSV, Excel, Word and PowerPoint, with canvas preview, download and delete.
+- Runs reuse the existing Worker, tool gateway, budget, audit and approval chain — no second agent runtime. Workbenches add pinning, duplication, config sharing and a run history.
+- See [`docs/workbench.md`](docs/workbench.md).
 
 ---
 
@@ -164,6 +175,7 @@ npm run desktop:dist   # Windows installer + portable build in release/
 | [`docs/sources.md`](docs/sources.md) | 46 built-in plugins and 95 tools |
 | [`docs/plugins.md`](docs/plugins.md) | Plugin SDK and custom plugin guide |
 | [`docs/desktop.md`](docs/desktop.md) | Desktop architecture, tray/autostart, packaging and tests |
+| [`docs/workbench.md`](docs/workbench.md) | 24 professional workbenches, skills, artifact formats and API |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |

@@ -126,7 +126,7 @@ export async function downloadFile(url: string, fallbackName = "heron-export.txt
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: { "content-type": "application/json", ...userHeaders(), ...(init?.headers ?? {}) },

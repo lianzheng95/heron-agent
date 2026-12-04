@@ -12,7 +12,7 @@
   <a href="docs/sources.md"><img src="https://img.shields.io/badge/%E5%86%85%E7%BD%AE%E6%8F%92%E4%BB%B6-46%20%E4%B8%AA%20%C2%B7%2095%20%E5%B7%A5%E5%85%B7-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
   <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4%E5%B1%82%E6%B7%B7%E5%90%88%E8%AE%B0%E5%BF%86-0369a1?style=flat-square" alt="Memory RSI" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.8.0-0f766e?style=flat-square" alt="v0.8.0" /></a>
+  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.9.0-0f766e?style=flat-square" alt="v0.9.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -38,6 +38,7 @@
 
 - **常驻编排 + 独立 Worker**：对话编排器实时响应问答与派发；监控、定时与一次性任务交由隔离的短生命周期 Worker 进程在后台稳健执行，关闭网页照常运行。
 - **46 个热插拔信息源与工具插件**：覆盖邮箱、飞书、钉钉、企微、GitHub、Obsidian、Notion、语雀、高德地图、arXiv、账单与健康数据，界面内一键启停与连接测试，**零脆弱爬虫、零封号风险**。
+- **24 个专业工作台，交付物直接落画布**：金融、咨询、营销、设计、教育、医疗、法律、产品、研发、数据、写作、商务等场景预置岗位说明、入口任务和技能；Agent 结果一键沉淀为 Markdown / Word / Excel / PPT / 网页，可置顶、复制和分享配置。
 - **越用越懂你的 4 层 Memory RSI**：融合精确规则匹配与双语语义检索，自动去重合并、纠错覆写、艾宾浩斯遗忘与权重自调优。
 - **全链路溯源与简报沉淀**：严格遵循 `对话 → 任务（收件箱 / 处理结果）→ 简报（日报 / 周报）→ 收藏` 闭环，每条任务、结果与记忆均持久化来源标签，一键回溯上游。
 - **完全本地优先**：单机 SQLite（WAL）存储，服务仅绑定 `127.0.0.1`，密钥仅留存本地 `data/users/<name>/config.json`，支持预算上限、静音时段与外发前人工审批。
@@ -163,9 +164,19 @@ npm run desktop:dist   # Windows 安装包 + 便携版，输出到 release/
 
 - 安装版数据在 `%APPDATA%\Heron\data`；开发模式沿用仓库 `data/`。
 - 关闭窗口会隐藏到托盘，本地服务继续运行；托盘可打开数据/日志目录、切换开机启动、退出。
-- 导出 Markdown/JSON 直接保存到系统下载目录并弹出通知；对话、关注任务、简报、插件、自进化、设置全部与 Web 版一致。
+- 导出 Markdown/JSON 直接保存到系统下载目录并弹出通知；对话、关注任务、简报、插件、自进化、设置、工作台全部与 Web 版一致。
 - 构建未签名，Windows SmartScreen 可能提示；国内网络可用 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 镜像加速。
 - 详细说明见 [`docs/desktop.md`](docs/desktop.md)。
+
+### 5. 工作台（Workbench）
+
+左侧栏进入 **工作台**，选择一个专业场景，或创建自己的专属工作台。每个工作台预置岗位说明、快速开始任务、技能和推荐工具，把完整任务交给 Heron 后，结果会直接落在画布上。
+
+- 24 个专业场景：金融投研、咨询顾问、财务分析、市场营销、创意设计、电商运营、教学备课、医疗健康、科研学术、法律合规、人力资源、行政办公、产品经理、软件研发、项目管理、数据分析、运营增长、内容写作、媒体新闻、翻译本地化、销售商务、客户支持、求职招聘、个人助理。
+- 18 个可组合技能：深度调研、数据分析、表格处理、长文档、演示文稿、网页制作、摘要、翻译、审阅、会议纪要、计划拆解、创意 Brief、商务沟通、技术方案、事实核查、访谈问卷、模拟演练等。
+- 6 种交付格式：Markdown、网页、CSV、Excel、Word、PowerPoint，支持画布预览、下载、删除。
+- 执行复用现有 Worker、工具网关、预算、审计与审批，不新增一套 Agent 运行时；工作台另有置顶、复制、分享配置和执行记录。
+- 详细说明见 [`docs/workbench.md`](docs/workbench.md)。
 
 ---
 
@@ -210,6 +221,7 @@ npm run desktop:dist   # Windows 安装包 + 便携版，输出到 release/
 | [`docs/sources.md`](docs/sources.md) | 46 个内置插件与 95 个工具完整清单 |
 | [`docs/plugins.md`](docs/plugins.md) | 插件 SDK 与自定义插件开发指南 |
 | [`docs/desktop.md`](docs/desktop.md) | 桌面应用架构、托盘/自启、打包与测试 |
+| [`docs/workbench.md`](docs/workbench.md) | 24 个专业工作台、技能、产物格式与 API |
 | [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4 层 Memory RSI 记忆引擎设计规范 |
 | [`.github/SECURITY.md`](.github/SECURITY.md) | 安全模型与漏洞反馈说明 |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 版本演进与更新日志 |

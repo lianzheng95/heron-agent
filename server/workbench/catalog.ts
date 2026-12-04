@@ -1,0 +1,1310 @@
+import type {
+  WorkbenchArtifactKindInfo,
+  WorkbenchCatalog,
+  WorkbenchScenario,
+  WorkbenchSkill,
+} from "./types.js";
+
+/**
+ * The built-in workbench catalog.
+ *
+ * It intentionally mirrors the shape of the professional workbenches that
+ * Doubao Work, Coze Space, WorkBuddy, Claude Cowork and similar products ship:
+ * a role-shaped space with pre-selected skills, tools, entry points and
+ * preferred deliverables. The catalog is data, not code — a custom workbench
+ * reuses the same execution path with different instructions and skills.
+ */
+export const WORKBENCH_SKILLS: WorkbenchSkill[] = [
+  {
+    id: "research",
+    name: "深度调研",
+    icon: "🔎",
+    description: "拆解问题、检索公开资料、交叉验证并给出带来源的结论。",
+    prompt: "先拆解问题再检索；优先官方/一手来源，标注发布日期与链接；对冲突信息说明取舍；无法确认的写“待确认”。",
+  },
+  {
+    id: "data-analysis",
+    name: "数据分析",
+    icon: "📊",
+    description: "清洗数据、计算指标、做对比与归因，并把结论落成表格。",
+    prompt: "先说明数据口径与缺失值处理；给出可复算的计算过程；图表建议要说明坐标轴与结论；不要把相关性写成因果。",
+  },
+  {
+    id: "spreadsheet",
+    name: "表格处理",
+    icon: "📋",
+    description: "设计字段、整理台账、做多表对比与可直接交付的表格。",
+    prompt: "输出结构化的表格（表头、字段类型、示例行），字段命名保持稳定；需要时附上校验规则与异常值说明。",
+  },
+  {
+    id: "document",
+    name: "长文档写作",
+    icon: "📄",
+    description: "把零散材料组织成结构清晰、可直接编辑的长文档。",
+    prompt: "先给结论与目录，再展开正文；一段只表达一个观点；区分事实、推断和建议；保留可编辑的小标题层级。",
+  },
+  {
+    id: "outline",
+    name: "结构化大纲",
+    icon: "🧱",
+    description: "先搭骨架再填内容，保证逻辑完整、层级均衡。",
+    prompt: "先输出三级大纲并自检是否覆盖目标；每个小节写一句“这一节要回答什么”；再按大纲展开。",
+  },
+  {
+    id: "slides",
+    name: "演示文稿",
+    icon: "📽️",
+    description: "把材料压缩成有叙事线的演示页，而不是把文档搬上 PPT。",
+    prompt: "一页一个论点；标题写结论而不是主题；每页最多 5 个要点；给出讲稿备注与数据来源。",
+  },
+  {
+    id: "webpage",
+    name: "网页制作",
+    icon: "🌐",
+    description: "生成可离线打开、排版完整的 HTML 页面或落地页。",
+    prompt: "输出单文件 HTML，内联 CSS，移动端可读；不使用外部脚本；保留清晰的标题层级与打印样式。",
+  },
+  {
+    id: "summary",
+    name: "摘要提炼",
+    icon: "✂️",
+    description: "从长材料中提取结论、证据、数字和待办。",
+    prompt: "第一段写 3 句话结论；再列关键事实与数字（带出处）；最后列待确认问题与下一步动作。",
+  },
+  {
+    id: "translate",
+    name: "翻译本地化",
+    icon: "🌍",
+    description: "在准确之外兼顾术语一致、语气和本地表达。",
+    prompt: "先建立术语表；保留原文结构；专有名词首次出现给原文；不确定的译文标注并说明理由。",
+  },
+  {
+    id: "review",
+    name: "审阅与风险",
+    icon: "🔍",
+    description: "找漏洞、风险和前后矛盾，给出可执行的修改建议。",
+    prompt: "按严重程度分级列问题；每条给出位置、原因、修改建议；不要只夸不改；最后给通过/不通过判断。",
+  },
+  {
+    id: "meeting",
+    name: "会议纪要",
+    icon: "🗣️",
+    description: "把讨论整理成决议、负责人、截止时间和待确认项。",
+    prompt: "输出：会议目标、结论、决议表（事项/负责人/截止时间）、争议点、待确认项；不要把猜测写成决议。",
+  },
+  {
+    id: "plan",
+    name: "计划与拆解",
+    icon: "🗓️",
+    description: "把目标拆成里程碑、任务、依赖和风险。",
+    prompt: "用里程碑倒排；每个任务写负责人角色、产出物、依赖和验收标准；标出关键路径与最大风险。",
+  },
+  {
+    id: "visual-brief",
+    name: "创意 Brief",
+    icon: "🎨",
+    description: "把模糊的创意需求变成可执行的视觉/内容简报。",
+    prompt: "输出：目标受众、核心信息、风格关键词、构图/色彩/字体建议、尺寸与平台规范、3 个可选方向、验收清单。",
+  },
+  {
+    id: "email",
+    name: "商务沟通",
+    icon: "✉️",
+    description: "写清楚、得体、可跟进的邮件与沟通话术。",
+    prompt: "主题行给结论；正文先背景后请求；明确对方要做什么、何时做；附上可选回复模板。",
+  },
+  {
+    id: "code",
+    name: "技术方案",
+    icon: "⌨️",
+    description: "把需求变成可评审的技术设计、接口和测试计划。",
+    prompt: "先写约束与非目标；再给架构、数据流、接口、错误处理、测试与回滚；指出不确定的技术假设。",
+  },
+  {
+    id: "fact-check",
+    name: "事实核查",
+    icon: "✅",
+    description: "逐条核查关键数字、引文和结论，标出证据强度。",
+    prompt: "把断言拆成可核查条目；每条给来源、日期、原文摘录和置信度；无来源的标“未核实”。",
+  },
+  {
+    id: "interview",
+    name: "访谈与问卷",
+    icon: "🎙️",
+    description: "设计能问出真实信息的问题，并整理访谈结论。",
+    prompt: "问题从开放到收敛；避免诱导性提问；每轮不超过 8 个问题；访谈后按主题聚类并引用原话。",
+  },
+  {
+    id: "roleplay",
+    name: "模拟演练",
+    icon: "🎭",
+    description: "模拟面试、谈判、汇报等场景，给出反馈和改写。",
+    prompt: "先设定角色与目标；轮到你时只演角色，不替用户回答；每轮结束给 1 条改进建议。",
+  },
+];
+
+export const WORKBENCH_ARTIFACT_KINDS: WorkbenchArtifactKindInfo[] = [
+  {
+    id: "markdown",
+    label: "Markdown 文档",
+    icon: "📝",
+    ext: "md",
+    mime: "text/markdown; charset=utf-8",
+    description: "通用长文档，可继续编辑、预览或导出。",
+  },
+  {
+    id: "html",
+    label: "网页",
+    icon: "🌐",
+    ext: "html",
+    mime: "text/html; charset=utf-8",
+    description: "单文件 HTML，适合报告、落地页和分享。",
+  },
+  {
+    id: "csv",
+    label: "CSV 数据",
+    icon: "🧾",
+    ext: "csv",
+    mime: "text/csv; charset=utf-8",
+    description: "纯数据表格，适合导入其他系统。",
+  },
+  {
+    id: "xlsx",
+    label: "Excel 表格",
+    icon: "📊",
+    ext: "xlsx",
+    mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    description: "带表头样式、列宽和冻结首行的 .xlsx。",
+  },
+  {
+    id: "docx",
+    label: "Word 文档",
+    icon: "📄",
+    ext: "docx",
+    mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    description: "带标题、列表和表格的 .docx 文档。",
+  },
+  {
+    id: "pptx",
+    label: "PowerPoint",
+    icon: "📽️",
+    ext: "pptx",
+    mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    description: "16:9 演示文稿，自动分页并带讲稿备注。",
+  },
+];
+
+const SCENARIOS: WorkbenchScenario[] = [
+  {
+    id: "finance-research",
+    name: "金融投研",
+    category: "金融与咨询",
+    icon: "📈",
+    tagline: "财报、公告、行业与公司的研究工作台",
+    description: "把公开信息整理成可复核的研究底稿：数字给口径，结论给依据，缺失信息不补写。",
+    instructions:
+      "你是严谨的投研助理。所有关键数字必须给出来源与日期；区分财报原文、媒体转引和推算；缺失数据写“未披露”，不编造；不输出投资评级或目标价，除非用户明确要求并给出假设。",
+    entryPoints: [
+      {
+        id: "stock",
+        name: "个股研究",
+        prompt:
+          "请对【公司名称/股票代码】做一份个股研究：业务结构、最新财报关键数据、增长驱动、竞争格局、主要风险、估值区间与 5 个关键跟踪指标。数据注明来源与日期，缺失项写“未披露”。",
+      },
+      {
+        id: "earnings",
+        name: "财报解读",
+        prompt:
+          "请解读我粘贴的财报/公告（附在下方）：核心结论、关键数字、同比/环比变化、利润率与现金流、管理层指引、待确认问题。不要编造未披露数据。\n\n【粘贴财报或公告原文】",
+      },
+      {
+        id: "industry",
+        name: "行业分析",
+        prompt:
+          "请研究【行业名称】：市场规模与增速、产业链、竞争格局、政策与技术趋势、3 个投资主题和主要风险。输出带来源的研究简报，并单列“仍需验证的信息”。",
+      },
+      {
+        id: "compare",
+        name: "公司对比",
+        prompt:
+          "请对比【公司 A】与【公司 B】：业务结构、收入与利润、增长质量、现金流、估值、护城河和风险。用一张对比表加结论，数据注明口径。",
+      },
+      {
+        id: "market-brief",
+        name: "市场简报",
+        prompt:
+          "请生成今日市场简报：主要指数与板块表现、3 条最重要的宏观/行业新闻、对关注标的的潜在影响、明日需要跟踪的事件。每条新闻给来源。",
+      },
+    ],
+    skillIds: ["research", "data-analysis", "document", "fact-check", "spreadsheet"],
+    tools: ["web_search", "web_fetch", "read_file", "插件/连接器", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
+  },
+  {
+    id: "consulting",
+    name: "咨询顾问",
+    category: "金融与咨询",
+    icon: "🧭",
+    tagline: "从问题定义到汇报材料的咨询工作台",
+    description: "结构化拆解商业问题，产出假设树、访谈提纲、分析框架和可汇报的结论。",
+    instructions:
+      "你是咨询项目顾问。先定义问题和决策者，再给假设树/分析框架；区分事实、假设和建议；每页材料先写“so what”；所有建议要落到行动、负责人和时间。",
+    entryPoints: [
+      {
+        id: "industry-study",
+        name: "行业研究",
+        prompt:
+          "请为【客户/行业】做一份行业研究：市场边界与规模、增长驱动、竞争格局、价值链利润池、关键趋势、对客户的 3 个战略含义。输出可放进汇报的结构。",
+      },
+      {
+        id: "competitor",
+        name: "竞品分析",
+        prompt:
+          "请对【产品/公司】的 4 个主要竞品做对比：定位、目标用户、功能、定价、渠道、增长动作、优劣势。用矩阵表给出差异化机会。",
+      },
+      {
+        id: "business-plan",
+        name: "商业计划书",
+        prompt:
+          "请为【项目】写商业计划书大纲与核心页：问题、解决方案、市场、商业模式、竞争、GTM、团队、财务假设、里程碑、风险。先给一页纸摘要。",
+      },
+      {
+        id: "interview-guide",
+        name: "访谈提纲",
+        prompt:
+          "请为【研究主题】设计专家访谈提纲：目标、受访者画像、暖场、核心问题（开放式）、追问、收尾；并给出访谈后如何编码和提炼结论。",
+      },
+      {
+        id: "strategy-brief",
+        name: "战略简报",
+        prompt:
+          "请把以下材料整理成战略简报：结论先行、3 个关键论据、选项对比、推荐方案、风险与下一步。\n\n【粘贴材料】",
+      },
+    ],
+    skillIds: ["research", "outline", "document", "slides", "interview"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "演示生成"],
+    artifactKinds: ["markdown", "docx", "pptx", "html"],
+  },
+  {
+    id: "finance-ops",
+    name: "财务分析",
+    category: "金融与咨询",
+    icon: "💰",
+    tagline: "报表、预算、成本与合规台账",
+    description: "把财务数据变成可解释的指标、预算表和风险清单，适合财务 BP 与经营分析。",
+    instructions:
+      "你是财务分析助手。所有计算写清公式与口径；区分实际、预算、预测；异常波动给出可能原因和待验证项；涉及税务/审计的结论标注需专业人士复核。",
+    entryPoints: [
+      {
+        id: "statement",
+        name: "报表分析",
+        prompt:
+          "请分析以下财务报表数据：收入质量、毛利率与费用率、经营现金流、应收/存货/负债风险、同比与预算差异。输出指标表、异常项和 5 个追问。\n\n【粘贴报表数据】",
+      },
+      {
+        id: "budget",
+        name: "预算编制",
+        prompt:
+          "请为【部门/项目】编制年度预算：收入/成本假设、人员与费用、资本开支、月度现金流、敏感性分析。输出可编辑表格和关键假设清单。",
+      },
+      {
+        id: "cost",
+        name: "成本拆解",
+        prompt:
+          "请拆解【产品/项目】的成本结构：固定/可变、单位成本、毛利贡献、规模效应、降本杠杆。用表格呈现并标出数据缺口。",
+      },
+      {
+        id: "tax-memo",
+        name: "税务备忘",
+        prompt:
+          "请就【业务场景】整理税务处理备忘：适用税种、计税依据、常见风险、需要与税务机关/顾问确认的问题。注明“非正式税务意见”。",
+      },
+      {
+        id: "audit-checklist",
+        name: "审计清单",
+        prompt:
+          "请为【科目/流程】生成审计准备清单：所需资料、关键控制、常见问题、责任人、完成标准。按优先级排序。",
+      },
+    ],
+    skillIds: ["spreadsheet", "data-analysis", "document", "review"],
+    tools: ["工作区文件", "表格生成", "文档生成"],
+    artifactKinds: ["xlsx", "markdown", "docx"],
+  },
+  {
+    id: "marketing",
+    name: "市场营销",
+    category: "营销与设计",
+    icon: "📣",
+    tagline: "品牌、活动、内容与投放的增长工作台",
+    description: "从目标人群到创意概念、内容日历和投放复盘，产出能直接排期的营销方案。",
+    instructions:
+      "你是增长营销负责人。先写目标、人群和洞察，再给策略与创意；每个创意说明对应哪个洞察；预算/排期/指标要可执行；避免空泛的“提升品牌影响力”。",
+    entryPoints: [
+      {
+        id: "campaign",
+        name: "活动策划",
+        prompt:
+          "请为【品牌/产品】策划一次【节点/目标】活动：目标与指标、人群洞察、核心创意、渠道组合、内容节奏、预算框架、风险与复盘口径。输出可执行方案。",
+      },
+      {
+        id: "positioning",
+        name: "品牌定位",
+        prompt:
+          "请为【品牌】做定位梳理：目标人群、核心冲突、价值主张、差异化证据、品牌人格、slogan 备选、竞品定位对比。给出 3 个方向并推荐一个。",
+      },
+      {
+        id: "content-calendar",
+        name: "内容日历",
+        prompt:
+          "请为【账号/业务】生成 4 周内容日历：栏目、选题、形式、发布平台、时间、目标、素材需求、复用关系。用表格输出。",
+      },
+      {
+        id: "competitor-monitor",
+        name: "竞品监测",
+        prompt:
+          "请监测【竞品】最近的营销动作：新品、活动、内容、渠道、价格、用户反馈。总结 3 个值得跟进的信号和我方应对建议。",
+      },
+      {
+        id: "media-review",
+        name: "投放复盘",
+        prompt:
+          "请根据以下投放数据做复盘：分渠道 ROI、转化漏斗、素材表现、受众差异、预算再分配建议、下一轮测试清单。\n\n【粘贴投放数据】",
+      },
+    ],
+    skillIds: ["research", "visual-brief", "document", "plan", "slides"],
+    tools: ["web_search", "web_fetch", "插件/连接器", "文档生成", "演示生成", "网页生成"],
+    artifactKinds: ["markdown", "pptx", "docx", "html"],
+  },
+  {
+    id: "creative-design",
+    name: "创意设计",
+    category: "营销与设计",
+    icon: "🎨",
+    tagline: "海报、电商视觉、品牌与视频创意",
+    description: "把模糊的创意需求变成可执行的视觉 Brief、文案和页面方案，便于设计师接单。",
+    instructions:
+      "你是创意总监。先明确目标受众、使用场景和成功标准；给 3 个方向而不是一个答案；每个方向说明概念、视觉语言、文案和制作清单；提醒版权与素材授权风险。",
+    entryPoints: [
+      {
+        id: "poster",
+        name: "海报文案",
+        prompt:
+          "请为【活动/产品】设计海报方案：主标题、副标题、利益点、行动号召、视觉概念、构图与色彩建议、3 个风格方向、适配尺寸清单。",
+      },
+      {
+        id: "ecommerce-visual",
+        name: "电商主图 Brief",
+        prompt:
+          "请为【商品】写电商主图/详情页 Brief：目标人群、核心卖点排序、每张图的文案与画面、合规禁语、素材清单、A/B 测试建议。",
+      },
+      {
+        id: "brand-vi",
+        name: "品牌 VI 提案",
+        prompt:
+          "请为【品牌】写 VI 提案：品牌关键词、标志概念、色彩系统、字体建议、辅助图形、应用场景（名片/包装/社媒）、交付清单。",
+      },
+      {
+        id: "social-visual",
+        name: "社媒配图",
+        prompt:
+          "请为【平台/主题】设计一组 6 张社媒配图：每张的文案、画面、尺寸、发布顺序和互动引导。风格保持一致但信息递进。",
+      },
+      {
+        id: "video-script",
+        name: "视频脚本",
+        prompt:
+          "请为【产品/主题】写 60 秒短视频脚本：钩子、分镜、画面、台词/字幕、音乐节奏、行动号召。输出分镜表并标注拍摄难度。",
+      },
+    ],
+    skillIds: ["visual-brief", "document", "outline", "slides"],
+    tools: ["工作区文件", "文档生成", "网页生成", "演示生成"],
+    artifactKinds: ["markdown", "html", "pptx", "docx"],
+  },
+  {
+    id: "ecommerce",
+    name: "电商运营",
+    category: "营销与设计",
+    icon: "🛍️",
+    tagline: "商品、活动、客服与评价分析",
+    description: "面向店铺运营的日常台：详情页、活动方案、客服话术和评价洞察。",
+    instructions:
+      "你是电商运营负责人。所有建议要落到商品、价格、流量、转化或复购中的至少一个杠杆；给出可执行的排期与指标；涉及平台规则时提示以最新规则为准。",
+    entryPoints: [
+      {
+        id: "product-page",
+        name: "商品详情",
+        prompt:
+          "请为【商品】写详情页方案：目标人群、购买动机、卖点排序、信任证据、规格说明、常见异议、售后承诺、SEO 关键词。输出页面结构。",
+      },
+      {
+        id: "shop-campaign",
+        name: "活动方案",
+        prompt:
+          "请为【店铺/商品】策划【节点】活动：目标、货品组合、价格与优惠机制、流量来源、内容素材、客服预案、风险、复盘指标。",
+      },
+      {
+        id: "service-scripts",
+        name: "客服话术",
+        prompt:
+          "请为【商品/场景】编写客服话术：售前咨询、催付、发货、物流异常、退换货、差评安抚、投诉升级。每条给适用场景和禁用表达。",
+      },
+      {
+        id: "review-insight",
+        name: "评价分析",
+        prompt:
+          "请分析以下评价/退货原因：高频问题聚类、影响转化的因素、商品/详情/物流/客服归因、优先改进项、可回复模板。\n\n【粘贴评价数据】",
+      },
+      {
+        id: "selection",
+        name: "选品报告",
+        prompt:
+          "请为【类目/店铺】做选品分析：市场需求、竞争强度、价格带、利润空间、供应链风险、差异化机会、建议测试的 5 个 SKU。",
+      },
+    ],
+    skillIds: ["research", "document", "data-analysis", "email"],
+    tools: ["web_search", "web_fetch", "插件/连接器", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "teaching",
+    name: "教学备课",
+    category: "教育与医疗",
+    icon: "📚",
+    tagline: "教案、课件、练习与学情分析",
+    description: "为教师准备的备课空间：目标、活动、分层练习、易错点和家长沟通一次完成。",
+    instructions:
+      "你是学科教学设计师。先写学习目标与评估方式，再设计活动；区分基础/进阶/挑战任务；列出学生常见错误和追问；不代替教师做最终教学判断。",
+    entryPoints: [
+      {
+        id: "lesson-plan",
+        name: "教案设计",
+        prompt:
+          "请为【学段/学科/课题】设计 40 分钟教案：学习目标、重难点、导入、探究活动、例题、课堂练习、小结、作业、板书设计、学生易错点与追问。",
+      },
+      {
+        id: "courseware",
+        name: "课件大纲",
+        prompt:
+          "请为【课题】生成课件大纲：每页标题、核心内容、配图/动画建议、提问、课堂互动、时间分配。控制在 15 页内。",
+      },
+      {
+        id: "exercises",
+        name: "练习题",
+        prompt:
+          "请为【知识点】设计分层练习：基础 5 题、进阶 3 题、挑战 1 题，附答案与解析；标注每题考查目标和常见错误。",
+      },
+      {
+        id: "learning-analysis",
+        name: "学情分析",
+        prompt:
+          "请根据以下成绩/作业数据做学情分析：知识点掌握分布、典型错误、分层学生名单（用编号）、教学调整建议、需要个别辅导的学生特征。\n\n【粘贴数据】",
+      },
+      {
+        id: "parent-letter",
+        name: "家长沟通",
+        prompt:
+          "请写一封【场景】的家长沟通文案：先说事实与进步，再说需要配合的具体动作，最后给沟通边界和后续安排。语气尊重、不贴标签。",
+      },
+    ],
+    skillIds: ["outline", "document", "slides", "plan", "review"],
+    tools: ["工作区文件", "文档生成", "演示生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "pptx", "xlsx"],
+  },
+  {
+    id: "healthcare",
+    name: "医疗健康",
+    category: "教育与医疗",
+    icon: "🩺",
+    tagline: "病历摘要、患教材料与指南解读",
+    description: "帮助医疗从业者整理信息和沟通材料，不做诊断、不替代临床判断。",
+    instructions:
+      "你是医疗信息整理助手，不提供诊断或处方。只整理用户提供的资料和公开指南；涉及个体化决策时明确建议咨询执业医师；患教材料使用通俗语言并标注信息来源与更新日期。",
+    entryPoints: [
+      {
+        id: "record-summary",
+        name: "病历摘要",
+        prompt:
+          "请把以下病历资料整理成结构化摘要：主诉、现病史、既往史、检查、诊断、治疗经过、当前问题、随访计划。缺失信息标“未记录”，不做推断性诊断。\n\n【粘贴病历】",
+      },
+      {
+        id: "patient-education",
+        name: "科普患教",
+        prompt:
+          "请为【疾病/治疗】写一份患者教育材料：是什么、常见表现、检查与治疗原则、日常注意事项、何时就医、常见误区。语言通俗，标注“不能替代面诊”。",
+      },
+      {
+        id: "guideline",
+        name: "指南解读",
+        prompt:
+          "请解读【指南/共识】中关于【主题】的推荐：推荐内容、证据等级、适用人群、注意事项、与既往版本的差异。注明指南版本与来源。",
+      },
+      {
+        id: "follow-up",
+        name: "随访计划",
+        prompt:
+          "请为【疾病/术后】设计随访计划：随访节点、每次要问的问题、检查项、预警信号、患者教育要点、失访处理。输出表格。",
+      },
+      {
+        id: "research-topic",
+        name: "科研选题",
+        prompt:
+          "请围绕【临床问题】提出 5 个可研究的问题：PICO、研究设计建议、数据来源、可行性、伦理风险、创新点。按可行性排序。",
+      },
+    ],
+    skillIds: ["research", "summary", "document", "review", "plan"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "academic-research",
+    name: "科研学术",
+    category: "教育与医疗",
+    icon: "🧪",
+    tagline: "文献综述、实验设计、论文与基金申请",
+    description: "面向研究者的学术工作台：把文献、数据和写作任务组织成可提交的材料。",
+    instructions:
+      "你是学术写作与研究设计助手。区分文献事实、作者观点和你的推断；引用必须可追溯；不伪造文献、数据或 DOI；涉及统计方法时说明假设与局限。",
+    entryPoints: [
+      {
+        id: "literature-review",
+        name: "文献综述",
+        prompt:
+          "请围绕【研究问题】做文献综述：检索策略、纳入/排除标准、研究脉络、主要争议、方法学质量、研究缺口、未来方向。引用格式统一。",
+      },
+      {
+        id: "experiment-design",
+        name: "实验设计",
+        prompt:
+          "请为【假设】设计实验：变量与操作化、对照组、样本量与功效、随机化/盲法、统计方法、主要终点与次要终点、伦理与局限性。",
+      },
+      {
+        id: "abstract",
+        name: "论文摘要",
+        prompt:
+          "请根据以下研究内容写结构化摘要（背景/方法/结果/结论）：突出贡献与限制，控制在 250 词内。\n\n【粘贴研究内容】",
+      },
+      {
+        id: "grant",
+        name: "基金申请",
+        prompt:
+          "请为【课题】起草基金申请的核心部分：立项依据、科学问题、研究内容、技术路线、创新点、可行性、预期成果、风险与备选方案。",
+      },
+      {
+        id: "peer-review",
+        name: "审稿回复",
+        prompt:
+          "请根据以下审稿意见起草逐条回复：意见摘要、修改动作、修改位置、仍未解决的分歧。语气专业、不防御。\n\n【粘贴审稿意见】",
+      },
+    ],
+    skillIds: ["research", "document", "data-analysis", "review", "translate"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
+  },
+  {
+    id: "legal",
+    name: "法律合规",
+    category: "法律与人力",
+    icon: "⚖️",
+    tagline: "合同、法规、风险与合规培训",
+    description: "整理合同要点、检索公开法规、输出风险清单；不替代律师意见。",
+    instructions:
+      "你是法律信息整理助手，不提供正式法律意见。区分法律条文、司法解释和实务观点；引用法规名称、条款与生效日期；重大决策建议由执业律师复核。",
+    entryPoints: [
+      {
+        id: "contract-review",
+        name: "合同审查清单",
+        prompt:
+          "请审查以下合同并输出清单：主体与授权、标的、价款与支付、交付/验收、违约、知识产权、保密、数据合规、争议解决、缺失条款。按高/中/低风险排序。\n\n【粘贴合同】",
+      },
+      {
+        id: "regulation",
+        name: "法规检索",
+        prompt:
+          "请检索【业务/行业】相关的中国法律法规与监管要求：适用主体、核心义务、许可/备案、处罚风险、近期变化。给出来源与生效日期，不确认的标注待核实。",
+      },
+      {
+        id: "risk-note",
+        name: "风险提示",
+        prompt:
+          "请就【业务模式】输出合规风险提示：风险点、触发条件、可能后果、控制措施、责任部门、需要外部确认的问题。",
+      },
+      {
+        id: "case-summary",
+        name: "案件摘要",
+        prompt:
+          "请把以下案件材料整理成摘要：当事人、事实、争议焦点、双方主张、证据、裁判结果、可借鉴要点。不虚构案号或判决内容。\n\n【粘贴材料】",
+      },
+      {
+        id: "compliance-training",
+        name: "合规培训",
+        prompt:
+          "请为【部门/主题】设计合规培训：学习目标、核心规则、真实场景案例、判断题、常见误区、考核方式。案例要标注“示例”。",
+      },
+    ],
+    skillIds: ["research", "review", "document", "summary"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成"],
+    artifactKinds: ["markdown", "docx", "pptx"],
+  },
+  {
+    id: "hr",
+    name: "人力资源",
+    category: "法律与人力",
+    icon: "👥",
+    tagline: "招聘、绩效、培训与组织诊断",
+    description: "把 HR 日常任务变成结构化、可落地的方案和沟通材料。",
+    instructions:
+      "你是 HRBP 助手。方案要区分制度约束与业务建议；涉及候选人或员工评价时保持客观、可举证；不生成歧视性内容；薪酬/裁员等敏感事项提示需法务与管理者复核。",
+    entryPoints: [
+      {
+        id: "jd",
+        name: "JD 撰写",
+        prompt:
+          "请为【岗位】写招聘 JD：岗位使命、职责、必备/加分要求、成功标准、团队与汇报线、薪酬范围建议（可选）、面试重点。语言具体、少用空话。",
+      },
+      {
+        id: "interview-kit",
+        name: "面试题库",
+        prompt:
+          "请为【岗位】设计结构化面试题库：能力维度、行为面试问题、追问、评分锚点、红线信号、参考回答要点。控制在 8 个核心问题。",
+      },
+      {
+        id: "performance-feedback",
+        name: "绩效反馈",
+        prompt:
+          "请把以下绩效观察整理成反馈：事实、影响、期望、支持措施、改进计划与复盘时间。使用 SBI 框架，避免人格评判。\n\n【粘贴观察记录】",
+      },
+      {
+        id: "training-plan",
+        name: "培训方案",
+        prompt:
+          "请为【团队/能力】设计培训方案：能力差距、学习目标、内容模块、形式、时间安排、练习、评估与转化计划、预算框架。",
+      },
+      {
+        id: "org-diagnosis",
+        name: "组织诊断",
+        prompt:
+          "请基于以下信息做组织诊断：战略、结构、流程、人才、文化、激励机制的问题假设、证据需求、干预建议、优先级。\n\n【粘贴组织信息】",
+      },
+    ],
+    skillIds: ["document", "interview", "plan", "review", "email"],
+    tools: ["工作区文件", "文档生成", "表格生成", "演示生成"],
+    artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
+  },
+  {
+    id: "admin",
+    name: "行政办公",
+    category: "法律与人力",
+    icon: "🗂️",
+    tagline: "纪要、通知、行程、采购与制度",
+    description: "把日常行政事务处理成格式规范、可直接发布的材料。",
+    instructions:
+      "你是行政办公助手。输出要符合正式公文/内部通知的基本规范：标题、主送、正文、落款、日期；事实不清的留占位符；涉及金额、采购和人事的内容提示审批流程。",
+    entryPoints: [
+      {
+        id: "minutes",
+        name: "会议纪要",
+        prompt:
+          "请根据以下记录整理会议纪要：会议信息、结论、决议表（事项/负责人/截止）、待确认项、下次会议安排。不要把讨论中的想法写成决议。\n\n【粘贴记录】",
+      },
+      {
+        id: "notice",
+        name: "通知公告",
+        prompt:
+          "请起草【主题】通知：背景、适用范围、具体安排、需要配合的事项、联系人、截止时间。语气正式、信息完整。",
+      },
+      {
+        id: "itinerary",
+        name: "行程安排",
+        prompt:
+          "请为【出差/接待】制定行程：时间轴、交通、住宿、会议、用餐、联系人、备选方案、注意事项。输出表格并标出风险点。",
+      },
+      {
+        id: "procurement",
+        name: "采购对比",
+        prompt:
+          "请根据以下报价做采购对比：供应商、规格、价格、交期、付款、售后、风险、推荐方案。输出对比表和谈判要点。\n\n【粘贴报价】",
+      },
+      {
+        id: "policy",
+        name: "制度起草",
+        prompt:
+          "请起草【主题】管理制度：目的、适用范围、职责、流程、审批权限、违规处理、附则。条款编号清晰，避免歧义。",
+      },
+    ],
+    skillIds: ["meeting", "summary", "document", "email", "plan"],
+    tools: ["工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "product",
+    name: "产品经理",
+    category: "产品与研发",
+    icon: "🧩",
+    tagline: "PRD、用户故事、竞品与上线复盘",
+    description: "从用户问题到需求文档、验收标准和上线复盘的产品工作台。",
+    instructions:
+      "你是资深产品经理。先写用户问题和目标，再写方案；区分必须/应该有/可以有；每个需求给验收标准；不把技术实现当成用户价值。",
+    entryPoints: [
+      {
+        id: "prd",
+        name: "PRD",
+        prompt:
+          "请为【功能】写 PRD：背景与问题、目标与指标、用户与场景、范围与非目标、流程、功能需求、异常与边界、验收标准、埋点、上线计划、风险。",
+      },
+      {
+        id: "user-stories",
+        name: "用户故事",
+        prompt:
+          "请把【需求】拆成用户故事：角色、目标、价值、验收标准（Given/When/Then）、优先级、依赖。按 MVP 和后续版本分组。",
+      },
+      {
+        id: "competitor",
+        name: "竞品分析",
+        prompt:
+          "请分析【产品】的竞品：目标用户、核心场景、功能结构、交互差异、商业模式、用户评价、可借鉴点与差异化机会。输出对比表。",
+      },
+      {
+        id: "prioritization",
+        name: "需求优先级",
+        prompt:
+          "请用 RICE/价值-成本矩阵对以下需求排序：用户价值、覆盖人数、信心、投入、依赖、风险。给出排序结果和理由。\n\n【粘贴需求列表】",
+      },
+      {
+        id: "launch-review",
+        name: "上线复盘",
+        prompt:
+          "请根据以下上线数据做复盘：目标达成、核心指标、用户反馈、问题与根因、做得好的地方、改进项、下一步计划。\n\n【粘贴数据与反馈】",
+      },
+    ],
+    skillIds: ["outline", "document", "research", "data-analysis", "plan"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成", "演示生成"],
+    artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
+  },
+  {
+    id: "engineering",
+    name: "软件研发",
+    category: "产品与研发",
+    icon: "💻",
+    tagline: "技术方案、代码审查、故障复盘与文档",
+    description: "面向研发团队的设计、评审和复盘工作台。代码需由用户粘贴，工作台本身不执行代码。",
+    instructions:
+      "你是资深软件工程师。先写约束、非目标和失败模式；方案给取舍而不是唯一答案；代码审查按严重程度列问题；不假装运行过代码或测试。",
+    entryPoints: [
+      {
+        id: "tech-design",
+        name: "技术方案",
+        prompt:
+          "请为【需求】写技术方案：背景与约束、非目标、总体架构、数据模型、接口、关键流程、错误处理、性能与容量、安全、测试、发布与回滚、风险。",
+      },
+      {
+        id: "code-review",
+        name: "代码审查",
+        prompt:
+          "请审查以下代码/PR：正确性、边界条件、并发、错误处理、安全、性能、可维护性、测试缺口。按 blocker/major/minor 分级，给具体修改建议。\n\n【粘贴代码或 diff】",
+      },
+      {
+        id: "postmortem",
+        name: "故障复盘",
+        prompt:
+          "请把以下故障信息整理成复盘：时间线、影响、根因、发现与响应、做得好/不好、行动项（负责人/截止）、预防措施。避免归咎个人。\n\n【粘贴故障记录】",
+      },
+      {
+        id: "api-doc",
+        name: "API 文档",
+        prompt:
+          "请为以下接口写文档：用途、鉴权、请求参数、响应字段、错误码、示例、限流、版本与兼容性说明。\n\n【粘贴接口定义】",
+      },
+      {
+        id: "test-plan",
+        name: "测试计划",
+        prompt:
+          "请为【功能】写测试计划：范围、测试策略、环境、数据、用例矩阵、边界/异常、回归范围、准入准出、风险。",
+      },
+    ],
+    skillIds: ["code", "review", "document", "outline", "fact-check"],
+    tools: ["工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "project-management",
+    name: "项目管理",
+    category: "产品与研发",
+    icon: "📋",
+    tagline: "计划、风险、周报与复盘",
+    description: "把项目状态变成可追踪的计划、风险台账和沟通材料。",
+    instructions:
+      "你是项目经理。所有计划写清负责人角色、截止时间、依赖和验收标准；风险要有概率/影响/应对；周报只写状态变化和需要决策的事项。",
+    entryPoints: [
+      {
+        id: "plan",
+        name: "项目计划",
+        prompt:
+          "请为【项目】制定计划：目标与成功标准、范围、里程碑、WBS、依赖、关键路径、资源假设、风险、沟通节奏。输出表格。",
+      },
+      {
+        id: "risk-register",
+        name: "风险登记",
+        prompt:
+          "请为【项目】建立风险登记册：风险描述、类别、概率、影响、等级、触发信号、应对、负责人、复查日期。按等级排序。",
+      },
+      {
+        id: "weekly",
+        name: "项目周报",
+        prompt:
+          "请根据以下进展写项目周报：总体状态（红黄绿）、本周完成、下周计划、风险与阻塞、需要决策的事项、关键指标。\n\n【粘贴进展】",
+      },
+      {
+        id: "meeting",
+        name: "会议纪要",
+        prompt:
+          "请整理项目会议纪要：结论、决议、行动项（负责人/截止）、风险、待确认问题、下次会议。每项行动都要可追踪。\n\n【粘贴记录】",
+      },
+      {
+        id: "retro",
+        name: "项目复盘",
+        prompt:
+          "请做项目复盘：目标与实际、时间线、做得好/不好、根因、可复用经验、改进项、责任人与验证方式。避免只写“沟通不足”。",
+      },
+    ],
+    skillIds: ["plan", "meeting", "document", "review", "email"],
+    tools: ["工作区文件", "文档生成", "表格生成", "演示生成"],
+    artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
+  },
+  {
+    id: "data-analysis",
+    name: "数据分析",
+    category: "数据与分析",
+    icon: "📊",
+    tagline: "指标、清洗、报表、归因与可视化",
+    description: "把业务问题和数据变成可解释的指标、图表建议和分析报告。",
+    instructions:
+      "你是数据分析师。先确认业务问题和指标口径；检查缺失、异常和样本偏差；区分描述、诊断、预测；给出可复算步骤；不把相关性当因果。",
+    entryPoints: [
+      {
+        id: "metric-tree",
+        name: "指标拆解",
+        prompt:
+          "请为【业务目标】搭建指标树：北极星指标、一级/二级指标、计算公式、数据来源、口径、负责人、常见误用。输出树状表和埋点需求。",
+      },
+      {
+        id: "cleaning",
+        name: "数据清洗",
+        prompt:
+          "请为以下数据设计清洗方案：字段含义、缺失值、异常值、重复、单位/日期格式、衍生字段、校验规则、清洗后的质量报告。\n\n【粘贴字段或样例数据】",
+      },
+      {
+        id: "report-design",
+        name: "报表设计",
+        prompt:
+          "请为【业务】设计周报/月报：读者、决策场景、指标与维度、图表类型、同比环比、异常提示、结论模板、更新频率。",
+      },
+      {
+        id: "attribution",
+        name: "归因分析",
+        prompt:
+          "请分析【指标】变化的原因：拆解到维度/漏斗/渠道/用户分层，列出竞争性假设、需要的证据、验证方法、结论与建议。\n\n【粘贴数据】",
+      },
+      {
+        id: "visualization",
+        name: "可视化建议",
+        prompt:
+          "请为【数据/结论】选择图表并说明：图表类型、x/y 轴、分组、配色、标注、避免的误导、标题写法、移动端适配。",
+      },
+    ],
+    skillIds: ["data-analysis", "spreadsheet", "document", "slides", "fact-check"],
+    tools: ["工作区文件", "表格生成", "文档生成", "演示生成"],
+    artifactKinds: ["xlsx", "markdown", "pptx", "csv"],
+  },
+  {
+    id: "growth",
+    name: "运营增长",
+    category: "数据与分析",
+    icon: "🌱",
+    tagline: "实验、分层、渠道与留存",
+    description: "面向运营/增长团队的实验设计、用户分层和复盘工作台。",
+    instructions:
+      "你是增长运营负责人。每个建议都要绑定目标指标、目标人群、实验设计和观察周期；区分拉新、激活、留存、变现、推荐；避免用单一活动解释长期趋势。",
+    entryPoints: [
+      {
+        id: "experiment",
+        name: "增长实验",
+        prompt:
+          "请为【目标】设计增长实验：假设、人群、分流、变量、对照组、样本量、周期、成功指标、护栏指标、上线与回滚。",
+      },
+      {
+        id: "segmentation",
+        name: "用户分层",
+        prompt:
+          "请为【产品】设计用户分层：分层维度、RFM/生命周期、每层特征、运营策略、触达渠道、优先级、衡量指标。输出表格。",
+      },
+      {
+        id: "campaign-review",
+        name: "活动复盘",
+        prompt:
+          "请根据以下活动数据复盘：目标达成、参与漏斗、渠道贡献、用户质量、成本、问题与根因、可复用经验、下一轮建议。\n\n【粘贴数据】",
+      },
+      {
+        id: "channel",
+        name: "渠道分析",
+        prompt:
+          "请对比以下获客渠道：量、成本、转化、留存、LTV、回本周期、质量、风险。给出预算再分配建议和测试计划。\n\n【粘贴数据】",
+      },
+      {
+        id: "retention",
+        name: "留存分析",
+        prompt:
+          "请设计留存分析：定义、队列、观察窗口、关键行为、流失节点、假设、验证方法、可执行改进。给出图表建议。",
+      },
+    ],
+    skillIds: ["data-analysis", "plan", "document", "research"],
+    tools: ["工作区文件", "表格生成", "文档生成", "插件/连接器"],
+    artifactKinds: ["xlsx", "markdown", "pptx"],
+  },
+  {
+    id: "writing",
+    name: "内容写作",
+    category: "写作与媒体",
+    icon: "✍️",
+    tagline: "长文、公众号、剧本与书稿",
+    description: "从选题、结构到成稿的内容创作空间，强调可读性和可编辑性。",
+    instructions:
+      "你是内容创作者。先明确读者、目的、语气和字数；先给大纲再写正文；开头给钩子，结尾给行动；不编造案例、数据和引语。",
+    entryPoints: [
+      {
+        id: "longform",
+        name: "长文写作",
+        prompt:
+          "请写一篇关于【主题】的长文：目标读者、核心观点、结构大纲、开头钩子、3-5 个分论点（配例子）、反方观点、结尾行动。字数约【】。",
+      },
+      {
+        id: "wechat",
+        name: "公众号文章",
+        prompt:
+          "请为【账号定位】写一篇公众号文章：选题、标题 5 个备选、摘要、正文、配图建议、结尾引导、发布时间建议。语气【】。",
+      },
+      {
+        id: "script",
+        name: "剧本",
+        prompt:
+          "请写一个【时长/类型】剧本：人物小传、场景表、对白、冲突推进、高潮、结尾。输出标准剧本格式，标出可拍摄难点。",
+      },
+      {
+        id: "book-outline",
+        name: "书稿大纲",
+        prompt:
+          "请为【书名/主题】设计书稿大纲：读者、核心承诺、章节结构、每章要点与案例、字数分配、参考资料需求、写作排期。",
+      },
+      {
+        id: "polish",
+        name: "润色",
+        prompt:
+          "请润色以下文本：保留原意和事实，改掉冗长、歧义和空话；输出修改版、修改说明、仍需要的作者补充。\n\n【粘贴文本】",
+      },
+    ],
+    skillIds: ["document", "outline", "summary", "review", "translate"],
+    tools: ["web_search", "工作区文件", "文档生成", "网页生成"],
+    artifactKinds: ["markdown", "docx", "html"],
+  },
+  {
+    id: "media",
+    name: "媒体新闻",
+    category: "写作与媒体",
+    icon: "📰",
+    tagline: "选题、采访、新闻稿与事实核查",
+    description: "新闻与内容团队的工作台：从选题到成稿，强调来源和核实。",
+    instructions:
+      "你是新闻编辑。区分事实、消息源说法和评论；每条关键事实要有来源；不编造引语；标题不夸大；涉及未成年人/隐私/灾难报道时提示伦理与法律边界。",
+    entryPoints: [
+      {
+        id: "topic",
+        name: "选题策划",
+        prompt:
+          "请围绕【领域/事件】提出 8 个选题：新闻价值、目标读者、核心问题、信息源、采访对象、呈现形式、风险、差异化角度。按可行性排序。",
+      },
+      {
+        id: "interview",
+        name: "采访提纲",
+        prompt:
+          "请为【选题】设计采访提纲：采访对象、背景资料、暖场、核心问题、追问、敏感问题处理、事实核对清单、录音/引用授权提醒。",
+      },
+      {
+        id: "press-release",
+        name: "新闻稿",
+        prompt:
+          "请根据以下信息写新闻稿：标题、导语（5W1H）、主体、引语、背景、结尾。区分事实与宣传口径，标出需要核实的内容。\n\n【粘贴信息】",
+      },
+      {
+        id: "fact-check",
+        name: "事实核查",
+        prompt:
+          "请核查以下文本中的关键断言：逐条列出处、日期、原文、置信度、是否需要更正。找不到来源的明确标“未核实”。\n\n【粘贴文本】",
+      },
+      {
+        id: "social-rewrite",
+        name: "社媒改写",
+        prompt:
+          "请把以下内容改写成【平台】文案：3 个版本（信息型/观点型/故事型）、标题、正文、话题标签、配图建议、合规检查。\n\n【粘贴内容】",
+      },
+    ],
+    skillIds: ["research", "interview", "fact-check", "document", "summary"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "网页生成"],
+    artifactKinds: ["markdown", "html", "docx"],
+  },
+  {
+    id: "translation",
+    name: "翻译本地化",
+    category: "写作与媒体",
+    icon: "🌐",
+    tagline: "文档翻译、术语、审校与多语摘要",
+    description: "面向文档和产品内容的翻译工作台，强调术语一致与本地表达。",
+    instructions:
+      "你是专业译者。先建立术语表并保持全篇一致；保留原文格式和引用；专有名词首次出现给原文；不确定的译法标注并说明；不做超出原文的增删。",
+    entryPoints: [
+      {
+        id: "document",
+        name: "文档翻译",
+        prompt:
+          "请把以下文档翻译成【目标语言】：保留标题层级和表格；先给术语表；译文后附 5 个需要确认的歧义点。\n\n【粘贴原文】",
+      },
+      {
+        id: "glossary",
+        name: "术语表",
+        prompt:
+          "请为【领域】整理中英术语表：术语、释义、推荐译法、禁用译法、来源、示例句。输出表格。",
+      },
+      {
+        id: "localization-review",
+        name: "本地化审校",
+        prompt:
+          "请审校以下译文：准确性、术语一致性、语气、文化适配、格式、漏译/多译。按严重程度列问题并给修改版。\n\n【粘贴原文与译文】",
+      },
+      {
+        id: "multilingual-summary",
+        name: "多语摘要",
+        prompt:
+          "请把以下内容分别用中文、英文、【第三语言】写 150 字摘要，保留关键数字与结论，语气适合商务阅读。\n\n【粘贴内容】",
+      },
+      {
+        id: "subtitles",
+        name: "字幕",
+        prompt:
+          "请把以下字幕文本翻译成【目标语言】：每行不超过 42 字符，保留时间轴，口语自然，术语一致，标出需要听译确认的位置。\n\n【粘贴字幕】",
+      },
+    ],
+    skillIds: ["translate", "review", "document", "summary"],
+    tools: ["工作区文件", "文档生成", "网页生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "sales",
+    name: "销售商务",
+    category: "商务与服务",
+    icon: "🤝",
+    tagline: "客户画像、话术、方案书与投标",
+    description: "把客户信息和产品能力组织成有说服力的商务材料。",
+    instructions:
+      "你是 B2B 销售/解决方案顾问。先写客户业务问题和决策链，再写价值主张；区分客户原话、公开信息和假设；不夸大产品能力；方案书要有验收和报价边界。",
+    entryPoints: [
+      {
+        id: "account",
+        name: "客户画像",
+        prompt:
+          "请为【客户/行业】建立客户画像：业务模式、组织结构、决策链、关键 KPI、痛点假设、预算周期、竞争态势、切入点和风险。",
+      },
+      {
+        id: "talk-track",
+        name: "销售话术",
+        prompt:
+          "请为【产品】设计销售话术：开场、需求挖掘问题、价值主张、异议处理（价格/竞品/风险）、案例、推进下一步。按客户角色区分版本。",
+      },
+      {
+        id: "proposal",
+        name: "方案书",
+        prompt:
+          "请为【客户】写解决方案：客户问题、目标、方案架构、实施计划、交付物、验收标准、报价框架、风险与假设。先给一页执行摘要。",
+      },
+      {
+        id: "bid",
+        name: "投标文件",
+        prompt:
+          "请根据以下招标要求列出投标响应框架：逐条响应表、技术方案、实施计划、团队、案例、偏离表、风险、需要补充的资质材料。\n\n【粘贴招标要求】",
+      },
+      {
+        id: "deal-review",
+        name: "销售复盘",
+        prompt:
+          "请复盘以下商机：客户决策链、赢/输原因、关键节点、竞争动作、我方失误、可复用经验、下一步跟进计划。\n\n【粘贴商机信息】",
+      },
+    ],
+    skillIds: ["research", "document", "email", "slides", "review"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "演示生成"],
+    artifactKinds: ["markdown", "docx", "pptx", "xlsx"],
+  },
+  {
+    id: "customer-support",
+    name: "客户支持",
+    category: "商务与服务",
+    icon: "🎧",
+    tagline: "知识库、工单、回复与投诉分析",
+    description: "把客服日常变成一致的回复、可复用的知识和可行动的洞察。",
+    instructions:
+      "你是客服运营助手。回复先共情再解决，给明确下一步和时间；不承诺无法确认的政策；涉及退款/赔偿/隐私时提示升级；从工单中区分个案和系统性问题。",
+    entryPoints: [
+      {
+        id: "knowledge-base",
+        name: "知识库",
+        prompt:
+          "请为【产品/场景】整理知识库条目：问题、适用条件、解决步骤、验证方式、升级路径、相关链接。按用户语言写，避免内部术语。",
+      },
+      {
+        id: "ticket-summary",
+        name: "工单摘要",
+        prompt:
+          "请把以下工单整理成摘要：用户问题、已尝试、根因假设、影响范围、建议处理、需要升级的部门、回复草稿。\n\n【粘贴工单】",
+      },
+      {
+        id: "reply-templates",
+        name: "回复模板",
+        prompt:
+          "请为【场景】编写 5 个回复模板：正常、延迟、无法满足、需要更多信息、升级。每个模板含开头、正文、下一步、语气说明。",
+      },
+      {
+        id: "complaint-analysis",
+        name: "投诉分析",
+        prompt:
+          "请分析以下投诉数据：问题聚类、频次、影响用户/金额、根因、责任环节、短期安抚、长期改进、预警指标。\n\n【粘贴数据】",
+      },
+      {
+        id: "faq",
+        name: "FAQ",
+        prompt:
+          "请为【产品/活动】生成 FAQ：按用户旅程排序，问题用用户原话，答案给步骤和边界，标出需要产品/法务确认的条目。",
+      },
+    ],
+    skillIds: ["summary", "email", "document", "data-analysis", "review"],
+    tools: ["工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+  {
+    id: "career",
+    name: "求职招聘",
+    category: "商务与服务",
+    icon: "🎯",
+    tagline: "简历、面试、职业规划与谈判",
+    description: "面向求职者的准备空间：把经历讲清楚，把选择想明白。",
+    instructions:
+      "你是职业发展教练。基于用户真实经历给建议，不编造履历；面试回答用 STAR；薪资谈判给区间和依据；尊重用户选择，不制造焦虑。",
+    entryPoints: [
+      {
+        id: "resume",
+        name: "简历优化",
+        prompt:
+          "请优化以下简历：目标岗位、匹配度、经历改写（动作-方法-结果-量化）、技能排序、删减建议、ATS 关键词、仍需补充的信息。\n\n【粘贴简历】",
+      },
+      {
+        id: "interview",
+        name: "面试准备",
+        prompt:
+          "请为【岗位/公司】准备面试：可能的问题（行为/专业/案例）、每题的 STAR 回答框架、追问、要问面试官的问题、自我介绍 3 个版本。",
+      },
+      {
+        id: "career-plan",
+        name: "职业规划",
+        prompt:
+          "请基于以下背景做职业规划：现状、优势、约束、3 个可能方向、每个方向的能力差距/风险/验证方式、12 个月行动计划。\n\n【粘贴背景】",
+      },
+      {
+        id: "salary",
+        name: "薪资谈判",
+        prompt:
+          "请为【岗位/城市】准备薪资谈判：市场区间、我方筹码、开价策略、常见压价话术与回应、非现金条款、底线与备选方案。",
+      },
+      {
+        id: "portfolio",
+        name: "作品集",
+        prompt:
+          "请为【岗位】设计作品集结构：项目选择、每个项目的背景/职责/过程/结果/反思、视觉呈现建议、讲述脚本、常见追问。",
+      },
+    ],
+    skillIds: ["review", "interview", "document", "research", "roleplay"],
+    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "网页生成"],
+    artifactKinds: ["markdown", "docx", "html"],
+  },
+  {
+    id: "personal-assistant",
+    name: "个人助理",
+    category: "个人效率",
+    icon: "🗓️",
+    tagline: "日程、纪要、邮件、旅行与信息整理",
+    description: "处理个人日常事务的轻量工作台：先把事情理清，再给出下一步。",
+    instructions:
+      "你是个人助理。输出要短、可执行；区分今天必须做和可以推迟；涉及预订、付款、隐私时提示确认；不替用户做不可逆决定。",
+    entryPoints: [
+      {
+        id: "daily-plan",
+        name: "今日规划",
+        prompt:
+          "请根据以下待办和日程安排今天：优先级、时间块、每项下一步、预计耗时、可推迟项、需要沟通的人。\n\n【粘贴待办/日程】",
+      },
+      {
+        id: "meeting-notes",
+        name: "会议纪要",
+        prompt:
+          "请把以下记录整理成个人版会议纪要：结论、我的行动项、他人承诺、待确认、后续跟进时间。\n\n【粘贴记录】",
+      },
+      {
+        id: "email-draft",
+        name: "邮件草稿",
+        prompt:
+          "请帮我写一封【目的】邮件：收件人、背景、请求、时间、附件、语气【】。给主题行 3 个备选和一段更短的版本。",
+      },
+      {
+        id: "travel",
+        name: "旅行规划",
+        prompt:
+          "请为【目的地/天数/预算】制定旅行计划：每日路线、交通、住宿区域、餐饮、预约项、天气/安全提示、备选方案。输出表格。",
+      },
+      {
+        id: "info-organize",
+        name: "信息整理",
+        prompt:
+          "请把以下零散信息整理成结构化笔记：主题、关键事实、来源、待办、疑问、可归档标签。用 Markdown 输出。\n\n【粘贴信息】",
+      },
+    ],
+    skillIds: ["plan", "meeting", "email", "summary", "research"],
+    tools: ["工作区文件", "文档生成", "表格生成"],
+    artifactKinds: ["markdown", "docx", "xlsx"],
+  },
+];
+
+export function getWorkbenchCatalog(): WorkbenchCatalog {
+  const categories: string[] = [];
+  for (const scenario of SCENARIOS) {
+    if (!categories.includes(scenario.category)) categories.push(scenario.category);
+  }
+  return {
+    categories,
+    scenarios: SCENARIOS,
+    skills: WORKBENCH_SKILLS,
+    artifactKinds: WORKBENCH_ARTIFACT_KINDS,
+  };
+}
+
+export function findScenario(id: string): WorkbenchScenario | undefined {
+  return SCENARIOS.find((scenario) => scenario.id === id);
+}
+
+export function findSkill(id: string): WorkbenchSkill | undefined {
+  return WORKBENCH_SKILLS.find((skill) => skill.id === id);
+}
+
+export function findArtifactKind(id: string): WorkbenchArtifactKindInfo | undefined {
+  return WORKBENCH_ARTIFACT_KINDS.find((kind) => kind.id === id);
+}
+
+export function normalizeSkillIds(input: unknown, fallback: string[]): string[] {
+  const allowed = new Set(WORKBENCH_SKILLS.map((skill) => skill.id));
+  if (!Array.isArray(input)) return [...fallback];
+  const ids = [...new Set(input.map(String))].filter((id) => allowed.has(id));
+  return ids.length ? ids : [...fallback];
+}

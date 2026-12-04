@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -308,6 +308,46 @@ CREATE TABLE IF NOT EXISTS memory_feedback (
 );
 
 CREATE INDEX IF NOT EXISTS memory_feedback_memory ON memory_feedback (memory_id, created_at);
+
+CREATE TABLE IF NOT EXISTS workbenches (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  scenario_id     TEXT NOT NULL,
+  instructions    TEXT NOT NULL DEFAULT '',
+  skill_ids_json  TEXT NOT NULL DEFAULT '[]',
+  pinned          INTEGER NOT NULL DEFAULT 0,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS workbenches_updated ON workbenches (pinned DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS workbench_runs (
+  id              TEXT PRIMARY KEY,
+  workbench_id    TEXT NOT NULL,
+  task_id         TEXT NOT NULL UNIQUE,
+  prompt          TEXT NOT NULL,
+  skill_ids_json  TEXT NOT NULL DEFAULT '[]',
+  created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS workbench_runs_workbench ON workbench_runs (workbench_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workbench_artifacts (
+  id              TEXT PRIMARY KEY,
+  workbench_id    TEXT NOT NULL,
+  run_id          TEXT,
+  task_id         TEXT,
+  name            TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  mime            TEXT NOT NULL,
+  size            INTEGER NOT NULL DEFAULT 0,
+  path            TEXT NOT NULL,
+  source          TEXT NOT NULL DEFAULT 'manual',
+  created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS workbench_artifacts_workbench ON workbench_artifacts (workbench_id, created_at DESC);
 `;
 
 export type Row = Record<string, unknown>;
