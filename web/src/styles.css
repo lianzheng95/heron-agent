@@ -8615,3 +8615,6 @@ button.prov-chip:disabled {
 .rail-capabilities .rail-tier-row .rail-icon {
   font-size: 13px;
 }
+.rail-workbench-hint {
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink-3));
+}

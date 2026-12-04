@@ -136,14 +136,6 @@ export function Sidebar({
   );
   const savedTasks = useMemo(() => tasks.filter((task) => task.bookmarked).reverse(), [tasks]);
   const savedCount = savedTasks.length;
-  const normalChatSessions = useMemo(
-    () => chatSessions.filter((session) => !workbenchChats[session.id]),
-    [chatSessions, workbenchChats],
-  );
-  const workbenchChatSessions = useMemo(
-    () => chatSessions.filter((session) => Boolean(workbenchChats[session.id])),
-    [chatSessions, workbenchChats],
-  );
   const groups = useMemo(() => groupRailRows(rows), [rows]);
   const showGroupHeads = groups.length > 1 || groups.some((entry) => entry.group);
 
@@ -222,63 +214,37 @@ export function Sidebar({
           )}
           {!collapsed.chats && (
             <div className="rail-list">
-              {normalChatSessions.length === 0 && workbenchChatSessions.length === 0 && (
-                <p className="rail-empty">还没有对话。</p>
-              )}
-              {normalChatSessions.map((session) => (
-                <div key={session.id} className="rail-chat-row">
-                  <button
-                    className={`rail-item rail-chat ${activeChatId === session.id ? "active" : ""}`}
-                    onClick={() => onSelectChat(session.id)}
-                    title={session.title}
-                  >
-                    <span className="rail-icon" aria-hidden>{session.pinned ? "⌖" : "◍"}</span>
-                    <span className="rail-label">
-                      <span className="rail-name">{session.title}</span>
-                      <span className="rail-sub">{chatTime(session.updatedAt)}</span>
-                    </span>
-                  </button>
-                  <button
-                    className={`rail-pin ${session.pinned ? "on" : ""}`}
-                    title={session.pinned ? "取消置顶" : "置顶对话"}
-                    aria-label={session.pinned ? "取消置顶" : "置顶对话"}
-                    onClick={() => onPinChat(session.id, !session.pinned)}
-                  >
-                    {session.pinned ? "已置顶" : "置顶"}
-                  </button>
-                </div>
-              ))}
-              {workbenchChatSessions.length > 0 && (
-                <>
-                  <div className="rail-chat-subhead">工作台对话</div>
-                  {workbenchChatSessions.map((session) => {
-                    const workbench = workbenchChats[session.id];
-                    return (
-                      <div key={session.id} className="rail-chat-row">
-                        <button
-                          className={`rail-item rail-chat rail-workbench-chat ${activeChatId === session.id ? "active" : ""}`}
-                          onClick={() => onSelectChat(session.id)}
-                          title={`${workbench.scenarioName} · ${session.title}`}
-                        >
-                          <span className="rail-icon" aria-hidden>{workbench.icon}</span>
-                          <span className="rail-label">
-                            <span className="rail-name">{session.title}</span>
-                            <span className="rail-sub">{workbench.scenarioName} · {chatTime(session.updatedAt)}</span>
-                          </span>
-                        </button>
-                        <button
-                          className={`rail-pin ${session.pinned ? "on" : ""}`}
-                          title={session.pinned ? "取消置顶" : "置顶对话"}
-                          aria-label={session.pinned ? "取消置顶" : "置顶对话"}
-                          onClick={() => onPinChat(session.id, !session.pinned)}
-                        >
-                          {session.pinned ? "已置顶" : "置顶"}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
+              {chatSessions.length === 0 && <p className="rail-empty">还没有对话。</p>}
+              {chatSessions.map((session) => {
+                const workbench = workbenchChats[session.id];
+                return (
+                  <div key={session.id} className="rail-chat-row">
+                    <button
+                      className={`rail-item rail-chat ${workbench ? "rail-workbench-chat" : ""} ${activeChatId === session.id ? "active" : ""}`}
+                      onClick={() => onSelectChat(session.id)}
+                      title={workbench ? `工作台 · ${workbench.scenarioName} · ${session.title}` : session.title}
+                    >
+                      <span className="rail-icon" aria-hidden>
+                        {workbench ? workbench.icon : session.pinned ? "⌖" : "◍"}
+                      </span>
+                      <span className="rail-label">
+                        <span className="rail-name">{session.title}</span>
+                        <span className={`rail-sub ${workbench ? "rail-workbench-hint" : ""}`}>
+                          {workbench ? `工作台 · ${workbench.scenarioName} · ${chatTime(session.updatedAt)}` : chatTime(session.updatedAt)}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      className={`rail-pin ${session.pinned ? "on" : ""}`}
+                      title={session.pinned ? "取消置顶" : "置顶对话"}
+                      aria-label={session.pinned ? "取消置顶" : "置顶对话"}
+                      onClick={() => onPinChat(session.id, !session.pinned)}
+                    >
+                      {session.pinned ? "已置顶" : "置顶"}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

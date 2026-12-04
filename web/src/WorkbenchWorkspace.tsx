@@ -1415,7 +1415,7 @@ export function WorkbenchWorkspace({
 
       {detailLoading && !detail && <div className="wb-preview-loading">正在打开工作台专属对话…</div>}
 
-      {detail && (
+      {detail && detail.workbench.id === activeWorkbenchId && (
         <div className="wb-detail">
           <div className="wb-scenario-strip">
             <div className="wb-scenario-badge">

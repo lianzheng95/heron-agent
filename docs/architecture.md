@@ -678,7 +678,7 @@ PluginManifest = {
 
 ### 18.5 工作台（Workbench）
 
-- **一个工作台 = 一段专属对话。** Agent 能力区有与插件并列的 **工作台** 按钮；主界面目录选择场景 → 配置名称/要求/技能 → 点「开启对话」后创建 `chat_sessions` 记录并写入 `workbenches.chat_session_id`，该会话以「工作台对话」分组出现在普通对话栏。普通聊天的兜底 `latestChatSession()` 排除工作台会话，避免首页聊天误接。
+- **一个工作台 = 一段专属对话。** Agent 能力区有与插件并列的 **工作台** 按钮；主界面目录选择场景 → 配置名称/要求/技能 → 点「开启对话」后创建 `chat_sessions` 记录并写入 `workbenches.chat_session_id`，该会话**合并进普通「对话」列表**，带场景小图标和「工作台 · 场景」提示。普通聊天的兜底 `latestChatSession()` 排除工作台会话，避免首页聊天误接。
 - 对话复用同一个聊天 Agent：`POST /api/chat` 接受 `workbenchId`，服务端用 `buildWorkbenchChatContext()` 把岗位、工作要求和技能注入系统提示词，然后走原有模型/工具/预算/审计链；没有第二套 Agent 运行时。
 - 目录、工作台、专属会话、产物元数据存 SQLite（schema v17：`workbenches` / `chat_sessions` / `workbench_artifacts`）；产物文件在 `data/users/<name>/workbench-files/<workbenchId>/`，按 artifact id 命名并做目录前缀校验。
 - 六种产物由服务端生成：Markdown/HTML/CSV 纯文本，XLSX（ExcelJS）、DOCX（docx）、PPTX（PptxGenJS）；对话回复的 Markdown 会先解析为结构化 spec 再转格式。
