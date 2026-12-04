@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { buildRailRows, groupRailRows, totalUnread } from "./sidebar-model";
 import type { ChatSession, Monitor, Schedule, Session, Task, TaskStatus } from "./types";
-import type { WorkbenchSummary } from "./workbench-types";
 
 export type WorkspaceView =
   | "chat"
@@ -55,13 +54,11 @@ export function Sidebar({
   sessions: _sessions,
   chatSessions,
   activeChatId,
-  workbenches,
-  activeWorkbenchId,
+  workbenchChats,
   resultCounts,
   inboxCount,
   seen,
   onSelectChat,
-  onOpenWorkbench,
   onOpenWorkbenchCatalog,
   onPinChat,
   onSelectMonitor,
@@ -91,13 +88,12 @@ export function Sidebar({
   sessions: Session[];
   chatSessions: ChatSession[];
   activeChatId?: string;
-  workbenches: WorkbenchSummary[];
-  activeWorkbenchId?: string;
+  /** Workbench metadata keyed by the workbench's dedicated chat session id. */
+  workbenchChats: Record<string, { name: string; icon: string; scenarioName: string }>;
   resultCounts: Record<string, number>;
   inboxCount: number;
   seen: Record<string, string>;
   onSelectChat: (id: string) => void;
-  onOpenWorkbench: (id: string) => void;
   onOpenWorkbenchCatalog: () => void;
   onNewChat: () => void;
   onPinChat: (id: string, pinned: boolean) => void;
@@ -140,6 +136,14 @@ export function Sidebar({
   );
   const savedTasks = useMemo(() => tasks.filter((task) => task.bookmarked).reverse(), [tasks]);
   const savedCount = savedTasks.length;
+  const normalChatSessions = useMemo(
+    () => chatSessions.filter((session) => !workbenchChats[session.id]),
+    [chatSessions, workbenchChats],
+  );
+  const workbenchChatSessions = useMemo(
+    () => chatSessions.filter((session) => Boolean(workbenchChats[session.id])),
+    [chatSessions, workbenchChats],
+  );
   const groups = useMemo(() => groupRailRows(rows), [rows]);
   const showGroupHeads = groups.length > 1 || groups.some((entry) => entry.group);
 
@@ -208,50 +212,7 @@ export function Sidebar({
   return (
     <aside className="rail" aria-label="工作区">
       <nav className="rail-primary" aria-label="核心工作区">
-        {/* 0. 工作台：每个工作台是一段独立对话 */}
-        <div className="rail-section rail-workbench-section">
-          {sectionHead(
-            "workbenches",
-            "工作台",
-            workbenches.length > 0 ? <span className="rail-count">{workbenches.length}</span> : null,
-            <button
-              className="rail-add"
-              onClick={onOpenWorkbenchCatalog}
-              aria-label="打开工作台目录"
-              title="工作台目录 / 新建工作台"
-            >
-              ＋
-            </button>,
-          )}
-          {!collapsed.workbenches && (
-            <div className="rail-list">
-              {workbenches.length === 0 && (
-                <button className="rail-empty rail-empty-button" onClick={onOpenWorkbenchCatalog}>
-                  还没有工作台，打开目录选一个专业场景
-                </button>
-              )}
-              {workbenches.map((workbench) => (
-                <button
-                  key={workbench.id}
-                  className={`rail-item rail-workbench-item ${view === "workbench" && activeWorkbenchId === workbench.id ? "active" : ""}`}
-                  onClick={() => onOpenWorkbench(workbench.id)}
-                  title={`${workbench.scenarioName} · ${workbench.instructions}`}
-                >
-                  <span className="rail-icon" aria-hidden>{workbench.scenarioIcon}</span>
-                  <span className="rail-label">
-                    <span className="rail-name">{workbench.name}</span>
-                    <span className="rail-sub">{workbench.scenarioName} · {workbench.artifactCount} 个产物</span>
-                  </span>
-                </button>
-              ))}
-              <button className="rail-workbench-new" onClick={onOpenWorkbenchCatalog}>
-                <span aria-hidden>＋</span> 工作台目录 / 新建
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 1. 对话 */}
+        {/* 对话 */}
         <div className="rail-section">
           {sectionHead(
             "chats",
@@ -261,11 +222,13 @@ export function Sidebar({
           )}
           {!collapsed.chats && (
             <div className="rail-list">
-              {chatSessions.length === 0 && <p className="rail-empty">还没有对话。</p>}
-              {chatSessions.map((session) => (
+              {normalChatSessions.length === 0 && workbenchChatSessions.length === 0 && (
+                <p className="rail-empty">还没有对话。</p>
+              )}
+              {normalChatSessions.map((session) => (
                 <div key={session.id} className="rail-chat-row">
                   <button
-                    className={`rail-item rail-chat ${view === "chat" && activeChatId === session.id ? "active" : ""}`}
+                    className={`rail-item rail-chat ${activeChatId === session.id ? "active" : ""}`}
                     onClick={() => onSelectChat(session.id)}
                     title={session.title}
                   >
@@ -285,6 +248,37 @@ export function Sidebar({
                   </button>
                 </div>
               ))}
+              {workbenchChatSessions.length > 0 && (
+                <>
+                  <div className="rail-chat-subhead">工作台对话</div>
+                  {workbenchChatSessions.map((session) => {
+                    const workbench = workbenchChats[session.id];
+                    return (
+                      <div key={session.id} className="rail-chat-row">
+                        <button
+                          className={`rail-item rail-chat rail-workbench-chat ${activeChatId === session.id ? "active" : ""}`}
+                          onClick={() => onSelectChat(session.id)}
+                          title={`${workbench.scenarioName} · ${session.title}`}
+                        >
+                          <span className="rail-icon" aria-hidden>{workbench.icon}</span>
+                          <span className="rail-label">
+                            <span className="rail-name">{session.title}</span>
+                            <span className="rail-sub">{workbench.scenarioName} · {chatTime(session.updatedAt)}</span>
+                          </span>
+                        </button>
+                        <button
+                          className={`rail-pin ${session.pinned ? "on" : ""}`}
+                          title={session.pinned ? "取消置顶" : "置顶对话"}
+                          aria-label={session.pinned ? "取消置顶" : "置顶对话"}
+                          onClick={() => onPinChat(session.id, !session.pinned)}
+                        >
+                          {session.pinned ? "已置顶" : "置顶"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -572,6 +566,10 @@ export function Sidebar({
       <div className="rail-tier rail-capabilities" aria-label="Agent 能力">
         <div className="rail-tier-label">Agent 能力</div>
         <div className="rail-tier-row">
+          <button className={`rail-item rail-quiet ${view === "workbench" ? "active" : ""}`} onClick={onOpenWorkbenchCatalog}>
+            <span className="rail-icon" aria-hidden>🧰</span>
+            <span className="rail-label">工作台</span>
+          </button>
           <button className={`rail-item rail-quiet ${view === "plugins" ? "active" : ""}`} onClick={onOpenPlugins}>
             <span className="rail-icon" aria-hidden>🧩</span>
             <span className="rail-label">插件</span>

@@ -485,12 +485,18 @@ export class Store {
       monitors: this.listMonitors(),
       tasks: this.listTasks(TASK_CAP),
       sessions: this.listSessions(40),
-      // Empty conversations are scaffolding, not history: clicking "new chat"
-      // twice must not fill the sidebar with identical "新对话" rows.
+      // Empty normal conversations are scaffolding, not history: clicking
+      // "new chat" twice must not fill the sidebar with identical rows. A
+      // workbench conversation is different: it is an explicit destination and
+      // must appear under 对话 as soon as its workbench is created.
       chatSessions: this.listChatSessions().filter(
         (session) =>
           this.db.get<{ one: number }>("SELECT 1 AS one FROM chat_messages WHERE session_id = ? LIMIT 1", session.id) !==
-          undefined,
+            undefined ||
+          this.db.get<{ one: number }>(
+            "SELECT 1 AS one FROM workbenches WHERE chat_session_id = ? LIMIT 1",
+            session.id,
+          ) !== undefined,
       ),
       chat: this.listChat(CHAT_CAP),
       schedules: this.listSchedules(),
@@ -1552,14 +1558,11 @@ export class Store {
   // ---------------------------------------------------------------------- chat
 
   listChatSessions(): ChatSession[] {
-    // Workbench conversations are owned by the workbench surface, not the
-    // ordinary chat list. Keeping them out of the rail also prevents
-    // latestChatSession() from silently attaching a normal chat to a workbench.
+    // Workbench conversations are shown in the chat rail too; the caller can
+    // mark them with the workbench metadata. They stay regular chat sessions
+    // here so opening one still uses the same message/history APIs.
     const rows = this.db.all<{ id: string; title: string; pinned: number; created_at: string; updated_at: string }>(
-      `SELECT id, title, pinned, created_at, updated_at
-         FROM chat_sessions
-        WHERE id NOT IN (SELECT chat_session_id FROM workbenches WHERE chat_session_id IS NOT NULL)
-        ORDER BY pinned DESC, updated_at DESC`,
+      "SELECT id, title, pinned, created_at, updated_at FROM chat_sessions ORDER BY pinned DESC, updated_at DESC",
     );
     return rows.map((row) => ({
       id: row.id,
@@ -1601,7 +1604,24 @@ export class Store {
   }
 
   latestChatSession(): ChatSession | undefined {
-    return this.listChatSessions()[0];
+    // Fallback for a chat request with no explicit session: never attach an
+    // ordinary chat turn to a workbench conversation. Workbench chats are
+    // still listed in the rail, but selected explicitly by their workbench.
+    const row = this.db.get<{ id: string; title: string; pinned: number; created_at: string; updated_at: string }>(
+      `SELECT id, title, pinned, created_at, updated_at
+         FROM chat_sessions
+        WHERE id NOT IN (SELECT chat_session_id FROM workbenches WHERE chat_session_id IS NOT NULL)
+        ORDER BY pinned DESC, updated_at DESC
+        LIMIT 1`,
+    );
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      title: row.title,
+      pinned: Boolean(row.pinned),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   setChatSessionPinned(id: string, pinned: boolean): ChatSession | undefined {

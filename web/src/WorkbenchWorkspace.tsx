@@ -240,12 +240,18 @@ function ScenarioFormModal({
   catalog,
   initial,
   scenario,
+  title,
+  subtitle,
+  submitLabel,
   onClose,
   onSubmit,
 }: {
   catalog: WorkbenchCatalog;
   initial?: Workbench;
   scenario?: WorkbenchScenario;
+  title?: string;
+  subtitle?: string;
+  submitLabel?: string;
   onClose: () => void;
   onSubmit: (input: { scenarioId: string; name: string; instructions: string; skillIds: string[] }) => Promise<void>;
 }) {
@@ -290,8 +296,8 @@ function ScenarioFormModal({
 
   return (
     <Modal
-      title={initial ? "工作台设置" : "创建专属工作台"}
-      subtitle={initial ? "调整名称、工作要求和启用技能；已创建的产物不会受影响。" : "选一个专业场景作为起点，再补充你的工作要求和常用技能。"}
+      title={title ?? (initial ? "工作台设置" : "创建专属工作台")}
+      subtitle={subtitle ?? (initial ? "调整名称、工作要求和启用技能；已创建的产物不会受影响。" : "选一个专业场景作为起点，再补充你的工作要求和常用技能。")}
       onClose={onClose}
       wide
       footer={
@@ -300,7 +306,7 @@ function ScenarioFormModal({
             取消
           </button>
           <button type="button" className="primary-btn" onClick={() => void submit()} disabled={saving}>
-            {saving ? "保存中…" : initial ? "保存设置" : "创建工作台"}
+            {saving ? "处理中…" : submitLabel ?? (initial ? "保存设置" : "创建工作台")}
           </button>
         </>
       }
@@ -998,7 +1004,7 @@ export function WorkbenchWorkspace({
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("全部");
-  const [creatingScenario, setCreatingScenario] = useState<string | null>(null);
+  const [configWorkbench, setConfigWorkbench] = useState<Workbench | undefined>(undefined);
   const [createOpen, setCreateOpen] = useState(false);
   const [createScenario, setCreateScenario] = useState<WorkbenchScenario | undefined>(undefined);
   const [showAllMine, setShowAllMine] = useState(false);
@@ -1048,6 +1054,9 @@ export function WorkbenchWorkspace({
       return;
     }
     let cancelled = false;
+    // Clear the previous workbench immediately: otherwise a click on another
+    // chat can briefly render the old conversation and swallow the first input.
+    setDetail(null);
     setDetailLoading(true);
     getWorkbench(activeWorkbenchId)
       .then((next) => {
@@ -1098,35 +1107,36 @@ export function WorkbenchWorkspace({
     void refreshAll();
   };
 
-  const enterScenario = async (scenario: WorkbenchScenario) => {
+  const selectScenario = (scenario: WorkbenchScenario) => {
     const existing = workbenches.find((entry) => entry.scenarioId === scenario.id);
-    if (existing) {
-      openWorkbench(existing.id);
-      return;
-    }
-    setCreatingScenario(scenario.id);
-    try {
-      const workbench = await createWorkbench({ scenarioId: scenario.id });
-      await refreshAll();
-      openWorkbench(workbench.id);
-      showToast(`已开启「${workbench.name}」的专属对话`);
-    } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : "创建工作台失败");
-    } finally {
-      setCreatingScenario(null);
-    }
+    setConfigWorkbench(existing);
+    setCreateScenario(existing ? undefined : scenario);
+    setCreateOpen(true);
   };
 
-  const createCustom = async (input: {
+  const configureAndOpen = async (input: {
     scenarioId: string;
     name: string;
     instructions: string;
     skillIds: string[];
   }) => {
-    const workbench = await createWorkbench(input);
+    let workbenchId: string;
+    if (configWorkbench) {
+      await updateWorkbench(configWorkbench.id, {
+        name: input.name,
+        instructions: input.instructions,
+        skillIds: input.skillIds,
+      });
+      workbenchId = configWorkbench.id;
+    } else {
+      const created = await createWorkbench(input);
+      workbenchId = created.id;
+    }
+    setConfigWorkbench(undefined);
+    setCreateScenario(undefined);
     await refreshAll();
-    openWorkbench(workbench.id);
-    showToast(`已开启「${workbench.name}」的专属对话`);
+    openWorkbench(workbenchId);
+    showToast("已开启工作台专属对话");
   };
 
   const createArtifact = async (input: { kind: WorkbenchArtifactKind; title: string; spec: ArtifactSpec }) => {
@@ -1272,7 +1282,7 @@ export function WorkbenchWorkspace({
                 <strong>{catalog?.artifactKinds.length ?? 6}</strong>
                 <span>交付格式</span>
               </div>
-              <button type="button" className="primary-btn" onClick={() => { setCreateScenario(undefined); setCreateOpen(true); }}>
+              <button type="button" className="primary-btn" onClick={() => { setConfigWorkbench(undefined); setCreateScenario(undefined); setCreateOpen(true); }}>
                 ＋ 创建专属工作台
               </button>
             </>
@@ -1297,7 +1307,7 @@ export function WorkbenchWorkspace({
                   <h2>我的工作台</h2>
                   <p>每个工作台都有自己的专属对话和交付物画布，点击继续。</p>
                 </div>
-                <button type="button" className="text-btn" onClick={() => { setCreateScenario(undefined); setCreateOpen(true); }}>
+                <button type="button" className="text-btn" onClick={() => { setConfigWorkbench(undefined); setCreateScenario(undefined); setCreateOpen(true); }}>
                   ＋ 新建
                 </button>
               </div>
@@ -1362,7 +1372,7 @@ export function WorkbenchWorkspace({
                 <span className="wb-empty-icon">🧭</span>
                 <h3>没有匹配的工作台</h3>
                 <p>换个关键词，或创建一个专属工作台。</p>
-                <button type="button" className="primary-btn" onClick={() => { setCreateScenario(undefined); setCreateOpen(true); }}>
+                <button type="button" className="primary-btn" onClick={() => { setConfigWorkbench(undefined); setCreateScenario(undefined); setCreateOpen(true); }}>
                   创建专属工作台
                 </button>
               </div>
@@ -1370,7 +1380,6 @@ export function WorkbenchWorkspace({
               <div className="wb-grid">
                 {filteredScenarios.map((scenario) => {
                   const existing = existingByScenario.get(scenario.id);
-                  const busy = creatingScenario === scenario.id;
                   return (
                     <article key={scenario.id} className="wb-card">
                       <div className="wb-card-top">
@@ -1391,13 +1400,8 @@ export function WorkbenchWorkspace({
                       </div>
                       <div className="wb-card-foot">
                         <span className="wb-tools">{scenario.tools.slice(0, 3).join(" · ")}</span>
-                        <button
-                          type="button"
-                          className="primary-btn small"
-                          disabled={busy}
-                          onClick={() => void enterScenario(scenario)}
-                        >
-                          {busy ? "开启中…" : existing ? "继续对话" : "开启工作台"}
+                        <button type="button" className="primary-btn small" onClick={() => selectScenario(scenario)}>
+                          {existing ? "配置 / 继续" : "选择并配置"}
                         </button>
                       </div>
                     </article>
@@ -1512,15 +1516,29 @@ export function WorkbenchWorkspace({
       {createOpen && catalog && (
         <ScenarioFormModal
           catalog={catalog}
+          initial={configWorkbench}
           scenario={createScenario}
-          onClose={() => setCreateOpen(false)}
-          onSubmit={createCustom}
+          title={configWorkbench ? "配置并开启对话" : "配置工作台"}
+          subtitle={
+            configWorkbench
+              ? "调整这个工作台的名称、要求和技能；已有对话与产物会保留。"
+              : "选定场景后补充名称、工作要求和技能，点击「开启对话」进入专属会话。"
+          }
+          submitLabel="开启对话"
+          onClose={() => {
+            setCreateOpen(false);
+            setConfigWorkbench(undefined);
+            setCreateScenario(undefined);
+          }}
+          onSubmit={configureAndOpen}
         />
       )}
       {settingsOpen && detail && catalog && (
         <ScenarioFormModal
           catalog={catalog}
           initial={detail.workbench}
+          title="工作台设置"
+          submitLabel="保存设置"
           onClose={() => setSettingsOpen(false)}
           onSubmit={async (input) => {
             await updateWorkbench(detail.workbench.id, {

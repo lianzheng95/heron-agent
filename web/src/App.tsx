@@ -168,9 +168,28 @@ function App() {
   useEffect(() => {
     if (user) void refreshWorkbenches();
   }, [user, refreshWorkbenches]);
-  const workbenchSessionIds = useMemo(
-    () => new Set(workbenches.map((workbench) => workbench.chatSessionId).filter((id): id is string => Boolean(id))),
-    [workbenches],
+  const workbenchChats = useMemo(() => {
+    const map: Record<string, { name: string; icon: string; scenarioName: string }> = {};
+    for (const workbench of workbenches) {
+      if (!workbench.chatSessionId) continue;
+      map[workbench.chatSessionId] = {
+        name: workbench.name,
+        icon: workbench.scenarioIcon,
+        scenarioName: workbench.scenarioName,
+      };
+    }
+    return map;
+  }, [workbenches]);
+  const workbenchByChatSession = useMemo(() => {
+    const map = new Map<string, WorkbenchSummary>();
+    for (const workbench of workbenches) {
+      if (workbench.chatSessionId) map.set(workbench.chatSessionId, workbench);
+    }
+    return map;
+  }, [workbenches]);
+  const activeWorkbenchSessionId = useMemo(
+    () => workbenches.find((workbench) => workbench.id === activeWorkbenchId)?.chatSessionId,
+    [workbenches, activeWorkbenchId],
   );
   const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
     try {
@@ -765,6 +784,12 @@ function App() {
   };
 
   const openChat = async (id: string) => {
+    const workbench = workbenchByChatSession.get(id);
+    if (workbench) {
+      setActiveWorkbenchId(workbench.id);
+      setView("workbench");
+      return;
+    }
     pendingNewChatRef.current = false;
     slashOverlayRef.current = false;
     chatSessionRef.current = id;
@@ -910,18 +935,13 @@ function App() {
           tasks={tasks}
           schedules={bootstrap.state.schedules}
           sessions={bootstrap.state.sessions}
-          chatSessions={bootstrap.state.chatSessions.filter((session) => !workbenchSessionIds.has(session.id))}
-          activeChatId={chatSessionId}
-          workbenches={workbenches}
-          activeWorkbenchId={activeWorkbenchId}
+          chatSessions={bootstrap.state.chatSessions}
+          activeChatId={view === "workbench" ? activeWorkbenchSessionId : chatSessionId}
+          workbenchChats={workbenchChats}
           resultCounts={resultCounts}
           inboxCount={bootstrap.system?.events.total ?? 0}
           seen={seen}
           onSelectChat={(id) => void openChat(id)}
-          onOpenWorkbench={(id) => {
-            setActiveWorkbenchId(id);
-            setView("workbench");
-          }}
           onOpenWorkbenchCatalog={() => {
             setActiveWorkbenchId(undefined);
             setView("workbench");
@@ -1158,7 +1178,10 @@ function App() {
                 activeWorkbenchId={activeWorkbenchId}
                 onOpenWorkbench={(id) => setActiveWorkbenchId(id)}
                 onOpenCatalog={() => setActiveWorkbenchId(undefined)}
-                onWorkbenchesChanged={() => void refreshWorkbenches()}
+                onWorkbenchesChanged={() => {
+                  void refreshWorkbenches();
+                  void refresh();
+                }}
               />
             </Suspense>
           )}
