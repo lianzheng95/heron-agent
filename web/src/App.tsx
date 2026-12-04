@@ -45,6 +45,8 @@ import { buildChatNotes, discussedTaskIds, discussedTaskSessions, shouldSyncBoot
 import { PluginsView } from "./PluginsView";
 import { EvolutionView } from "./EvolutionView";
 import { CommandPalette, type CommandItem } from "./CommandPalette";
+import { listWorkbenches } from "./workbench-api";
+import type { WorkbenchSummary } from "./workbench-types";
 
 const WorkbenchWorkspace = lazy(() =>
   import("./WorkbenchWorkspace").then((module) => ({ default: module.WorkbenchWorkspace })),
@@ -129,6 +131,8 @@ function App() {
   const [streaming, setStreaming] = useState(false);
   const [modal, setModal] = useState<"monitors" | "settings" | "ops" | "digest" | null>(null);
   const [view, setView] = useState<WorkspaceView>("chat");
+  const [workbenches, setWorkbenches] = useState<WorkbenchSummary[]>([]);
+  const [activeWorkbenchId, setActiveWorkbenchId] = useState<string | undefined>(undefined);
   const [opsInitialTab, setOpsInitialTab] = useState<"overview" | "approvals">("overview");
   /** Which settings block to scroll to when the user is sent there from elsewhere. */
   const [settingsFocus, setSettingsFocus] = useState<"feishu" | undefined>(undefined);
@@ -154,6 +158,20 @@ function App() {
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
+  const refreshWorkbenches = useCallback(async () => {
+    try {
+      setWorkbenches(await listWorkbenches());
+    } catch {
+      // The workbench surface shows its own error; the rail simply stays empty.
+    }
+  }, []);
+  useEffect(() => {
+    if (user) void refreshWorkbenches();
+  }, [user, refreshWorkbenches]);
+  const workbenchSessionIds = useMemo(
+    () => new Set(workbenches.map((workbench) => workbench.chatSessionId).filter((id): id is string => Boolean(id))),
+    [workbenches],
+  );
   const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
     try {
       const saved = localStorage.getItem("heron:theme");
@@ -892,13 +910,22 @@ function App() {
           tasks={tasks}
           schedules={bootstrap.state.schedules}
           sessions={bootstrap.state.sessions}
-          chatSessions={bootstrap.state.chatSessions}
+          chatSessions={bootstrap.state.chatSessions.filter((session) => !workbenchSessionIds.has(session.id))}
           activeChatId={chatSessionId}
+          workbenches={workbenches}
+          activeWorkbenchId={activeWorkbenchId}
           resultCounts={resultCounts}
           inboxCount={bootstrap.system?.events.total ?? 0}
           seen={seen}
           onSelectChat={(id) => void openChat(id)}
-          onOpenWorkbench={() => setView("workbench")}
+          onOpenWorkbench={(id) => {
+            setActiveWorkbenchId(id);
+            setView("workbench");
+          }}
+          onOpenWorkbenchCatalog={() => {
+            setActiveWorkbenchId(undefined);
+            setView("workbench");
+          }}
           onNewChat={() => void newChat()}
           onPinChat={(id, pinned) => void pinChat(id, pinned)}
           onSelectResults={(status, monitorFilter) => {
@@ -1127,7 +1154,12 @@ function App() {
 
           {view === "workbench" && (
             <Suspense fallback={<div className="wb-view-loading">正在打开工作台…</div>}>
-              <WorkbenchWorkspace />
+              <WorkbenchWorkspace
+                activeWorkbenchId={activeWorkbenchId}
+                onOpenWorkbench={(id) => setActiveWorkbenchId(id)}
+                onOpenCatalog={() => setActiveWorkbenchId(undefined)}
+                onWorkbenchesChanged={() => void refreshWorkbenches()}
+              />
             </Suspense>
           )}
 
@@ -1246,7 +1278,7 @@ function App() {
         items={
           [
             { id: "nav-chat", group: "导航", label: "回到对话编排器", hint: "实时问答与任务派发", keywords: "chat 对话", action: () => setView("chat") },
-            { id: "nav-workbench", group: "导航", label: "打开工作台", hint: "24 个专业场景，文档 / 表格 / 演示 / 网页", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => setView("workbench") },
+            { id: "nav-workbench", group: "导航", label: "打开工作台目录", hint: "24 个专业场景，每个工作台一段专属对话", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => { setActiveWorkbenchId(undefined); setView("workbench"); } },
             { id: "act-new-chat", group: "操作", label: "新建对话", hint: "开启一段全新会话", keywords: "new chat", action: () => void newChat() },
             { id: "nav-daily", group: "简报", label: "打开日报（每日摘要）", hint: "按天查看结果汇总与导出", keywords: "digest daily 日报 摘要", action: () => { setBriefingPeriod("day"); setView("briefing"); } },
             { id: "nav-weekly", group: "简报", label: "打开周报（每周汇总）", hint: "查看本周趋势、分布与收藏精选", keywords: "weekly 周报 汇总 趋势", action: () => { setBriefingPeriod("week"); setView("briefing"); } },
@@ -1258,6 +1290,17 @@ function App() {
             { id: "nav-inbox", group: "任务", label: "全部收件箱", hint: "查看所有来源捕获的原始事件", keywords: "inbox events", action: () => setView("inbox") },
             { id: "nav-results", group: "任务", label: "全部结果", hint: "查看已完成的 Worker 交付报告", keywords: "results tasks", action: () => { setResultMonitorFilter("all"); setView("results"); } },
             { id: "act-theme", group: "外观", label: "切换浅色 / 深色 / 自动主题", hint: `当前：${theme}`, keywords: "theme dark light 主题", action: cycleTheme },
+            ...workbenches.map((workbench) => ({
+              id: `wb-${workbench.id}`,
+              group: "工作台",
+              label: workbench.name,
+              hint: `${workbench.scenarioName} · 专属对话`,
+              keywords: `workbench 工作台 ${workbench.scenarioName} ${workbench.name}`,
+              action: () => {
+                setActiveWorkbenchId(workbench.id);
+                setView("workbench");
+              },
+            })),
             ...bootstrap.state.monitors.map((m) => ({
               id: `mon-${m.id}`,
               group: "关注任务",

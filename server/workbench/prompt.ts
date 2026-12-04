@@ -37,3 +37,34 @@ export function buildWorkbenchInstruction(input: {
     .filter(Boolean)
     .join("\n\n");
 }
+
+/**
+ * Injected into the chat system prompt when the conversation belongs to a
+ * workbench. The user's message stays the task; this block supplies the role,
+ * working preferences and delivery contract for that specific workspace.
+ */
+export function buildWorkbenchChatContext(input: {
+  workbench: Workbench;
+  scenario: WorkbenchScenario;
+  skillIds: string[];
+}): string {
+  const { workbench, scenario, skillIds } = input;
+  const skills = skillIds
+    .map((id) => findSkill(id))
+    .filter((skill): skill is NonNullable<typeof skill> => Boolean(skill));
+  return [
+    "当前处于「工作台」模式。这是该工作台的专属对话，不是普通首页对话。",
+    `工作台：「${workbench.name}」`,
+    `专业场景：${scenario.name}（${scenario.category}）`,
+    `场景说明：${scenario.description}`,
+    `工作要求：${workbench.instructions || scenario.instructions}`,
+    skills.length ? `启用技能：${skills.map((skill) => `${skill.name}（${skill.prompt}）`).join("；")}` : "",
+    "对话规则：",
+    "- 以这个岗位的身份和标准回答；先给结论，再给依据和可执行的下一步。",
+    "- 重要数字、法规、研究结论注明来源；缺失信息写“未核实”，不要编造。",
+    "- 需要交付文档、表格、演示或网页时，用结构清晰的 Markdown 输出，并提醒用户可以保存为产物。",
+    "- 不要执行与当前工作台无关的监控、插件或系统配置任务；用户明确要求时再切换。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}

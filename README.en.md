@@ -38,7 +38,7 @@ Instead of a stateless chat window or brittle cron scripts, Heron pairs a reside
 
 - **Resident Orchestrator + Isolated Workers**: Chat in real time while standing monitors, scheduled jobs, and one-off tasks run in short-lived isolated worker processes — even after you close the browser tab.
 - **46 Hot-Pluggable Plugins (95 Tools)**: Mail (IMAP), Feishu, DingTalk, WeCom, Telegram, Slack, GitHub, Obsidian, Notion, Yuque, Todoist, TickTick, CalDAV, arXiv, Amap, finance, weather, and health — official APIs, open protocols, and offline archives only (zero brittle scrapers).
-- **24 Professional Workbenches with an Artifact Canvas**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, business and personal productivity — each with a role brief, starter tasks and skills. Agent results become Markdown, Word, Excel, PowerPoint or web pages on the canvas, with pin, duplicate and config sharing.
+- **24 Professional Workbenches, each with its own conversation**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, business and personal productivity — each with a role brief, starter tasks and skills. Every workbench is listed in the left rail and opens its own dedicated conversation; messages and artifacts stay separate, and results can be saved as Markdown, Word, Excel, PowerPoint or web pages.
 - **4-Layer Memory RSI**: Combines deterministic exact matching (boundaries, entity keys, tags) with bilingual BM25 + semantic retrieval, automatic merge/superseding, Ebbinghaus decay, and online weight adaptation.
 - **End-to-End Provenance & Briefings**: Clean `Chat → Task (Inbox / Results) → Briefing (Daily / Weekly) → Saved` workflow with persisted provenance tags across SQLite, Memory RSI, and daily on-disk journals (`memory/journal/YYYY-MM-DD.md`).
 - **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `data/users/<name>/config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
@@ -140,12 +140,14 @@ npm run desktop:dist   # Windows installer + portable build in release/
 
 ### 5. Workbench
 
-Open **Workbench** from the left rail, pick one of 24 professional scenarios or create your own. Each workbench ships with a role brief, starter tasks, skills and recommended tools; hand it a complete task and the deliverables land on the canvas.
+The **Workbench** group in the left rail lists every workbench you create. **Opening a workbench opens its own dedicated conversation** — with its own messages, role brief, skills and artifact canvas, separate from the home chat.
 
 - 24 scenarios: investment research, consulting, FP&A, marketing, creative design, e-commerce, teaching, healthcare, academic research, legal, HR, admin, product, engineering, project management, data analysis, growth, long-form writing, media, translation, sales, customer support, careers and personal assistant.
+- Click **Workbench catalog / New** to choose a scenario; it immediately creates that workbench's dedicated conversation and appears in the left rail.
 - 18 composable skills: deep research, data analysis, spreadsheets, long documents, slides, web pages, summaries, translation, review, meeting notes, planning, creative briefs, business writing, technical design, fact-checking, interviews, role-play and more.
-- Six deliverable formats: Markdown, HTML, CSV, Excel, Word and PowerPoint, with canvas preview, download and delete.
-- Runs reuse the existing Worker, tool gateway, budget, audit and approval chain — no second agent runtime. Workbenches add pinning, duplication, config sharing and a run history.
+- Six deliverable formats beside the conversation: Markdown, HTML, CSV, Excel, Word and PowerPoint, with preview, download and delete; any reply can be saved as an artifact.
+- Runs reuse the existing Worker, tool gateway, budget, audit and approval chain; the workbench conversation receives its role context through `workbenchId` — no second agent runtime.
+- Every workbench can be renamed, re-scoped, pinned, duplicated, config-shared or deleted; deleting it also deletes its conversation and artifacts.
 - See [`docs/workbench.md`](docs/workbench.md).
 
 ---

@@ -585,11 +585,13 @@ export function specFromMarkdown(markdown: string, fallbackTitle: string): Artif
     }
     const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
     if (bullet) {
+      if (!current) current = {};
       bullets.push(clean(bullet[1], MAX_BULLET_CHARS));
       continue;
     }
     const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (ordered) {
+      if (!current) current = {};
       bullets.push(clean(ordered[1], MAX_BULLET_CHARS));
       continue;
     }

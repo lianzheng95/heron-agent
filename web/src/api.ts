@@ -946,11 +946,11 @@ function readProbeQuestion(value: unknown): ProfileProbeQuestion | undefined {
   };
 }
 
-export async function streamChat(message: string, handlers: ChatHandlers, sessionId?: string): Promise<void> {
+export async function streamChat(message: string, handlers: ChatHandlers, sessionId?: string, workbenchId?: string): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json", ...userHeaders() },
-    body: JSON.stringify({ message, sessionId }),
+    body: JSON.stringify({ message, sessionId, ...(workbenchId ? { workbenchId } : {}) }),
   });
   if (!response.ok || !response.body) {
     const raw = await response.text().catch(() => "");

@@ -5,6 +5,7 @@ import type { AppSettings, ScheduleFrequency, Task } from "../types.js";
 import { appendHistoryJournal } from "../memory.js";
 import { assertPublicUrlSyntax } from "../net.js";
 import { parseTimeOfDay } from "../schedules.js";
+import { WorkbenchService } from "../workbench/service.js";
 
 const MAX_CHAT_MESSAGE_CHARS = 32_000;
 
@@ -234,6 +235,9 @@ export function registerChatTaskRoutes(
     if (message.length > MAX_CHAT_MESSAGE_CHARS) {
       return fail(res, 400, "message_too_long", `单条消息最多 ${MAX_CHAT_MESSAGE_CHARS} 字`);
     }
+    const workbenchId = typeof req.body?.workbenchId === "string" ? req.body.workbenchId.trim() : "";
+    const workbenchChat = workbenchId ? new WorkbenchService(store).chatContext(workbenchId) : undefined;
+    if (workbenchId && !workbenchChat) return fail(res, 404, "workbench_not_found", "工作台不存在");
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -256,7 +260,10 @@ export function registerChatTaskRoutes(
     });
 
     try {
-      await runtime.chat(message, emit, typeof req.body?.sessionId === "string" ? req.body.sessionId : undefined);
+      const sessionId =
+        workbenchChat?.sessionId ??
+        (typeof req.body?.sessionId === "string" ? req.body.sessionId : undefined);
+      await runtime.chat(message, emit, sessionId, workbenchChat?.context);
     } catch (error) {
       emit({ type: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {

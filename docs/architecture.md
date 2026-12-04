@@ -678,8 +678,9 @@ PluginManifest = {
 
 ### 18.5 工作台（Workbench）
 
-- 工作台不新增 Agent 运行时：一个「开始执行」会经 `buildWorkbenchInstruction()` 生成岗位/技能/交付规范，再复用 `Store.createManualTask()` 进入同一 Worker 队列，结果仍由 `tasks`/`runs`/审计/预算链持久化。
-- 目录、工作台、运行映射、产物元数据存 SQLite（schema v16：`workbenches` / `workbench_runs` / `workbench_artifacts`）；产物文件在 `data/users/<name>/workbench-files/<workbenchId>/`，按 artifact id 命名并做目录前缀校验。
-- 六种产物由服务端生成：Markdown/HTML/CSV 纯文本，XLSX（ExcelJS）、DOCX（docx）、PPTX（PptxGenJS）；Agent 的 Markdown 结果会先解析为结构化 spec 再转格式。
-- 前端 `WorkbenchWorkspace` 按需加载；左侧栏入口、命令面板、目录搜索/分类、画布预览/下载、执行记录、置顶/复制/分享配置。
+- **一个工作台 = 一段专属对话。** 创建工作台时同步创建 `chat_sessions` 记录并写入 `workbenches.chat_session_id`；左侧栏逐条列出工作台，点开即进入该会话。普通对话列表（`listChatSessions()`）排除工作台会话，避免首页聊天误接到工作台。
+- 对话复用同一个聊天 Agent：`POST /api/chat` 接受 `workbenchId`，服务端用 `buildWorkbenchChatContext()` 把岗位、工作要求和技能注入系统提示词，然后走原有模型/工具/预算/审计链；没有第二套 Agent 运行时。
+- 目录、工作台、专属会话、产物元数据存 SQLite（schema v17：`workbenches` / `chat_sessions` / `workbench_artifacts`）；产物文件在 `data/users/<name>/workbench-files/<workbenchId>/`，按 artifact id 命名并做目录前缀校验。
+- 六种产物由服务端生成：Markdown/HTML/CSV 纯文本，XLSX（ExcelJS）、DOCX（docx）、PPTX（PptxGenJS）；对话回复的 Markdown 会先解析为结构化 spec 再转格式。
+- 前端 `WorkbenchWorkspace` 按需加载；左侧栏工作台分组、命令面板、目录搜索/分类、专属对话、交付物画布、置顶/复制/分享配置。
 - 详细：[`workbench.md`](./workbench.md)。

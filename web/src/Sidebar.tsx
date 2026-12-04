@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { buildRailRows, groupRailRows, totalUnread } from "./sidebar-model";
 import type { ChatSession, Monitor, Schedule, Session, Task, TaskStatus } from "./types";
+import type { WorkbenchSummary } from "./workbench-types";
 
 export type WorkspaceView =
   | "chat"
@@ -54,11 +55,14 @@ export function Sidebar({
   sessions: _sessions,
   chatSessions,
   activeChatId,
+  workbenches,
+  activeWorkbenchId,
   resultCounts,
   inboxCount,
   seen,
   onSelectChat,
   onOpenWorkbench,
+  onOpenWorkbenchCatalog,
   onPinChat,
   onSelectMonitor,
   onSelectMonitorTab,
@@ -87,11 +91,14 @@ export function Sidebar({
   sessions: Session[];
   chatSessions: ChatSession[];
   activeChatId?: string;
+  workbenches: WorkbenchSummary[];
+  activeWorkbenchId?: string;
   resultCounts: Record<string, number>;
   inboxCount: number;
   seen: Record<string, string>;
   onSelectChat: (id: string) => void;
-  onOpenWorkbench: () => void;
+  onOpenWorkbench: (id: string) => void;
+  onOpenWorkbenchCatalog: () => void;
   onNewChat: () => void;
   onPinChat: (id: string, pinned: boolean) => void;
   onSelectMonitor: (id: string) => void;
@@ -201,19 +208,47 @@ export function Sidebar({
   return (
     <aside className="rail" aria-label="工作区">
       <nav className="rail-primary" aria-label="核心工作区">
-        {/* 0. 工作台：专业场景 + 画布 + 产物 */}
+        {/* 0. 工作台：每个工作台是一段独立对话 */}
         <div className="rail-section rail-workbench-section">
-          <button
-            className={`rail-item rail-workbench ${view === "workbench" ? "active" : ""}`}
-            onClick={onOpenWorkbench}
-            title="打开工作台：24 个专业场景，文档 / 表格 / 演示 / 网页"
-          >
-            <span className="rail-icon" aria-hidden>🧰</span>
-            <span className="rail-label">
-              <span className="rail-name">工作台</span>
-              <span className="rail-sub">24 个专业场景 · 交付物画布</span>
-            </span>
-          </button>
+          {sectionHead(
+            "workbenches",
+            "工作台",
+            workbenches.length > 0 ? <span className="rail-count">{workbenches.length}</span> : null,
+            <button
+              className="rail-add"
+              onClick={onOpenWorkbenchCatalog}
+              aria-label="打开工作台目录"
+              title="工作台目录 / 新建工作台"
+            >
+              ＋
+            </button>,
+          )}
+          {!collapsed.workbenches && (
+            <div className="rail-list">
+              {workbenches.length === 0 && (
+                <button className="rail-empty rail-empty-button" onClick={onOpenWorkbenchCatalog}>
+                  还没有工作台，打开目录选一个专业场景
+                </button>
+              )}
+              {workbenches.map((workbench) => (
+                <button
+                  key={workbench.id}
+                  className={`rail-item rail-workbench-item ${view === "workbench" && activeWorkbenchId === workbench.id ? "active" : ""}`}
+                  onClick={() => onOpenWorkbench(workbench.id)}
+                  title={`${workbench.scenarioName} · ${workbench.instructions}`}
+                >
+                  <span className="rail-icon" aria-hidden>{workbench.scenarioIcon}</span>
+                  <span className="rail-label">
+                    <span className="rail-name">{workbench.name}</span>
+                    <span className="rail-sub">{workbench.scenarioName} · {workbench.artifactCount} 个产物</span>
+                  </span>
+                </button>
+              ))}
+              <button className="rail-workbench-new" onClick={onOpenWorkbenchCatalog}>
+                <span aria-hidden>＋</span> 工作台目录 / 新建
+              </button>
+            </div>
+          )}
         </div>
 
         {/* 1. 对话 */}

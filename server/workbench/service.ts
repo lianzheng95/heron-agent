@@ -10,6 +10,7 @@ import {
   normalizeSkillIds,
 } from "./catalog.js";
 import { artifactKindInfo, generateArtifact, specFromMarkdown } from "./artifacts.js";
+import { buildWorkbenchChatContext } from "./prompt.js";
 import type {
   CreateWorkbenchInput,
   Workbench,
@@ -28,6 +29,7 @@ interface WorkbenchRow {
   scenario_id: string;
   instructions: string;
   skill_ids_json: string;
+  chat_session_id: string | null;
   pinned: number;
   created_at: string;
   updated_at: string;
@@ -125,7 +127,12 @@ export class WorkbenchService {
   }
 
   detail(id: string): WorkbenchDetail | undefined {
-    const workbench = this.get(id);
+    const current = this.get(id);
+    if (!current) return undefined;
+    // Old workbenches (schema v16) had no conversation; create one on first
+    // open so every workbench always has a stable, dedicated chat session.
+    const session = this.ensureChatSession(id);
+    const workbench = session ? this.get(id) : current;
     if (!workbench) return undefined;
     const scenario = findScenario(workbench.scenarioId);
     if (!scenario) return undefined;
@@ -134,6 +141,41 @@ export class WorkbenchService {
       scenario,
       runs: this.listRuns(id),
       artifacts: this.listArtifacts(id),
+    };
+  }
+
+  /** Create the dedicated chat session for a workbench if it does not exist. */
+  ensureChatSession(workbenchId: string): { id: string } | undefined {
+    const workbench = this.get(workbenchId);
+    if (!workbench) return undefined;
+    if (workbench.chatSessionId) {
+      const existing = this.store.getChatSession(workbench.chatSessionId);
+      if (existing) return existing;
+    }
+    const session = this.store.createChatSession(workbench.name);
+    this.store.db.run(
+      "UPDATE workbenches SET chat_session_id = ?, updated_at = ? WHERE id = ?",
+      session.id,
+      nowIso(),
+      workbenchId,
+    );
+    return session;
+  }
+
+  /** The system-prompt block + session used by /api/chat for this workbench. */
+  chatContext(workbenchId: string): { sessionId: string; context: string; workbench: Workbench } | undefined {
+    const detail = this.detail(workbenchId);
+    if (!detail) return undefined;
+    const sessionId = detail.workbench.chatSessionId;
+    if (!sessionId) return undefined;
+    return {
+      sessionId,
+      workbench: detail.workbench,
+      context: buildWorkbenchChatContext({
+        workbench: detail.workbench,
+        scenario: detail.scenario,
+        skillIds: detail.workbench.skillIds,
+      }),
     };
   }
 
@@ -147,17 +189,24 @@ export class WorkbenchService {
     const skillIds = normalizeSkillIds(input.skillIds, scenario.skillIds);
     const id = uid("wb");
     const now = nowIso();
-    this.store.db.run(
-      `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, pinned, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-      id,
-      name,
-      scenario.id,
-      instructions,
-      JSON.stringify(skillIds),
-      now,
-      now,
-    );
+    const session = this.store.createChatSession(name);
+    try {
+      this.store.db.run(
+        `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, chat_session_id, pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        id,
+        name,
+        scenario.id,
+        instructions,
+        JSON.stringify(skillIds),
+        session.id,
+        now,
+        now,
+      );
+    } catch (error) {
+      this.store.deleteChatSession(session.id);
+      throw error;
+    }
     const created = this.get(id);
     if (!created) throw new Error("工作台创建失败");
     return created;
@@ -191,6 +240,9 @@ export class WorkbenchService {
     );
     const updated = this.get(id);
     if (!updated) throw new Error("工作台更新失败");
+    if (updated.chatSessionId && updated.name !== current.name) {
+      this.store.renameChatSession(updated.chatSessionId, updated.name);
+    }
     return updated;
   }
 
@@ -214,6 +266,7 @@ export class WorkbenchService {
     this.store.db.run("DELETE FROM workbench_artifacts WHERE workbench_id = ?", id);
     this.store.db.run("DELETE FROM workbench_runs WHERE workbench_id = ?", id);
     this.store.db.run("DELETE FROM workbenches WHERE id = ?", id);
+    if (existing.chatSessionId) this.store.deleteChatSession(existing.chatSessionId);
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -412,6 +465,7 @@ export class WorkbenchService {
       category: scenario?.category ?? "自定义",
       instructions: row.instructions,
       skillIds: parseIds(row.skill_ids_json),
+      chatSessionId: row.chat_session_id ?? undefined,
       pinned: Boolean(row.pinned),
       createdAt: row.created_at,
       updatedAt: row.updated_at,

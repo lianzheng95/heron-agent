@@ -53,6 +53,7 @@ export interface Workbench {
   category: string;
   instructions: string;
   skillIds: string[];
+  chatSessionId?: string;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;

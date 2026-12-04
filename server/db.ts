@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS workbenches (
   scenario_id     TEXT NOT NULL,
   instructions    TEXT NOT NULL DEFAULT '',
   skill_ids_json  TEXT NOT NULL DEFAULT '[]',
+  chat_session_id TEXT,
   pinned          INTEGER NOT NULL DEFAULT 0,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
@@ -546,6 +547,11 @@ export class Db {
       this.addColumnIfMissing("memory_items", "provenance_tags_json", "TEXT NOT NULL DEFAULT '[]'");
       this.handle.exec("CREATE INDEX IF NOT EXISTS memory_items_chat ON memory_items (origin_chat_session_id)");
       this.handle.exec("CREATE INDEX IF NOT EXISTS memory_items_task ON memory_items (task_id)");
+    }
+    if (version < 17) {
+      // Each workbench owns one dedicated conversation. Existing workbenches get
+      // a session lazily on first open, so no data backfill is required.
+      this.addColumnIfMissing("workbenches", "chat_session_id", "TEXT");
     }
     this.handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }

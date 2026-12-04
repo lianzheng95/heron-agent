@@ -932,8 +932,8 @@ export class Runtime {
   // ------------------------------------------------------------------- chat
 
   /** Chat messages are serialised instead of rejected: a second POST waits. */
-  chat(message: string, emit: Emit, sessionId?: string): Promise<void> {
-    const run = this.chatChain.then(() => this.runChat(message, emit, sessionId));
+  chat(message: string, emit: Emit, sessionId?: string, workbenchContext?: string): Promise<void> {
+    const run = this.chatChain.then(() => this.runChat(message, emit, sessionId, workbenchContext));
     this.chatChain = run.then(
       () => undefined,
       () => undefined,
@@ -941,7 +941,7 @@ export class Runtime {
     return run;
   }
 
-  private async runChat(message: string, emit: Emit, sessionId?: string): Promise<void> {
+  private async runChat(message: string, emit: Emit, sessionId?: string, workbenchContext?: string): Promise<void> {
     const session =
       (sessionId ? this.store.getChatSession(sessionId) : undefined) ??
       this.store.latestChatSession() ??
@@ -982,7 +982,7 @@ export class Runtime {
         return;
       }
 
-      const agent = this.getChatAgent(session.id, message, recalledMemory);
+      const agent = this.getChatAgent(session.id, message, recalledMemory, workbenchContext);
       let assistantText = "";
       let assistantThinking = "";
       let assistantError = "";
@@ -1196,7 +1196,7 @@ export class Runtime {
    * conversation and after creating a monitor its prompt still said "(none)".
    * Rebuilding is cheap; stale context is not.
    */
-  private getChatAgent(sessionId: string, incoming?: string, precomputedRsi?: string): Agent {
+  private getChatAgent(sessionId: string, incoming?: string, precomputedRsi?: string, workbenchContext?: string): Agent {
     const recent = this.store
       .listChat(12, sessionId)
       .filter((message) => message.role !== "system")
@@ -1215,6 +1215,7 @@ export class Runtime {
       account: this.store.account,
       recent,
       pluginHints: this.plugins.chatHints(),
+      workbenchContext,
       now: new Date(),
     };
     const { agent } = createChatAgent({

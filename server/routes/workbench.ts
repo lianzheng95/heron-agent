@@ -170,15 +170,19 @@ export function registerWorkbenchRoutes(
     const kind = artifactKind(req.body?.kind);
     if (!kind) return fail(res, 400, "bad_kind", "不支持的产物类型");
     const title = clean(req.body?.title, 120) || `${scenario?.name ?? "工作台"}产物`;
-    if (typeof req.body?.spec !== "object" || req.body.spec === null) {
-      return fail(res, 400, "bad_spec", "缺少产物内容 spec");
+    const spec = typeof req.body?.markdown === "string" ? clean(req.body.markdown, 400_000) : req.body?.spec;
+    if (typeof spec !== "string" && (typeof spec !== "object" || spec === null)) {
+      return fail(res, 400, "bad_spec", "缺少产物内容 spec 或 markdown");
+    }
+    if (typeof spec === "string" && !spec.trim()) {
+      return fail(res, 400, "bad_spec", "Markdown 内容为空");
     }
     try {
       const artifact = await workbenches.saveArtifact({
         workbenchId: workbench.id,
         kind,
         title,
-        spec: req.body.spec,
+        spec,
         source: "manual",
       });
       res.status(201).json({ ok: true, artifact });

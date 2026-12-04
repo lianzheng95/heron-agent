@@ -1552,8 +1552,14 @@ export class Store {
   // ---------------------------------------------------------------------- chat
 
   listChatSessions(): ChatSession[] {
+    // Workbench conversations are owned by the workbench surface, not the
+    // ordinary chat list. Keeping them out of the rail also prevents
+    // latestChatSession() from silently attaching a normal chat to a workbench.
     const rows = this.db.all<{ id: string; title: string; pinned: number; created_at: string; updated_at: string }>(
-      "SELECT id, title, pinned, created_at, updated_at FROM chat_sessions ORDER BY pinned DESC, updated_at DESC",
+      `SELECT id, title, pinned, created_at, updated_at
+         FROM chat_sessions
+        WHERE id NOT IN (SELECT chat_session_id FROM workbenches WHERE chat_session_id IS NOT NULL)
+        ORDER BY pinned DESC, updated_at DESC`,
     );
     return rows.map((row) => ({
       id: row.id,
@@ -1578,7 +1584,20 @@ export class Store {
   }
 
   getChatSession(id: string): ChatSession | undefined {
-    return this.listChatSessions().find((session) => session.id === id);
+    // Direct lookup: workbench sessions are filtered out of listChatSessions()
+    // but must still be readable by their own workbench.
+    const row = this.db.get<{ id: string; title: string; pinned: number; created_at: string; updated_at: string }>(
+      "SELECT id, title, pinned, created_at, updated_at FROM chat_sessions WHERE id = ?",
+      id,
+    );
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      title: row.title,
+      pinned: Boolean(row.pinned),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   latestChatSession(): ChatSession | undefined {

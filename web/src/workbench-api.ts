@@ -85,7 +85,7 @@ export function saveRunArtifact(
 
 export function createWorkbenchArtifact(
   id: string,
-  input: { kind: WorkbenchArtifactKind; title: string; spec: ArtifactSpec },
+  input: { kind: WorkbenchArtifactKind; title: string; spec?: ArtifactSpec; markdown?: string },
 ): Promise<WorkbenchArtifact> {
   return request<{ artifact: WorkbenchArtifact }>(`/api/workbench/${encodeURIComponent(id)}/artifacts`, {
     method: "POST",

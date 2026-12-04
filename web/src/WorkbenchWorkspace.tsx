@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { getChatMessages, streamChat } from "./api";
 import { Markdown } from "./Markdown";
 import {
-  cancelWorkbenchRun,
   createWorkbench,
   createWorkbenchArtifact,
-  createWorkbenchRun,
   deleteWorkbench,
   deleteWorkbenchArtifact,
   downloadWorkbenchArtifact,
@@ -14,9 +13,9 @@ import {
   getWorkbenchArtifact,
   getWorkbenchCatalog,
   listWorkbenches,
-  saveRunArtifact,
   updateWorkbench,
 } from "./workbench-api";
+import type { ChatMessage, ChatToolTrace } from "./types";
 import type {
   ArtifactPreview,
   ArtifactSpec,
@@ -27,21 +26,11 @@ import type {
   WorkbenchArtifactKindInfo,
   WorkbenchCatalog,
   WorkbenchDetail,
-  WorkbenchRun,
+  WorkbenchEntryPoint,
   WorkbenchScenario,
   WorkbenchSkill,
   WorkbenchSummary,
 } from "./workbench-types";
-
-const STATUS_LABEL: Record<string, string> = {
-  queued: "排队中",
-  running: "执行中",
-  waiting_user: "待确认",
-  done: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-  missing: "已删除",
-};
 
 const KINDS_FALLBACK: WorkbenchArtifactKindInfo[] = [
   { id: "markdown", label: "Markdown", icon: "📝", ext: "md", mime: "text/markdown", description: "" },
@@ -68,10 +57,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function isActive(status: string): boolean {
-  return status === "queued" || status === "running" || status === "waiting_user";
 }
 
 function kindMeta(catalog: WorkbenchCatalog | null, kind: WorkbenchArtifactKind): WorkbenchArtifactKindInfo {
@@ -644,26 +629,28 @@ function ArtifactPreviewModal({
   );
 }
 
-function SaveRunModal({
-  run,
+function SaveMarkdownModal({
+  title,
+  markdown,
   catalog,
   onClose,
   onSave,
 }: {
-  run: WorkbenchRun;
+  title: string;
+  markdown: string;
   catalog: WorkbenchCatalog | null;
   onClose: () => void;
   onSave: (kind: WorkbenchArtifactKind, title: string) => Promise<void>;
 }) {
   const [kind, setKind] = useState<WorkbenchArtifactKind>("markdown");
-  const [title, setTitle] = useState(run.title.slice(0, 120));
+  const [name, setName] = useState(title.slice(0, 120));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const kinds = catalog?.artifactKinds ?? KINDS_FALLBACK;
   return (
     <Modal
-      title="保存为产物"
-      subtitle="把这次 Agent 交付的结果落到画布上，选择一种可交付格式。"
+      title="把这段回复保存为产物"
+      subtitle="工作台对话里的内容可以直接落到右侧交付物区。"
       onClose={onClose}
       footer={
         <>
@@ -673,11 +660,11 @@ function SaveRunModal({
           <button
             type="button"
             className="primary-btn"
-            disabled={saving || !title.trim()}
+            disabled={saving || !name.trim()}
             onClick={() => {
               setSaving(true);
               setError("");
-              void onSave(kind, title.trim())
+              void onSave(kind, name.trim())
                 .then(onClose)
                 .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "保存失败"))
                 .finally(() => setSaving(false));
@@ -691,7 +678,7 @@ function SaveRunModal({
       {error && <div className="banner error">{error}</div>}
       <label className="field wb-field">
         <span>产物名称</span>
-        <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} />
+        <input value={name} onChange={(event) => setName(event.target.value)} maxLength={120} />
       </label>
       <div className="wb-kind-grid">
         {kinds.map((info) => (
@@ -710,19 +697,300 @@ function SaveRunModal({
         ))}
       </div>
       <div className="wb-run-preview">
-        <div className="wb-run-preview-label">结果预览</div>
+        <div className="wb-run-preview-label">内容预览</div>
         <div className="wb-run-result">
-          <Markdown text={(run.summary ?? "").slice(0, 20_000)} />
+          <Markdown text={markdown.slice(0, 20_000)} />
         </div>
       </div>
     </Modal>
   );
 }
 
-export function WorkbenchWorkspace() {
+function localMessageId(): string {
+  return `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function WorkbenchChat({
+  workbench,
+  scenario,
+  entryPoints,
+  catalog,
+  onSaveArtifact,
+  onToast,
+}: {
+  workbench: Workbench;
+  scenario: WorkbenchScenario;
+  entryPoints: WorkbenchEntryPoint[];
+  catalog: WorkbenchCatalog | null;
+  onSaveArtifact: (message: ChatMessage, kind: WorkbenchArtifactKind, title: string) => Promise<void>;
+  onToast: (message: string) => void;
+}) {
+  const sessionId = workbench.chatSessionId;
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [streaming, setStreaming] = useState(false);
+  const [input, setInput] = useState("");
+  const [saveTarget, setSaveTarget] = useState<ChatMessage | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!sessionId) {
+      setMessages([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    getChatMessages(sessionId)
+      .then((list) => {
+        if (!cancelled) setMessages(list);
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) onToast(cause instanceof Error ? cause.message : "对话加载失败");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, onToast]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
+  }, [messages, streaming]);
+
+  const send = async (raw?: string) => {
+    const text = (raw ?? input).trim();
+    if (!text || streaming || !sessionId) return;
+    setInput("");
+    setStreaming(true);
+    const assistantId = localMessageId();
+    const userMessage: ChatMessage = {
+      id: localMessageId(),
+      sessionId,
+      role: "user",
+      text,
+      createdAt: new Date().toISOString(),
+    };
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      sessionId,
+      role: "assistant",
+      text: "",
+      createdAt: new Date().toISOString(),
+      thinking: "",
+      tools: [],
+    };
+    setMessages((current) => [...current, userMessage, assistantMessage]);
+    const updateAssistant = (updater: (message: ChatMessage) => ChatMessage) => {
+      setMessages((current) => current.map((message) => (message.id === assistantId ? updater(message) : message)));
+    };
+    const refreshFromServer = () => {
+      void getChatMessages(sessionId)
+        .then((list) => setMessages(list))
+        .catch(() => {
+          // Keep the local streamed copy if the refresh fails.
+        });
+    };
+    try {
+      await streamChat(
+        text,
+        {
+          onDelta: (delta) => updateAssistant((message) => ({ ...message, text: message.text + delta })),
+          onThinking: (delta) =>
+            updateAssistant((message) => ({ ...message, thinking: (message.thinking ?? "") + delta })),
+          onTool: (event) => {
+            updateAssistant((message) => {
+              const tools = [...(message.tools ?? [])];
+              const index = tools.findIndex((tool) => tool.id === event.id);
+              const next: ChatToolTrace = {
+                id: event.id,
+                name: event.name,
+                status: event.phase === "start" ? "running" : event.isError ? "error" : "done",
+                input: event.input,
+                output: event.output,
+                durationMs: event.durationMs,
+              };
+              if (index >= 0) tools[index] = { ...tools[index], ...next };
+              else tools.push(next);
+              return { ...message, tools };
+            });
+          },
+          onDone: () => {
+            setStreaming(false);
+            refreshFromServer();
+          },
+          onError: (message) => {
+            updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
+            setStreaming(false);
+            refreshFromServer();
+          },
+        },
+        sessionId,
+        workbench.id,
+      );
+    } catch (cause) {
+      updateAssistant((message) => ({
+        ...message,
+        text: `${message.text}\n\n[错误] ${cause instanceof Error ? cause.message : String(cause)}`,
+      }));
+    } finally {
+      setStreaming(false);
+    }
+  };
+
+  const submitFromComposer = () => {
+    if (!input.trim() || streaming) return;
+    void send();
+  };
+
+  return (
+    <div className="wb-chat">
+      <div className="wb-chat-head">
+        <div>
+          <h3>专属对话</h3>
+          <p>{scenario.tagline} · 这段对话只属于「{workbench.name}」</p>
+        </div>
+        <span className={`wb-chat-status ${streaming ? "busy" : ""}`}>{streaming ? "Heron 正在回复" : "会话已保存"}</span>
+      </div>
+
+      <div className="wb-chat-starters">
+        <span className="wb-label">快速开始</span>
+        {entryPoints.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            className="wb-entry-chip"
+            onClick={() => {
+              setInput(entry.prompt);
+              window.setTimeout(() => inputRef.current?.focus(), 30);
+            }}
+          >
+            {entry.name}
+          </button>
+        ))}
+      </div>
+
+      <div className="wb-chat-list" ref={listRef}>
+        {loading && <div className="wb-preview-loading">正在加载这段工作台对话…</div>}
+        {!loading && messages.length === 0 && (
+          <div className="wb-chat-empty">
+            <span className="wb-chat-empty-icon">{scenario.icon}</span>
+            <h3>开始「{workbench.name}」的对话</h3>
+            <p>{scenario.description}</p>
+            <p className="wb-muted">这不是首页的普通对话：岗位、技能和交付要求只在这个工作台内生效。</p>
+          </div>
+        )}
+        {messages
+          .filter((message) => message.role !== "system")
+          .map((message) => {
+            if (message.role === "user") {
+              return (
+                <div key={message.id} className="wb-msg wb-msg-user">
+                  <div className="wb-bubble">{message.text}</div>
+                </div>
+              );
+            }
+            const empty = !message.text.trim();
+            return (
+              <div key={message.id} className="wb-msg wb-msg-assistant">
+                <div className="wb-msg-avatar" aria-hidden>H</div>
+                <div className="wb-msg-content">
+                  {message.tools && message.tools.length > 0 && (
+                    <div className="wb-chat-tools">
+                      {message.tools.map((tool) => (
+                        <span key={tool.id} className={`wb-chat-tool ${tool.status}`}>
+                          {tool.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {empty && streaming ? (
+                    <div className="wb-typing" aria-label="正在生成">
+                      <span /><span /><span />
+                    </div>
+                  ) : (
+                    <Markdown text={message.text} />
+                  )}
+                  {!streaming && message.text.trim() && (
+                    <div className="wb-msg-actions">
+                      <button type="button" className="text-btn" onClick={() => setSaveTarget(message)}>
+                        保存为产物
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+      </div>
+
+      <div className="wb-chat-composer">
+        <textarea
+          ref={inputRef}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          rows={3}
+          maxLength={8_000}
+          placeholder={`向「${workbench.name}」描述你要完成的工作…`}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              submitFromComposer();
+            }
+          }}
+        />
+        <div className="wb-chat-composer-foot">
+          <span className="wb-chat-skills">
+            {workbench.skillIds
+              .map((id) => catalog?.skills.find((skill) => skill.id === id))
+              .filter((skill): skill is WorkbenchSkill => Boolean(skill))
+              .map((skill) => (
+                <span key={skill.id} className="wb-chat-skill">{skill.icon} {skill.name}</span>
+              ))}
+          </span>
+          <span className="wb-chat-count">{input.length}/8000</span>
+          <button
+            type="button"
+            className="primary-btn small"
+            disabled={streaming || !input.trim() || !sessionId}
+            onClick={submitFromComposer}
+          >
+            {streaming ? "回复中…" : "发送"}
+          </button>
+        </div>
+      </div>
+
+      {saveTarget && (
+        <SaveMarkdownModal
+          title={(saveTarget.text.match(/^#\s+(.+)$/m)?.[1] ?? `${workbench.name}交付物`).slice(0, 120)}
+          markdown={saveTarget.text}
+          catalog={catalog}
+          onClose={() => setSaveTarget(null)}
+          onSave={(kind, title) => onSaveArtifact(saveTarget, kind, title)}
+        />
+      )}
+    </div>
+  );
+}
+
+export function WorkbenchWorkspace({
+  activeWorkbenchId,
+  onOpenWorkbench,
+  onOpenCatalog,
+  onWorkbenchesChanged,
+}: {
+  activeWorkbenchId?: string;
+  onOpenWorkbench: (id: string) => void;
+  onOpenCatalog: () => void;
+  onWorkbenchesChanged: () => void;
+}) {
   const [catalog, setCatalog] = useState<WorkbenchCatalog | null>(null);
   const [workbenches, setWorkbenches] = useState<WorkbenchSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WorkbenchDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -730,9 +998,6 @@ export function WorkbenchWorkspace() {
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("全部");
-  const [prompt, setPrompt] = useState("");
-  const [runSkillIds, setRunSkillIds] = useState<string[]>([]);
-  const [startingRun, setStartingRun] = useState(false);
   const [creatingScenario, setCreatingScenario] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createScenario, setCreateScenario] = useState<WorkbenchScenario | undefined>(undefined);
@@ -741,9 +1006,6 @@ export function WorkbenchWorkspace() {
   const [artifactKind, setArtifactKind] = useState<WorkbenchArtifactKind | undefined>(undefined);
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<WorkbenchArtifact | null>(null);
-  const [saveRun, setSaveRun] = useState<WorkbenchRun | null>(null);
-  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
-  const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const showToast = (message: string) => {
@@ -774,18 +1036,18 @@ export function WorkbenchWorkspace() {
   }, []);
 
   useEffect(() => {
-    if (!selectedId) {
+    if (!activeWorkbenchId) {
       setDetail(null);
       return;
     }
     let cancelled = false;
     setDetailLoading(true);
-    getWorkbench(selectedId)
+    getWorkbench(activeWorkbenchId)
       .then((next) => {
-        if (cancelled) return;
-        setDetail(next);
-        setRunSkillIds(next.workbench.skillIds);
-        setError("");
+        if (!cancelled) {
+          setDetail(next);
+          setError("");
+        }
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : "工作台加载失败");
@@ -796,37 +1058,12 @@ export function WorkbenchWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
-
-  const activeKey = useMemo(
-    () => (detail?.runs ?? []).filter((run) => isActive(run.status)).map((run) => `${run.id}:${run.status}`).join(","),
-    [detail],
-  );
-
-  useEffect(() => {
-    if (!selectedId || !activeKey) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      getWorkbench(selectedId)
-        .then((next) => {
-          if (!cancelled) setDetail(next);
-        })
-        .catch(() => {
-          // transient poll errors are ignored; the manual refresh still works
-        });
-    }, 2_500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [selectedId, activeKey]);
+  }, [activeWorkbenchId]);
 
   const refreshDetail = async () => {
-    if (!selectedId) return;
+    if (!activeWorkbenchId) return;
     try {
-      const next = await getWorkbench(selectedId);
-      setDetail(next);
-      setRunSkillIds((current) => current.filter((id) => next.workbench.skillIds.includes(id)));
+      setDetail(await getWorkbench(activeWorkbenchId));
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "刷新失败");
     }
@@ -835,22 +1072,22 @@ export function WorkbenchWorkspace() {
   const refreshAll = async () => {
     try {
       setWorkbenches(await listWorkbenches());
+      onWorkbenchesChanged();
     } catch {
-      // the detail view already shows the actionable error
+      // The detail view already shows the actionable error.
     }
   };
 
   const openWorkbench = (id: string) => {
-    setSelectedId(id);
+    onOpenWorkbench(id);
     setDetail(null);
     setError("");
   };
 
   const backToCatalog = () => {
-    setSelectedId(null);
+    onOpenCatalog();
     setDetail(null);
-    setPrompt("");
-    setExpandedRuns({});
+    setError("");
     void refreshAll();
   };
 
@@ -865,7 +1102,7 @@ export function WorkbenchWorkspace() {
       const workbench = await createWorkbench({ scenarioId: scenario.id });
       await refreshAll();
       openWorkbench(workbench.id);
-      showToast(`已创建「${workbench.name}」`);
+      showToast(`已开启「${workbench.name}」的专属对话`);
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "创建工作台失败");
     } finally {
@@ -882,29 +1119,7 @@ export function WorkbenchWorkspace() {
     const workbench = await createWorkbench(input);
     await refreshAll();
     openWorkbench(workbench.id);
-    showToast(`已创建「${workbench.name}」`);
-  };
-
-  const startRun = async () => {
-    if (!detail || !prompt.trim()) return;
-    setStartingRun(true);
-    try {
-      await createWorkbenchRun(detail.workbench.id, { prompt: prompt.trim(), skillIds: runSkillIds });
-      setPrompt("");
-      await refreshDetail();
-      showToast("任务已交给 Heron，结果会出现在右侧");
-    } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : "任务创建失败");
-    } finally {
-      setStartingRun(false);
-    }
-  };
-
-  const saveRunToArtifact = async (run: WorkbenchRun, kind: WorkbenchArtifactKind, title: string) => {
-    if (!detail) return;
-    await saveRunArtifact(detail.workbench.id, run.id, { kind, title });
-    await refreshDetail();
-    showToast("已保存到工作画布");
+    showToast(`已开启「${workbench.name}」的专属对话`);
   };
 
   const createArtifact = async (input: { kind: WorkbenchArtifactKind; title: string; spec: ArtifactSpec }) => {
@@ -912,6 +1127,17 @@ export function WorkbenchWorkspace() {
     await createWorkbenchArtifact(detail.workbench.id, input);
     await refreshDetail();
     showToast("产物已生成");
+  };
+
+  const saveMessageArtifact = async (
+    message: ChatMessage,
+    kind: WorkbenchArtifactKind,
+    title: string,
+  ): Promise<void> => {
+    if (!detail) return;
+    await createWorkbenchArtifact(detail.workbench.id, { kind, title, markdown: message.text });
+    await refreshDetail();
+    showToast("已保存到交付物");
   };
 
   const togglePin = async () => {
@@ -944,7 +1170,7 @@ export function WorkbenchWorkspace() {
 
   const removeWorkbench = async () => {
     if (!detail) return;
-    if (!window.confirm(`删除工作台「${detail.workbench.name}」及其下所有产物？此操作不可撤销。`)) return;
+    if (!window.confirm(`删除工作台「${detail.workbench.name}」及其专属对话和所有产物？此操作不可撤销。`)) return;
     try {
       await deleteWorkbench(detail.workbench.id);
       backToCatalog();
@@ -960,7 +1186,7 @@ export function WorkbenchWorkspace() {
       const copy = await duplicateWorkbench(detail.workbench.id);
       await refreshAll();
       openWorkbench(copy.id);
-      showToast("已复制工作台");
+      showToast("已复制工作台，并开启一段新的专属对话");
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "复制失败");
     }
@@ -988,9 +1214,6 @@ export function WorkbenchWorkspace() {
     return map;
   }, [workbenches]);
 
-  const selectedSkills = detail?.scenario.skillIds ?? [];
-  const skillOptions: WorkbenchSkill[] = catalog?.skills.filter((skill) => selectedSkills.includes(skill.id)) ?? [];
-
   return (
     <section className="workbench">
       <div className="wb-hero">
@@ -1000,7 +1223,7 @@ export function WorkbenchWorkspace() {
           <p>
             {detail
               ? detail.scenario.description
-              : "把岗位、技能和工具预先装好，再把完整任务交给 Heron：调研、写文档、做表、生成演示和网页，产物统一落在画布上。"}
+              : "每个工作台都是一段独立对话：岗位、技能和交付要求预先装好，产出落在旁边的交付物区。"}
           </p>
         </div>
         <div className="wb-hero-actions">
@@ -1020,6 +1243,9 @@ export function WorkbenchWorkspace() {
               </button>
               <button type="button" className="secondary-btn" onClick={() => void copyConfig()}>
                 分享配置
+              </button>
+              <button type="button" className="secondary-btn" onClick={() => void removeWorkbench()}>
+                删除
               </button>
               <button type="button" className="primary-btn" onClick={() => { setArtifactKind(undefined); setArtifactOpen(true); }}>
                 ＋ 新建产物
@@ -1062,7 +1288,7 @@ export function WorkbenchWorkspace() {
               <div className="wb-section-head">
                 <div>
                   <h2>我的工作台</h2>
-                  <p>置顶的工作台会排在最前，点击继续上次的工作。</p>
+                  <p>每个工作台都有自己的专属对话和交付物画布，点击继续。</p>
                 </div>
                 <button type="button" className="text-btn" onClick={() => { setCreateScenario(undefined); setCreateOpen(true); }}>
                   ＋ 新建
@@ -1074,7 +1300,7 @@ export function WorkbenchWorkspace() {
                     <span className="wb-mine-icon">{workbench.scenarioIcon}</span>
                     <span className="wb-mine-copy">
                       <strong>{workbench.name}</strong>
-                      <small>{workbench.category} · {workbench.artifactCount} 个产物{workbench.pinned ? " · 已置顶" : ""}</small>
+                      <small>{workbench.scenarioName} · {workbench.artifactCount} 个产物{workbench.pinned ? " · 已置顶" : ""}</small>
                     </span>
                     <span className="wb-mine-arrow">→</span>
                   </button>
@@ -1092,7 +1318,7 @@ export function WorkbenchWorkspace() {
             <div className="wb-section-head">
               <div>
                 <h2>专业工作台</h2>
-                <p>覆盖金融、咨询、营销、设计、教育、医疗、法律、产品、研发、数据、写作、商务与个人效率。选定场景即可开始。</p>
+                <p>选定场景就会开启一段该工作台的专属对话；每个工作台独立保存消息和交付物。</p>
               </div>
             </div>
             <div className="wb-filter-bar">
@@ -1146,7 +1372,7 @@ export function WorkbenchWorkspace() {
                           <h3>{scenario.name}</h3>
                           <small>{scenario.category}</small>
                         </div>
-                        {existing && <span className="wb-created-dot" title="已创建">已创建</span>}
+                        {existing && <span className="wb-created-dot" title="已创建">已开启</span>}
                       </div>
                       <p className="wb-card-tagline">{scenario.tagline}</p>
                       <p className="wb-card-desc">{scenario.description}</p>
@@ -1164,7 +1390,7 @@ export function WorkbenchWorkspace() {
                           disabled={busy}
                           onClick={() => void enterScenario(scenario)}
                         >
-                          {busy ? "创建中…" : existing ? "继续工作" : "使用工作台"}
+                          {busy ? "开启中…" : existing ? "继续对话" : "开启工作台"}
                         </button>
                       </div>
                     </article>
@@ -1176,7 +1402,7 @@ export function WorkbenchWorkspace() {
         </div>
       )}
 
-      {detailLoading && !detail && <div className="wb-preview-loading">正在打开工作台…</div>}
+      {detailLoading && !detail && <div className="wb-preview-loading">正在打开工作台专属对话…</div>}
 
       {detail && (
         <div className="wb-detail">
@@ -1200,53 +1426,45 @@ export function WorkbenchWorkspace() {
             </div>
           </div>
 
-          <div className="wb-entry-row">
-            <span className="wb-label">快速开始</span>
-            {detail.scenario.entryPoints.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className="wb-entry-chip"
-                onClick={() => {
-                  setPrompt(entry.prompt);
-                  window.setTimeout(() => promptRef.current?.focus(), 30);
-                }}
-              >
-                {entry.name}
-              </button>
-            ))}
-          </div>
+          <div className="wb-work-layout">
+            <section className="wb-conversation-panel">
+              <WorkbenchChat
+                key={detail.workbench.chatSessionId ?? detail.workbench.id}
+                workbench={detail.workbench}
+                scenario={detail.scenario}
+                entryPoints={detail.scenario.entryPoints}
+                catalog={catalog}
+                onSaveArtifact={saveMessageArtifact}
+                onToast={showToast}
+              />
+            </section>
 
-          <div className="wb-layout">
-            <section className="wb-canvas">
-              <div className="wb-panel-head">
+            <aside className="wb-canvas-panel">
+              <div className="wb-canvas-head">
                 <div>
-                  <h2>工作画布</h2>
-                  <p>{detail.artifacts.length ? `${detail.artifacts.length} 个产物，点击预览` : "Agent 的交付物会落在这里，可直接下载或继续编辑。"}</p>
+                  <h2>交付物</h2>
+                  <p>{detail.artifacts.length ? `${detail.artifacts.length} 个产物，点击预览` : "对话里产出的内容可以保存到这里。"}</p>
                 </div>
                 <button type="button" className="secondary-btn small" onClick={() => { setArtifactKind(undefined); setArtifactOpen(true); }}>
-                  ＋ 新建产物
+                  ＋ 新建
                 </button>
               </div>
               {detail.artifacts.length === 0 ? (
-                <div className="wb-canvas-empty">
+                <div className="wb-canvas-empty compact">
                   <div className="wb-canvas-empty-art">🗂️</div>
-                  <h3>画布还是空的</h3>
-                  <p>让右侧的 Heron 直接交付一份文档，或者用「新建产物」先搭一个框架。</p>
+                  <h3>还没有交付物</h3>
+                  <p>在左侧对话中让 Heron 输出报告、表格或演示，然后点“保存为产物”。</p>
                   <div className="wb-empty-actions">
                     <button type="button" className="primary-btn small" onClick={() => { setArtifactKind("markdown"); setArtifactOpen(true); }}>
-                      新建 Markdown 文档
+                      新建 Markdown
                     </button>
                     <button type="button" className="secondary-btn small" onClick={() => { setArtifactKind("xlsx"); setArtifactOpen(true); }}>
-                      新建 Excel 表格
-                    </button>
-                    <button type="button" className="secondary-btn small" onClick={() => { setArtifactKind("pptx"); setArtifactOpen(true); }}>
-                      新建演示文稿
+                      新建 Excel
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="wb-artifact-grid">
+                <div className="wb-artifact-stack">
                   {detail.artifacts.map((artifact) => {
                     const info = kindMeta(catalog, artifact.kind);
                     return (
@@ -1272,118 +1490,13 @@ export function WorkbenchWorkspace() {
                       </article>
                     );
                   })}
-                  <button type="button" className="wb-artifact-add" onClick={() => { setArtifactKind(undefined); setArtifactOpen(true); }}>
+                  <button type="button" className="wb-artifact-add compact" onClick={() => { setArtifactKind(undefined); setArtifactOpen(true); }}>
                     <span>＋</span>
                     <strong>新建产物</strong>
                     <small>文档 / 表格 / 演示 / 网页</small>
                   </button>
                 </div>
               )}
-            </section>
-
-            <aside className="wb-run-panel">
-              <div className="wb-run-head">
-                <div>
-                  <h2>交给 Heron</h2>
-                  <p>用自然语言描述一次完整交付，Heron 会带着场景设定和技能执行。</p>
-                </div>
-                <span className="wb-run-count">{detail.runs.filter((run) => isActive(run.status)).length ? "运行中" : "空闲"}</span>
-              </div>
-              <div className="wb-run-form">
-                <textarea
-                  ref={promptRef}
-                  value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
-                  rows={5}
-                  maxLength={8_000}
-                  placeholder="例如：根据我粘贴的财报做一份 10 页投研简报，结论先行，关键数字标注来源……"
-                />
-                <div className="wb-skill-grid wb-run-skills">
-                  {skillOptions.map((skill) => {
-                    const active = runSkillIds.includes(skill.id);
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        className={`wb-skill-chip ${active ? "active" : ""}`}
-                        onClick={() =>
-                          setRunSkillIds((current) =>
-                            current.includes(skill.id) ? current.filter((id) => id !== skill.id) : [...current, skill.id],
-                          )
-                        }
-                        title={skill.description}
-                      >
-                        {skill.icon} {skill.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="wb-run-form-foot">
-                  <span>{prompt.trim().length}/8000</span>
-                  <button
-                    type="button"
-                    className="primary-btn"
-                    disabled={startingRun || !prompt.trim()}
-                    onClick={() => void startRun()}
-                  >
-                    {startingRun ? "提交中…" : "开始执行"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="wb-run-list">
-                <div className="wb-panel-head compact">
-                  <h3>执行记录</h3>
-                  <button type="button" className="text-btn" onClick={() => void refreshDetail()}>刷新</button>
-                </div>
-                {detail.runs.length === 0 && <p className="wb-muted">还没有执行记录。把任务写在上方，或先加载一个快速开始模板。</p>}
-                {detail.runs.slice(0, 12).map((run) => {
-                  const active = isActive(run.status);
-                  const expanded = Boolean(expandedRuns[run.id]);
-                  return (
-                    <article key={run.id} className={`wb-run ${active ? "active" : ""}`}>
-                      <div className="wb-run-top">
-                        <span className={`wb-status wb-status-${run.status}`}>{STATUS_LABEL[run.status] ?? run.status}</span>
-                        <span className="wb-run-time">{formatTime(run.createdAt)}</span>
-                        {active && (
-                          <button
-                            type="button"
-                            className="text-btn danger"
-                            onClick={() => void cancelWorkbenchRun(detail.workbench.id, run.id).then(refreshDetail).catch((cause: unknown) => showToast(cause instanceof Error ? cause.message : "取消失败"))}
-                          >
-                            取消
-                          </button>
-                        )}
-                      </div>
-                      <p className="wb-run-prompt">{run.prompt}</p>
-                      {run.status === "done" && run.summary && (
-                        <>
-                          {expanded && (
-                            <div className="wb-run-result">
-                              <Markdown text={run.summary} />
-                            </div>
-                          )}
-                          <div className="wb-run-actions">
-                            <button
-                              type="button"
-                              className="text-btn"
-                              onClick={() => setExpandedRuns((current) => ({ ...current, [run.id]: !current[run.id] }))}
-                            >
-                              {expanded ? "收起结果" : "查看结果"}
-                            </button>
-                            <button type="button" className="text-btn" onClick={() => setSaveRun(run)}>
-                              保存为产物
-                            </button>
-                          </div>
-                        </>
-                      )}
-                      {run.status === "failed" && <p className="wb-run-error">{run.error ?? "任务失败"}</p>}
-                      {run.status === "cancelled" && <p className="wb-muted">已取消</p>}
-                      {active && <div className="wb-run-progress"><span />执行中，结果会自动刷新…</div>}
-                    </article>
-                  );
-                })}
-              </div>
             </aside>
           </div>
         </div>
@@ -1432,14 +1545,6 @@ export function WorkbenchWorkspace() {
           onClose={() => setPreviewArtifact(null)}
           onDeleted={() => void refreshDetail()}
           onToast={showToast}
-        />
-      )}
-      {saveRun && detail && (
-        <SaveRunModal
-          run={saveRun}
-          catalog={catalog}
-          onClose={() => setSaveRun(null)}
-          onSave={(kind, title) => saveRunToArtifact(saveRun, kind, title)}
         />
       )}
 

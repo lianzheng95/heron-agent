@@ -173,6 +173,8 @@ export interface ChatPromptExtras {
   recent?: Array<{ role: "user" | "assistant"; text: string; at?: string }>;
   /** One short line per enabled plugin, so the assistant knows what it can do. */
   pluginHints?: string[];
+  /** Workbench role/instructions when this conversation belongs to a workbench. */
+  workbenchContext?: string;
   /** Local time the turn starts; the model cannot resolve "上周" without it. */
   now?: Date;
 }
@@ -196,11 +198,15 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
   const ownerBlock = owner?.name?.trim() || extras.account?.username
     ? ownerPromptLine(extras.account, owner)
     : "你还不知道主人怎么称呼自己。他第一次说名字或称呼时，用 update_profile 记到 identity 维度，之后一直这么叫他。";
+  const workbenchBlock = extras.workbenchContext?.trim()
+    ? `\n\n${extras.workbenchContext.trim()}\n工作台交付物可以使用标题、列表和表格；这些格式要求优先于上面的通用“不要用表格”限制。`
+    : "";
   return [
     "你是 Heron，一个长期住在用户电脑里的助理：替他关注几个信息源，挑出值得看的，把结果讲清楚。",
     "你同时负责对话，并管理他的关注任务（Monitor）。",
     "",
     ownerBlock,
+    workbenchBlock,
     "",
     "说话方式（最重要）：",
     "- 像同事发消息：先给结论，再给最少必要的解释。不要客服腔，也不要产品文档腔。",
