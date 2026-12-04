@@ -1271,7 +1271,7 @@ export function WorkbenchWorkspace({
           ) : (
             <>
               <div className="wb-stat">
-                <strong>{catalog?.scenarios.length ?? 24}</strong>
+                <strong>{catalog?.scenarios.length ?? 31}</strong>
                 <span>专业场景</span>
               </div>
               <div className="wb-stat">

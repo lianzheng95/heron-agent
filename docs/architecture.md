@@ -163,7 +163,7 @@
 | 21 | UI | `@alwayson/ui` | Chat、Task Panel、Sources、Event Box、Settings |
 | 22 | CLI | `apps/cli` | `ao`：source/tool/monitor/task/plugin/logs |
 | 23 | Built-in Plugins | `@alwayson/plugins-*` | arxiv、rss、openreview、github、huggingface、citations、web、webhook |
-| 24 | Workbench | `server/workbench/` + `web/src/WorkbenchWorkspace.tsx` | 24 个专业场景目录、工作台 CRUD、Agent 运行、六种产物生成与画布 |
+| 24 | Workbench | `server/workbench/` + `web/src/WorkbenchWorkspace.tsx` | 31 个专业场景目录、工作台 CRUD、专属对话、六种产物生成与画布 |
 
 ---
 
