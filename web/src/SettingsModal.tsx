@@ -492,8 +492,7 @@ export function SettingsModal({
       <div className={embedded ? "settings-shell" : "modal settings-modal"}>
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">USER CONFIGURATION</div>
-            <h2>用户配置</h2>
+                        <h2>用户配置</h2>
             <p className="modal-sub">
               当前用户 <strong>{username}</strong>，数据保存在 workspace/{username}/。
             </p>
@@ -894,7 +893,6 @@ export function SettingsModal({
                 value={defaultWorkspace}
                 defaultWorkspace={bootstrap.settings.defaultWorkspace ?? ""}
                 recentWorkspaces={bootstrap.settings.recentWorkspaces}
-                compact
                 onChange={setDefaultWorkspace}
               />
             </div>

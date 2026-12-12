@@ -469,10 +469,9 @@ export function OpsModal({
       <div className={embedded ? "ops-shell" : "modal ops-modal"}>
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">Operations</div>
-            <h2>运行台</h2>
+                        <h2>运行台</h2>
             <p className="modal-sub">
-              队列、定时器、Outbox、Inbox、记忆与工具审计都在这里。数据来自 SQLite，刷新不影响正在运行的 worker。
+              队列、定时、Outbox 与审计。
             </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">

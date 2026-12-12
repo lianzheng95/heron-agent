@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.2-0f766e?style=flat-square" alt="v1.0.2" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.3-0f766e?style=flat-square" alt="v1.0.3" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**当前版本 v1.0.2**（v1.0.0 是第一个正式发布版本）。
+**当前版本 v1.0.3**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -177,6 +177,7 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.3 发布说明](docs/releases/v1.0.3.md) | 透明彩色图标、工作区选择器重做 |
 | [v1.0.2 发布说明](docs/releases/v1.0.2.md) | 图标、更新提速、侧栏与视觉、模型修正 |
 | [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |

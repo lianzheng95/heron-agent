@@ -80,7 +80,6 @@ export function ChatPanel({
   workspaceDir,
   defaultWorkspace,
   recentWorkspaces,
-  workspaceInheritedLabel,
   onWorkspaceChange,
   createdMonitors = [],
   createdStandaloneTasks = [],
@@ -119,7 +118,6 @@ export function ChatPanel({
   workspaceDir: string;
   defaultWorkspace: string;
   recentWorkspaces?: string[];
-  workspaceInheritedLabel?: string;
   onWorkspaceChange: (nextDir: string) => Promise<void> | void;
   createdMonitors?: Monitor[];
   createdStandaloneTasks?: Task[];
@@ -179,7 +177,6 @@ export function ChatPanel({
         workspaceDir={workspaceDir}
         defaultWorkspace={defaultWorkspace}
         recentWorkspaces={recentWorkspaces}
-        workspaceInheritedLabel={workspaceInheritedLabel}
         onWorkspaceChange={onWorkspaceChange}
         mentions={mentions}
         slashCommands={SLASH_COMMANDS}

@@ -259,6 +259,103 @@ textarea {
   background: var(--surface-2);
 }
 
+/* ------------------------------------------------------------ workspace row */
+
+/* The directory switch is its own thin row above the composer — visually a
+   control for "where files go", not a caption over the conversation. */
+.composer-workspace-line {
+  width: min(820px, 100%);
+  margin: 0 auto 5px;
+  padding: 0 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  pointer-events: auto;
+}
+
+.composer-workspace-line .ws-picker-bar.is-compact {
+  flex: 0 0 auto;
+  width: max-content;
+  max-width: none;
+  font-size: 13px;
+}
+
+.composer-workspace-line .ws-inline-trigger {
+  flex: 0 0 auto;
+  width: max-content;
+  max-width: none;
+  font-size: 13px;
+  color: var(--ink-2);
+  padding: 2px 6px;
+  margin-left: -6px;
+}
+
+.composer-workspace-line .ws-inline-name {
+  font-weight: 500;
+}
+
+/* Plain directory list: current ✓, default workspace, recents, one add action. */
+.ws-inline-popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+  width: min(280px, 86vw);
+  padding: 6px;
+  border-radius: 12px;
+}
+
+.ws-inline-item,
+.ws-inline-add {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-inline-item:hover,
+.ws-inline-add:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.ws-inline-item.is-active {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ws-inline-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-inline-check {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.ws-inline-add {
+  justify-content: flex-start;
+  color: var(--ink-3);
+}
+
+.ws-inline-ico {
+  display: inline-flex;
+  color: var(--ink-3);
+  line-height: 1;
+}
+
 /* ------------------------------------------------------------ home polish */
 
 .home-hero {

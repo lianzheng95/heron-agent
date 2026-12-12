@@ -244,9 +244,8 @@ export function AutomationCreatorModal({
       >
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">UNIFIED AUTOMATION</div>
-            <h2>新建自动化任务</h2>
-            <p className="modal-sub">把「持续盯信息源」与「按时间定时执行」统一收口，随时绑定专属工作区与投递通道。</p>
+                        <h2>新建自动化任务</h2>
+            <p className="modal-sub">盯信息源，或按时间定时执行。</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
             ✕
@@ -309,12 +308,11 @@ export function AutomationCreatorModal({
               </div>
 
               <div className="field">
-                <span>绑定本地工作区目录（在此任务下新建对话或写入文件将自动使用该目录）</span>
+                <span>工作区目录</span>
                 <WorkspacePickerBar
                   value={workspaceDir}
                   defaultWorkspace={defaultWorkspace}
                   recentWorkspaces={recentWorkspaces}
-                  compact
                   onChange={setWorkspaceDir}
                 />
               </div>

@@ -8,19 +8,18 @@ Masters (all produced by scripts/brand-compose.py from one Seedream artwork):
     heron-mark-dark.svg   dark-theme palette
 
 Outputs: the light-theme icon ladder, the transparent glyphs, the square icon,
-the Windows .ico (dark slate tile, one optical master per frame) and the copies
-under web/public.
+the transparent brand-coloured Windows .ico and tray PNGs (one optical
+treatment per frame) and the copies under web/public.
 
     python scripts/brand-build.py
 """
 
 import io
 import os
-import re
 import struct
 import subprocess
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageMath, ImageOps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRAND = os.path.join(ROOT, "assets", "brand")
@@ -58,42 +57,48 @@ GLYPH_PLAN = {
 }
 
 # ---------------------------------------------------------------------------
-# Windows app icon (.ico)
+# Windows app icon (.ico) and tray PNGs
 #
-# Windows paints the taskbar / tray / window / notification icon on both dark
-# and light chrome and usually asks for 16-32 px. The light-theme PNG ladder
-# above stays unchanged for docs and the web; the .ico gets its own dark slate
-# tile with light-stroke artwork, and every frame is composed independently from
-# the optical master that reads best at that size:
+# The shipping app icon is the brand mark itself: a transparent background with
+# the original brand palette (slate-blue body #3f5a73, blue/green/red crest
+# plumes, near-black line work). The previous release drew a dark rounded slate
+# tile with a white bird, which is not the Heron; there is deliberately no tile,
+# no outline box and no background of any kind here.
 #
-#   16/24 px - solid silhouette (a 1 px line drawing is a grey smudge this small)
-#   32-64 px - bold line drawing, slightly boosted alpha for crisp strokes
-#   128/256  - normal line drawing on the same tile
+# Windows paints these on both dark and light chrome, and the shipped taskbar is
+# dark, so the same treatment is used on every frame: the Heron silhouette is
+# filled with the brand slate blue, with the original crest plumes, eye, beak and
+# contour lines composited on top. The optical master per size only tunes the
+# line weight so the black contour survives that pixel grid:
+#
+#   16-32 px - solid brand-colour body, heaviest trace (small master for 16/24)
+#   48/64 px - solid brand-colour body, bold trace with a black contour on top
+#   128/256  - solid brand-colour body, normal trace for the full-size icon
+#
+# Each frame is tight-cropped to its alpha bbox and re-centred on a transparent
+# square with a 3-6% safe margin, so the bird fills the taskbar slot without
+# touching the frame edge.
 # ---------------------------------------------------------------------------
-APP_BACKGROUND = "#0e1116"
+APP_BODY = "#3f5a73"  # brand slate, fills the Heron body on every frame
 APP_ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 APP_ICON_PLAN = {
-    16: ("solid", "bold"),
-    24: ("solid", "bold"),
-    32: ("line", "bold"),
-    48: ("line", "bold"),
-    64: ("line", "bold"),
-    128: ("line", "normal"),
-    256: ("line", "normal"),
+    16: "small",
+    24: "small",
+    32: "bold",
+    48: "bold",
+    64: "bold",
+    128: "normal",
+    256: "normal",
 }
-APP_LINE_BOOST = {32: 1.9, 48: 1.9, 64: 1.8, 128: 1.3, 256: 1.0}
-APP_INSET = 0.03  # transparent safe margin around the rounded tile
-APP_RADIUS = 0.225  # corner radius as a fraction of the tile side
-APP_FIT = 0.87  # artist box inside the tile
-# The dark master is the very same drawing with the ink palette swapped, so the
-# light-theme optical masters can be recoloured instead of re-traced.
-LIGHT_TO_DARK = {
-    "#3f5a73": "#9db4c9",
-    "#2f7a5a": "#6fbf98",
-    "#b0433d": "#e07a73",
-    "#0e1116": "#eceff2",
-}
-DARK_LAYER_ORDER = ("#9db4c9", "#6fbf98", "#e07a73", "#eceff2")
+# Small frames lose edge coverage to antialiasing when they are area-averaged
+# down; a mild final alpha boost restores solid pixels without changing any
+# colour.
+APP_ALPHA_BOOST = {16: 1.4, 24: 1.3, 32: 1.2, 48: 1.1, 64: 1.05}
+APP_MARGIN = 0.04  # transparent safe margin on the long axis (3-6% band)
+APP_SUPERSAMPLE = 8  # frames are composed at 8x, then area-averaged down
+APP_SEAL = 9  # MaxFilter window that closes the ~7 px gap in the normal trace
+APP_ERODE = 7  # MinFilter window that brings the sealed edge back to the stroke
+APP_FILL_BLUR = 1.2  # softens the derived silhouette edge at master resolution
 
 
 def read(name):
@@ -146,89 +151,95 @@ def rgb(hex_colour):
     return tuple(int(hex_colour[index:index + 2], 16) for index in (1, 3, 5))
 
 
-def recolour_dark(body):
-    """Swap the light-theme fills for the dark-theme palette (same geometry)."""
-    recoloured = re.sub(
-        r'fill="(#[0-9a-fA-F]{6})"',
-        lambda match: 'fill="%s"' % LIGHT_TO_DARK.get(match.group(1).lower(), match.group(1)),
-        body,
-    )
-    missing = sorted(colour for colour in LIGHT_TO_DARK if colour not in body.lower())
-    if missing:
-        raise SystemExit(f"dark palette mapping missed light fills: {missing}")
-    return recoloured
+def resize_rgba(image, size, resample=Image.LANCZOS):
+    """Resize RGBA artwork with premultiplied alpha, then un-premultiply.
 
-
-def solid_silhouette(art, grow=1):
-    """Fill the traced stroke bands so 16-24 px frames read as a solid bird.
-
-    The artwork is traced from one flat drawing, so every ink layer is a closed
-    band. Flood-filling the outside of a layer's mask and keeping the pixels it
-    never reached fills those bands; at 16 px a solid bird stays readable where a
-    one-pixel outline cannot.
+    Filtering straight-alpha pixels lets the RGB of fully transparent pixels
+    (black) bleed into the edge, which shows up as a dark fringe when the icon
+    is painted on a light taskbar. Multiplying by alpha before the filter (and
+    dividing it back out afterwards) keeps the edge colour correct.
     """
-    source = art.convert("RGBA")
-    size = source.size
-    alpha = source.getchannel("A").point(lambda value: 255 if value > 120 else 0)
-    silhouette = Image.new("RGBA", size, (0, 0, 0, 0))
-    for hex_colour in DARK_LAYER_ORDER:
-        colour = rgb(hex_colour)
-        difference = ImageChops.difference(source.convert("RGB"), Image.new("RGB", size, colour))
-        red, green, blue = difference.split()
-        distance = ImageChops.add(ImageChops.add(red, green), blue)
-        ink = distance.point(lambda value: 255 if value < 60 else 0)
-        ink = ImageChops.multiply(ink, alpha)
-        # Flood the outside of the ink mask; whatever stays 255 is enclosed and
-        # belongs to the silhouette (head, body, wing details, ...).
-        holes = ImageOps.invert(ink)
-        ImageDraw.floodfill(holes, (0, 0), 128)
-        filled = ImageChops.lighter(ink, holes.point(lambda value: 255 if value == 255 else 0))
-        filled = filled.filter(ImageFilter.MaxFilter(3)) if grow else filled
-        silhouette.paste(Image.new("RGBA", size, (*colour, 255)), (0, 0), filled)
-    return silhouette
+    alpha = image.getchannel("A")
+    premultiplied = Image.merge(
+        "RGB",
+        tuple(ImageChops.multiply(band, alpha) for band in image.convert("RGB").split()),
+    ).resize(size, resample)
+    alpha = alpha.resize(size, resample)
+    guard = alpha.point(lambda value: max(value, 1))
+    straight = [
+        ImageMath.lambda_eval(
+            lambda args: args["convert"](args["min"](args["r"] * 255 / args["a"], 255), "L"),
+            r=band,
+            a=guard,
+        )
+        for band in premultiplied.split()
+    ]
+    return Image.merge("RGBA", (*straight, alpha))
 
 
-def rounded_tile(size, background=APP_BACKGROUND):
-    """Antialiased rounded tile with a small transparent safe margin."""
-    big = size * 4
-    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    inset = round(big * APP_INSET)
-    radius = round((big - 2 * inset) * APP_RADIUS)
-    draw.rounded_rectangle((inset, inset, big - 1 - inset, big - 1 - inset), radius=radius, fill=background)
-    return image.resize((size, size), Image.LANCZOS)
+def solid_body(art, colour=APP_BODY):
+    """Fill the Heron silhouette with the brand body colour, keep the line work.
+
+    The mark is a line drawing: on a transparent icon the body interior is empty
+    and only the line work is left, which disappears on a dark taskbar. Sealing
+    the traced outline (the normal master has one small gap), flooding the
+    outside and taking the inverse gives the silhouette; filling it with the
+    brand slate blue keeps the coloured Heron readable at every size, with the
+    original crest plumes, eye, beak and contour lines composited on top.
+    """
+    alpha = art.getchannel("A")
+    ink = alpha.point(lambda value: 255 if value > 100 else 0)
+    sealed = ink.filter(ImageFilter.MaxFilter(APP_SEAL))
+    holes = ImageOps.invert(sealed)
+    ImageDraw.floodfill(holes, (0, 0), 128)
+    outside = holes.point(lambda value: 255 if value == 128 else 0)
+    silhouette = ImageOps.invert(outside).filter(ImageFilter.MinFilter(APP_ERODE))
+    silhouette = silhouette.filter(ImageFilter.GaussianBlur(APP_FILL_BLUR))
+    box = ink.getbbox()
+    if box is None:
+        raise SystemExit("app icon artwork rendered empty")
+    covered = silhouette.point(lambda value: 255 if value else 0).histogram()[255]
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    if covered / area < 0.05:
+        # A gap the seal did not close lets the outside flood into the body and
+        # silently turns the frames back into faint line drawings.
+        raise SystemExit(
+            f"solid-body silhouette collapsed (covered={covered}px of {area}px bbox)"
+        )
+    body = Image.new("RGBA", art.size, (0, 0, 0, 0))
+    body.paste(Image.new("RGBA", art.size, (*rgb(colour), 255)), (0, 0), silhouette)
+    body.alpha_composite(art)
+    return body
 
 
 def compose_app_frame(art, size, boost=1.0):
-    """Compose one ICO frame independently at 8x the target, then downsample.
+    """Compose one ICO frame independently from the optical master.
 
-    Nothing is shared with the other frames: the artwork, the stroke boost and
-    the fitted size are all chosen per frame.
+    The frame is laid out at 8x, tight-cropped to the alpha bbox and centred on
+    a transparent square with an integer safe margin, then area-averaged down
+    (BOX) so the alpha coverage of thin strokes lands on the final pixel grid
+    and the margin survives as whole pixels.
     """
-    canvas = max(size * 8, 192)
-    frame = rounded_tile(canvas)
+    canvas = size * APP_SUPERSAMPLE
+    margin = max(1, round(size * APP_MARGIN)) * APP_SUPERSAMPLE
+    inner = canvas - 2 * margin
     box = art.getchannel("A").getbbox()
     if box is None:
         raise SystemExit("app icon artwork rendered empty")
     glyph = art.crop(box)
-    # Downsample to composition resolution before touching stroke weight, so the
-    # boost acts on final-pixel geometry rather than on the 1024 px master.
-    pre_scale = (canvas * 0.9) / max(glyph.size)
-    glyph = glyph.resize(
-        (max(1, round(glyph.width * pre_scale)), max(1, round(glyph.height * pre_scale))), Image.LANCZOS
+    scale = inner / max(glyph.size)
+    glyph = resize_rgba(
+        glyph,
+        (max(1, round(glyph.width * scale)), max(1, round(glyph.height * scale))),
     )
+    frame = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    frame.alpha_composite(glyph, ((canvas - glyph.width) // 2, (canvas - glyph.height) // 2))
+    frame = resize_rgba(frame, (size, size), Image.BOX)
     if boost != 1.0:
-        painted = glyph.getchannel("A").point(lambda value: min(255, round(value * boost)))
-        glyph.putalpha(painted)
-        glyph = glyph.filter(ImageFilter.GaussianBlur(0.4))
-    box = glyph.getchannel("A").getbbox()
-    glyph = glyph.crop(box)
-    safe = round(canvas * (1 - 2 * APP_INSET) * APP_FIT)
-    scale = safe / max(glyph.size)
-    target = (max(1, round(glyph.width * scale)), max(1, round(glyph.height * scale)))
-    glyph = glyph.resize(target, Image.LANCZOS)
-    frame.alpha_composite(glyph, ((canvas - target[0]) // 2, (canvas - target[1]) // 2))
-    return frame.resize((size, size), Image.LANCZOS)
+        frame.putalpha(
+            frame.getchannel("A").point(lambda value: min(255, round(value * boost)))
+        )
+    return frame
 
 
 def dib_frame(image):
@@ -288,8 +299,15 @@ def write_ico(frames, path):
 
 
 def verify_ico(path):
-    """Read the written ICO back, save every frame for inspection and check it."""
+    """Read the written ICO back and check the icon contract on every frame.
+
+    A frame has to be a real, independently composed image: transparent corners
+    (no tile, no white box), a non-empty tight bbox with the expected safe
+    margin, visible coverage, and a share of the brand colour (a monochrome or
+    white-on-dark icon would fail here).
+    """
     os.makedirs(APP_QA, exist_ok=True)
+    frames = {}
     with Image.open(path) as icon:
         sizes = sorted(icon.ico.sizes())
         expected = sorted((size, size) for size in APP_ICO_SIZES)
@@ -300,16 +318,182 @@ def verify_ico(path):
             if frame.size != (size, size):
                 raise SystemExit(f"heron.ico {size}px frame decoded as {frame.size}")
             frame.save(os.path.join(APP_QA, f"heron-ico-{size}.png"))
-            histogram = frame.getchannel("A").histogram()
-            coverage = sum(histogram[1:]) / (size * size)
-            low, high = frame.convert("L").getextrema()
-            if not 0.45 < coverage < 0.98 or high - low < 120:
-                raise SystemExit(
-                    f"heron.ico {size}px frame failed the readability check "
-                    f"(coverage={coverage:.2f}, contrast={high - low})"
-                )
-    print("heron.ico frames:", ", ".join(f"{size[0]}px" for size in sizes), "->", APP_QA)
-    return sizes
+            frames[size] = frame
+    for size in sorted(frames):
+        frame = frames[size]
+        alpha = frame.getchannel("A")
+        if alpha.getextrema() != (0, 255):
+            raise SystemExit(
+                f"heron.ico {size}px frame is missing transparency: {alpha.getextrema()}"
+            )
+        corners = ((0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1))
+        corner_alpha = [alpha.getpixel(point) for point in corners]
+        if any(corner_alpha):
+            raise SystemExit(
+                f"heron.ico {size}px frame corners are not transparent: {corner_alpha}"
+            )
+        box = alpha.getbbox()
+        margins = (box[0], box[1], size - box[2], size - box[3])
+        safe = min(margins) / size
+        if not 0.02 <= safe <= 0.08:
+            raise SystemExit(f"heron.ico {size}px frame safe margin off: {margins} (bbox {box})")
+        coverage = sum(alpha.histogram()[1:]) / (size * size)
+        if coverage < 0.04:
+            raise SystemExit(f"heron.ico {size}px frame is nearly empty (coverage={coverage:.3f})")
+        red, green, blue = frame.convert("RGB").split()
+        chroma = ImageChops.subtract(
+            ImageChops.lighter(ImageChops.lighter(red, green), blue),
+            ImageChops.darker(ImageChops.darker(red, green), blue),
+        )
+        coloured = ImageChops.multiply(
+            chroma.point(lambda value: 255 if value >= 25 else 0),
+            alpha.point(lambda value: 255 if value >= 128 else 0),
+        )
+        shared_px = coloured.histogram()[255]
+        visible_px = sum(alpha.histogram()[1:])
+        colour_share = shared_px / visible_px
+        # A white silhouette on a dark tile (or any monochrome re-colouring)
+        # would fail this share of visible pixels carrying brand chroma.
+        if colour_share < 0.04:
+            raise SystemExit(
+                f"heron.ico {size}px frame lost the brand colour share ({colour_share:.3f})"
+            )
+        print(
+            f"  {size:3d}px bbox={box} margins={margins} "
+            f"coverage={coverage:.2f} colour={colour_share:.2f}"
+        )
+    print("heron.ico frames:", ", ".join(f"{size}px" for size in sorted(frames)), "->", APP_QA)
+    return frames
+
+
+def write_app_qa_sheet(frames):
+    """Contact sheet: every frame at actual size on light and dark taskbar."""
+    os.makedirs(APP_QA, exist_ok=True)
+    sizes = sorted(frames)
+    pad = 16
+    label_w = 64
+    cell = 300
+    header = 56
+    width = pad * 2 + label_w + cell * 3
+    height = pad * 2 + header + cell * len(sizes)
+    sheet = Image.new("RGBA", (width, height), (46, 49, 55, 255))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        title_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 17)
+        body_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 14)
+        small_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 12)
+    except OSError:
+        title_font = body_font = small_font = ImageFont.load_default()
+    draw.text(
+        (pad, pad),
+        "Heron app icon v2 — transparent, brand-coloured ICO frames",
+        font=title_font,
+        fill=(240, 242, 245, 255),
+    )
+    headers = ("light #f6f7f8 (actual)", "dark #0b0d10 (actual)", "transparent (nearest zoom)")
+    for column, label in enumerate(headers):
+        draw.text(
+            (pad + label_w + column * cell + 10, pad + 26),
+            label,
+            font=small_font,
+            fill=(208, 214, 222, 255),
+        )
+
+    checker = Image.new("RGBA", (cell, cell), (255, 255, 255, 255))
+    squares = ImageDraw.Draw(checker)
+    step = cell // 10
+    for yy in range(0, cell, step):
+        for xx in range(0, cell, step):
+            if (xx // step + yy // step) % 2:
+                squares.rectangle((xx, yy, xx + step - 1, yy + step - 1), fill=(200, 200, 200, 255))
+
+    for row, size in enumerate(sizes):
+        y = pad + header + row * cell
+        draw.text((pad, y + cell // 2 - 10), f"{size}px", font=body_font, fill=(235, 238, 242, 255))
+        frame = frames[size]
+        backgrounds = ((246, 247, 248, 255), (11, 13, 16, 255))
+        for column, background in enumerate(backgrounds):
+            tile = Image.new("RGBA", (cell, cell), background)
+            tile.alpha_composite(frame, ((cell - size) // 2, (cell - size) // 2))
+            sheet.alpha_composite(tile, (pad + label_w + column * cell, y))
+        zoom_cell = checker.copy()
+        zoom = max(1, (cell - 40) // size)
+        zoomed = frame.resize((size * zoom, size * zoom), Image.NEAREST)
+        zoom_cell.alpha_composite(
+            zoomed, ((cell - zoomed.width) // 2, (cell - zoomed.height) // 2)
+        )
+        zoom_label = "actual size" if zoom == 1 else f"x{zoom}"
+        ImageDraw.Draw(zoom_cell).text(
+            (10, cell - 20), zoom_label, font=small_font, fill=(70, 74, 80, 255)
+        )
+        sheet.alpha_composite(zoom_cell, (pad + label_w + 2 * cell, y))
+    target = os.path.join(APP_QA, "heron-icon-qa-v2.png")
+    sheet.convert("RGB").save(target)
+    print("wrote", target, sheet.size)
+
+
+def write_app_dark_zoom_sheet(frames):
+    """Dark-taskbar close-up: the 48-256 frames enlarged on #0b0d10.
+
+    The taskbar here is dark and runs at device-scale-factor 2, so the shell
+    actually asks for the 48 px frame. This sheet proves those frames still read
+    when they are not sitting on a light background.
+    """
+    os.makedirs(APP_QA, exist_ok=True)
+    sizes = (48, 64, 128, 256)
+    pad = 16
+    cell = 330
+    header = 58
+    strip_h = 280
+    width = pad * 2 + cell * len(sizes)
+    height = pad * 2 + header + cell + 12 + strip_h
+    sheet = Image.new("RGBA", (width, height), (46, 49, 55, 255))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        title_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 17)
+        body_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 14)
+        small_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 12)
+    except OSError:
+        title_font = body_font = small_font = ImageFont.load_default()
+    draw.text(
+        (pad, pad),
+        "Heron app icon v2 — dark taskbar #0b0d10, 48/64/128/256 enlarged",
+        font=title_font,
+        fill=(240, 242, 245, 255),
+    )
+    top = pad + header
+    for column, size in enumerate(sizes):
+        x = pad + column * cell
+        zoom = max(1, (cell - 30) // size)
+        enlarged = frames[size].resize((size * zoom, size * zoom), Image.NEAREST)
+        tile = Image.new("RGBA", (cell, cell), (11, 13, 16, 255))
+        tile.alpha_composite(
+            enlarged, ((cell - enlarged.width) // 2, (cell - enlarged.height) // 2)
+        )
+        sheet.alpha_composite(tile, (x, top))
+        draw.text(
+            (x + 10, top + cell - 24),
+            f"{size}px  x{zoom}",
+            font=body_font,
+            fill=(190, 196, 204, 255),
+        )
+    # actual-size strip: what the shell paints next to each other on dark
+    strip_y = top + cell + 12
+    strip = Image.new("RGBA", (width - pad * 2, strip_h), (11, 13, 16, 255))
+    cursor = 16
+    for size in sizes:
+        strip.alpha_composite(frames[size], (cursor, (strip_h - size) // 2))
+        cursor += size + 34
+    sheet.alpha_composite(strip, (pad, strip_y))
+    draw.text(
+        (pad + 16, strip_y + 8),
+        "actual size on dark: 48 / 64 / 128 / 256 px",
+        font=small_font,
+        fill=(150, 156, 164, 255),
+    )
+    target = os.path.join(APP_QA, "heron-icon-dark-zoom-v2.png")
+    sheet.convert("RGB").save(target)
+    print("wrote", target, sheet.size)
 
 
 def main():
@@ -357,21 +541,24 @@ def main():
         os.path.join(BRAND, "heron-icon-square-256.png")
     )
 
-    # ---- Windows app icon: dark tile + per-size optical master
+    # ---- Windows app icon + tray PNGs: transparent brand-coloured Heron
+    # Every frame gets the solid brand-colour treatment; the transparent
+    # 1024 px glyph renders above already are the optical masters and only the
+    # line weight differs between them.
     app_art = {
-        "normal": rasterise(wrap(bodies["heron-mark-dark.svg"]), "app-mark-normal"),
-        "bold": rasterise(wrap(recolour_dark(bodies["heron-mark-bold.svg"])), "app-mark-bold"),
+        "normal": solid_body(glyphs["heron-mark.svg"]),
+        "bold": solid_body(glyphs["heron-mark-bold.svg"]),
+        "small": solid_body(glyphs["heron-mark-small.svg"]),
     }
-    app_art["solid-bold"] = solid_silhouette(app_art["bold"])
     frames = {}
     for size in APP_ICO_SIZES:
-        kind, weight = APP_ICON_PLAN[size]
-        art = app_art[f"solid-{weight}"] if kind == "solid" else app_art[weight]
-        boost = APP_LINE_BOOST[size] if kind == "line" else 1.0
-        frames[size] = compose_app_frame(art, size, boost=boost)
+        art = app_art[APP_ICON_PLAN[size]]
+        frames[size] = compose_app_frame(art, size, boost=APP_ALPHA_BOOST.get(size, 1.0))
         frames[size].save(os.path.join(BRAND, f"heron-app-{size}.png"))
     write_ico(frames, os.path.join(BRAND, "heron.ico"))
-    verify_ico(os.path.join(BRAND, "heron.ico"))
+    frames = verify_ico(os.path.join(BRAND, "heron.ico"))
+    write_app_qa_sheet(frames)
+    write_app_dark_zoom_sheet(frames)
 
     # ---- web copies
     for name in ("heron-mark.svg", "heron-logo.svg"):

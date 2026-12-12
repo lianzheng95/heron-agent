@@ -270,10 +270,8 @@ export function MonitorsModal({
       <div className="modal monitors-modal">
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">关注任务</div>
-            <h2>关注任务</h2>
-            <p className="modal-sub">每个任务独立启停，状态会保留；来源只是底层连接，不需要单独维护。</p>
-          </div>
+                        <h2>关注任务</h2>
+                      </div>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
             <ModalIcon name="close" />
           </button>

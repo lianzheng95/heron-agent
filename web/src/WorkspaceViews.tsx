@@ -346,7 +346,7 @@ export function SearchWorkspace({
           <p className="view-sub">
             {results.query
               ? `“${results.query}” 的对话、结果、收件箱和办公套件`
-              : "在顶部搜索框输入关键词，同时搜索对话、结果、收件箱和办公套件。"}
+              : "搜索对话、结果与办公文档。"}
           </p>
         </div>
       </header>
@@ -700,7 +700,7 @@ export function SavedWorkspace({
         <div>
           <h1>收藏</h1>
           <p className="view-sub">
-            你在对话中收藏的任意消息（包括任务推送到对话中的执行结果）都会汇集于此，点击即可直接跳回原对话上下文。
+            对话中收藏的消息都会显示在这里。
           </p>
         </div>
         <div className="view-actions">
@@ -1110,8 +1110,8 @@ export function ResultsWorkspace({
           <h1>{effectiveMonitorFilter === "__standalone__" ? "定时与一次性任务" : "全部结果"}</h1>
           <p className="view-sub">
             {effectiveMonitorFilter === "__standalone__"
-              ? "对话直接派发的一次性任务与定时计划产出；每条都保留上游对话与计划来源标签。"
-              : "跨任务汇总视图：可点击任意来源标签回溯到上游任务、收件箱或对话。"}
+              ? "一次性任务与定时计划产出。"
+              : "所有任务结果，可回溯来源。"}
           </p>
         </div>
       </header>

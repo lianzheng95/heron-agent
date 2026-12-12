@@ -439,23 +439,6 @@ export function App() {
     pendingWorkspaceDir ||
     defaultWorkspace;
 
-  const inheritedLabel = useMemo(() => {
-    const autoId = chatSessionId ? activeSessionObj?.automationId : pendingAutomationId;
-    if (!autoId) return pendingAutomationLabel;
-    const mon = bootstrap?.state.monitors.find((m) => m.id === autoId);
-    if (mon) return `继承自任务 · ${mon.name}`;
-    const sch = bootstrap?.state.schedules.find((s) => s.id === autoId);
-    if (sch) return `继承自任务 · ${sch.name || sch.instruction.slice(0, 18)}`;
-    return pendingAutomationLabel;
-  }, [
-    chatSessionId,
-    activeSessionObj?.automationId,
-    pendingAutomationId,
-    pendingAutomationLabel,
-    bootstrap?.state.monitors,
-    bootstrap?.state.schedules,
-  ]);
-
   /**
    * The monitor/schedule this conversation belongs to. Used for a permanent
    * "返回任务" strip so a task conversation is never a one-way door.
@@ -1378,7 +1361,6 @@ export function App() {
                 workspaceDir={activeWorkspaceDir}
                 defaultWorkspace={defaultWorkspace}
                 recentWorkspaces={bootstrap.settings.recentWorkspaces}
-                workspaceInheritedLabel={inheritedLabel}
                 onWorkspaceChange={handleWorkspaceChange}
                 createdMonitors={
                   chatSessionId

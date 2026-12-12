@@ -7,21 +7,25 @@ export interface WorkspacePickerBarProps {
   value: string;
   defaultWorkspace: string;
   recentWorkspaces?: string[];
-  inheritedLabel?: string;
-  compact?: boolean;
   onChange: (nextPath: string) => Promise<void> | void;
+}
+
+/** Minimal single-stroke folder glyph so the selector reads as a quiet control. */
+function FolderGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinejoin="round" aria-hidden>
+      <path d="M1.8 4.2c0-.5.4-.9.9-.9h3l1.3 1.4h5.3c.5 0 .9.4.9.9v6.2c0 .5-.4.9-.9.9H2.7c-.5 0-.9-.4-.9-.9z" />
+    </svg>
+  );
 }
 
 export function WorkspacePickerBar({
   value,
   defaultWorkspace,
   recentWorkspaces = [],
-  inheritedLabel,
-  compact = false,
   onChange,
 }: WorkspacePickerBarProps) {
   const effectivePath = value || defaultWorkspace || "";
-  const isDefault = Boolean(defaultWorkspace && effectivePath === defaultWorkspace);
   const [menuOpen, setMenuOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browseData, setBrowseData] = useState<DirectoryBrowseResult | null>(null);
@@ -29,7 +33,6 @@ export function WorkspacePickerBar({
   const [customPath, setCustomPath] = useState(effectivePath);
   const [newSubdir, setNewSubdir] = useState("");
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -93,25 +96,6 @@ export function WorkspacePickerBar({
     void loadBrowse(effectivePath || undefined);
   };
 
-  const handleOpenInExplorer = async () => {
-    if (!effectivePath) return;
-    if (window.heronDesktop?.openPath) {
-      try {
-        await window.heronDesktop.openPath(effectivePath);
-        return;
-      } catch {
-        // fall through to clipboard copy
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(effectivePath);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // ignore clipboard error
-    }
-  };
-
   const createSubfolderAndSelect = async () => {
     const clean = newSubdir.trim().replace(/[<>:"|?*]/g, "");
     if (!clean || !browseData?.current) return;
@@ -125,174 +109,79 @@ export function WorkspacePickerBar({
   ).slice(0, 6);
 
   return (
-    <div className={`ws-picker-bar ${compact ? "is-compact" : ""}`} ref={wrapRef}>
-      {compact ? (
-        <>
-          {/* Compact inline chip: the composer's top-left context selector. No outer box. */}
+    <div className="ws-picker-bar is-compact" ref={wrapRef}>
+          {/* Compact workspace switch: one quiet chip above the composer. */}
           <button
             type="button"
             className={`ws-inline-trigger ${menuOpen ? "is-open" : ""}`}
             onClick={() => setMenuOpen((prev) => !prev)}
-            aria-haspopup="dialog"
+            aria-haspopup="menu"
             aria-expanded={menuOpen}
-            title={`当前会话工作区：${effectivePath || "默认工作区"}（点击切换）`}
+            title={effectivePath || "默认工作区"}
           >
             <span className="ws-inline-ico" aria-hidden>
-              📁
+              <FolderGlyph />
             </span>
             <span className="ws-inline-name">{folderBasename(effectivePath) || "默认工作区"}</span>
-            {isDefault && <span className="ws-inline-tag">默认</span>}
-            {!isDefault && inheritedLabel && <span className="ws-inline-tag accent">{inheritedLabel}</span>}
             <span className="ws-inline-caret" aria-hidden>
               ▾
             </span>
           </button>
 
           {menuOpen && (
-            <div className="ws-inline-popover" role="dialog" aria-label="切换会话工作区">
-              <div className="ws-inline-current" title={effectivePath}>
-                {effectivePath || "默认工作区"}
-              </div>
-              {defaultWorkspace && (
+            <div className="ws-inline-popover" role="menu" aria-label="选择工作区目录">
+              {effectivePath && (
                 <button
                   type="button"
-                  className={`ws-popover-item ${effectivePath === defaultWorkspace ? "active" : ""}`}
+                  role="menuitemradio"
+                  aria-checked="true"
+                  className="ws-inline-item is-active"
+                  title={effectivePath}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <span className="ws-inline-item-name">{folderBasename(effectivePath)}</span>
+                  <span className="ws-inline-check" aria-hidden>
+                    ✓
+                  </span>
+                </button>
+              )}
+              {defaultWorkspace && effectivePath !== defaultWorkspace && (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked="false"
+                  className="ws-inline-item"
+                  title={defaultWorkspace}
                   onClick={() => void applyPath(defaultWorkspace, true)}
                 >
-                  <span className="ws-popover-ico">🏠</span>
-                  <span className="ws-popover-main">
-                    <strong>默认工作区（{folderBasename(defaultWorkspace)}）</strong>
-                    <small>{defaultWorkspace}</small>
-                  </span>
-                  {effectivePath === defaultWorkspace && <span className="ws-check">✓</span>}
+                  <span className="ws-inline-item-name">默认工作区</span>
                 </button>
               )}
-              {uniqueRecents.length > 0 && (
-                <>
-                  <div className="ws-popover-subhead">最近使用</div>
-                  {uniqueRecents.map((dir) => (
-                    <button
-                      type="button"
-                      key={dir}
-                      className="ws-popover-item"
-                      onClick={() => void applyPath(dir, true)}
-                    >
-                      <span className="ws-popover-ico">📁</span>
-                      <span className="ws-popover-main">
-                        <strong>{folderBasename(dir)}</strong>
-                        <small>{dir}</small>
-                      </span>
-                    </button>
-                  ))}
-                </>
-              )}
+              {uniqueRecents.map((dir) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked="false"
+                  key={dir}
+                  className="ws-inline-item"
+                  title={dir}
+                  onClick={() => void applyPath(dir, true)}
+                >
+                  <span className="ws-inline-item-name">{folderBasename(dir)}</span>
+                </button>
+              ))}
               <div className="ws-inline-divider" role="separator" />
-              <button type="button" className="ws-inline-action" onClick={() => void handleBrowseNativeOrModal()}>
-                <span aria-hidden>📂</span> 浏览并切换本地文件夹…
-              </button>
-              {effectivePath && (
-                <button type="button" className="ws-inline-action" onClick={() => void handleOpenInExplorer()}>
-                  <span aria-hidden>{window.heronDesktop?.openPath ? "↗" : "⧉"}</span>{" "}
-                  {copied ? "已复制路径" : window.heronDesktop?.openPath ? "在资源管理器中打开" : "复制完整路径"}
-                </button>
-              )}
-              {error && <div className="ws-popover-error">{error}</div>}
-            </div>
-          )}
-        </>
-      ) : (
-        <>
-          <div className="ws-picker-left">
-            <button
-              type="button"
-              className="ws-picker-trigger"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              title={`当前会话工作区：${effectivePath || "默认工作区"}\n点击切换或浏览本地文件夹`}
-            >
-              <span className="ws-picker-ico" aria-hidden>📁</span>
-              <span className="ws-picker-label">工作区：</span>
-              <strong className="ws-picker-name">{folderBasename(effectivePath)}</strong>
-              {isDefault && <span className="ws-picker-tag">默认</span>}
-              {!isDefault && inheritedLabel && <span className="ws-picker-tag accent">{inheritedLabel}</span>}
-              <span className="ws-picker-caret" aria-hidden>▾</span>
-            </button>
-            <span className="ws-picker-path" title={effectivePath}>
-              {effectivePath}
-            </span>
-          </div>
-
-          <div className="ws-picker-right">
-            <button
-              type="button"
-              className="ws-picker-action"
-              onClick={() => void handleBrowseNativeOrModal()}
-              title="选择本地工作区文件夹"
-            >
-              切换目录
-            </button>
-            {effectivePath && (
               <button
                 type="button"
-                className="ws-picker-action muted"
-                onClick={() => void handleOpenInExplorer()}
-                title={window.heronDesktop?.openPath ? "在系统资源管理器中打开" : "复制完整工作区路径"}
+                role="menuitem"
+                className="ws-inline-add"
+                onClick={() => void handleBrowseNativeOrModal()}
               >
-                {copied ? "已复制路径" : window.heronDesktop?.openPath ? "打开文件夹" : "复制路径"}
+                ＋ 添加工作区…
               </button>
-            )}
-          </div>
-
-          {menuOpen && (
-            <div className="ws-picker-popover" role="dialog" aria-label="选择会话工作区">
-              <div className="ws-popover-head">切换当前会话工作区</div>
-              {defaultWorkspace && (
-                <button
-                  type="button"
-                  className={`ws-popover-item ${effectivePath === defaultWorkspace ? "active" : ""}`}
-                  onClick={() => void applyPath(defaultWorkspace, true)}
-                >
-                  <span className="ws-popover-ico">🏠</span>
-                  <span className="ws-popover-main">
-                    <strong>默认工作区（{folderBasename(defaultWorkspace)}）</strong>
-                    <small>{defaultWorkspace}</small>
-                  </span>
-                  {effectivePath === defaultWorkspace && <span className="ws-check">✓</span>}
-                </button>
-              )}
-              {uniqueRecents.length > 0 && (
-                <>
-                  <div className="ws-popover-subhead">最近使用</div>
-                  {uniqueRecents.map((dir) => (
-                    <button
-                      type="button"
-                      key={dir}
-                      className="ws-popover-item"
-                      onClick={() => void applyPath(dir, true)}
-                    >
-                      <span className="ws-popover-ico">📁</span>
-                      <span className="ws-popover-main">
-                        <strong>{folderBasename(dir)}</strong>
-                        <small>{dir}</small>
-                      </span>
-                    </button>
-                  ))}
-                </>
-              )}
-              <div className="ws-popover-foot">
-                <button
-                  type="button"
-                  className="primary-btn small"
-                  onClick={() => void handleBrowseNativeOrModal()}
-                >
-                  浏览本地文件夹…
-                </button>
-              </div>
               {error && <div className="ws-popover-error">{error}</div>}
             </div>
           )}
-        </>
-      )}
-
       {browserOpen && (
         <div className="modal-backdrop" onClick={() => setBrowserOpen(false)} role="presentation">
           <div
@@ -304,10 +193,9 @@ export function WorkspacePickerBar({
           >
             <div className="modal-head">
               <div>
-                <div className="modal-kicker">WORKSPACE DIRECTORY</div>
-                <h2>选择会话工作区文件夹</h2>
+                                <h2>选择会话工作区文件夹</h2>
                 <p className="modal-sub">
-                  Agent 的文件读写工具（list_files / read_file / write_file）将严格限定在所选工作区内。
+                  文件读写将限定在此目录。
                 </p>
               </div>
               <button type="button" className="icon-btn" onClick={() => setBrowserOpen(false)} aria-label="关闭">

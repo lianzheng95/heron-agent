@@ -187,7 +187,6 @@ export interface ConversationSurfaceProps {
   workspaceDir: string;
   defaultWorkspace: string;
   recentWorkspaces?: string[];
-  workspaceInheritedLabel?: string;
   onWorkspaceChange: (nextDir: string) => Promise<void> | void;
   mentions?: ChatEntityRef[];
   slashCommands?: SlashCommandSpec[];
@@ -230,7 +229,6 @@ export function ConversationSurface({
   workspaceDir,
   defaultWorkspace,
   recentWorkspaces,
-  workspaceInheritedLabel,
   onWorkspaceChange,
   mentions = [],
   slashCommands = [],
@@ -725,32 +723,31 @@ export function ConversationSurface({
           </div>
         )}
 
+        {/* The workspace picker is its own thin row above the message box: it is
+            a directory switch, not part of the conversation input. */}
+        <div className="composer-workspace-line">
+          <WorkspacePickerBar
+            value={workspaceDir}
+            defaultWorkspace={defaultWorkspace}
+            recentWorkspaces={recentWorkspaces}
+            onChange={onWorkspaceChange}
+          />
+          {suggestion && !input && (
+            <button
+              type="button"
+              className="composer-suggest"
+              title="按 Tab 接受这条建议"
+              onClick={() => {
+                setInput(suggestion);
+                inputRef.current?.focus();
+              }}
+            >
+              Tab · {suggestion}
+            </button>
+          )}
+        </div>
+
         <div className={`composer ${streaming ? "is-busy" : ""}`}>
-          {/* DeepSeek-style context row: the current workspace is one quiet inline chip,
-              everything else lives in its popover instead of a boxed toolbar. */}
-          <div className="composer-context-line">
-            <WorkspacePickerBar
-              compact
-              value={workspaceDir}
-              defaultWorkspace={defaultWorkspace}
-              recentWorkspaces={recentWorkspaces}
-              inheritedLabel={workspaceInheritedLabel}
-              onChange={onWorkspaceChange}
-            />
-            {suggestion && !input && (
-              <button
-                type="button"
-                className="composer-suggest"
-                title="按 Tab 接受这条建议"
-                onClick={() => {
-                  setInput(suggestion);
-                  inputRef.current?.focus();
-                }}
-              >
-                Tab · {suggestion}
-              </button>
-            )}
-          </div>
           <textarea
             ref={inputRef}
             value={input}

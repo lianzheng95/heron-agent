@@ -205,7 +205,6 @@ function TravelForm({ onCreate, busy }: { onCreate: (pluginId: string, body: Rec
       <section className="life-card">
         <header>
           <div>
-            <span className="life-card-kicker">FLIGHT & HOTEL</span>
             <h3>机票 / 酒店查价提醒</h3>
           </div>
           <span className="life-badge warn">每日提醒</span>
@@ -265,7 +264,6 @@ function TravelForm({ onCreate, busy }: { onCreate: (pluginId: string, body: Rec
       <section className="life-card">
         <header>
           <div>
-            <span className="life-card-kicker">RAIL 12306</span>
             <h3>火车票余票订阅</h3>
           </div>
           <span className="life-badge ok">实时查询</span>
@@ -332,7 +330,6 @@ function FoodForm({ onCreate, busy }: { onCreate: (pluginId: string, body: Recor
     <section className="life-card">
       <header>
         <div>
-          <span className="life-card-kicker">MEAL REMINDER</span>
           <h3>到点吃饭提醒</h3>
         </div>
         <span className="life-badge warn">官方接力</span>
@@ -401,7 +398,6 @@ function ShoppingForm({ onCreate, busy }: { onCreate: (pluginId: string, body: R
     <section className="life-card">
       <header>
         <div>
-          <span className="life-card-kicker">PRICE WATCH</span>
           <h3>商品降价订阅</h3>
         </div>
         <span className="life-badge ok">API / 接力</span>
@@ -475,7 +471,6 @@ function JobsForm({ onCreate, busy }: { onCreate: (pluginId: string, body: Recor
     <section className="life-card">
       <header>
         <div>
-          <span className="life-card-kicker">JOB WATCH</span>
           <h3>职位订阅</h3>
         </div>
         <span className="life-badge ok">公开源 / 接力</span>
@@ -641,8 +636,7 @@ export function LifeWorkspace({
     <section className="life-workspace" aria-label="生活订阅">
       <header className="life-head">
         <div>
-          <span className="life-kicker">LIFE OS</span>
-          <h2>生活订阅</h2>
+                    <h2>生活订阅</h2>
         </div>
         <button type="button" className="ghost-btn" onClick={onOpenPlugins}>
           管理插件与凭据
@@ -659,7 +653,6 @@ export function LifeWorkspace({
           >
             <span aria-hidden>{entry.icon}</span>
             <span>
-              <small>{entry.kicker}</small>
               {entry.label}
             </span>
             <em>{sources.filter((source) => entry.sourceTypes.includes(source.type)).length}</em>

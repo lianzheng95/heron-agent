@@ -594,7 +594,6 @@ export function AutomationWorkspace({
               value={workspaceDir}
               defaultWorkspace={defaultWorkspace}
               recentWorkspaces={recentWorkspaces}
-              compact
               onChange={setWorkspaceDir}
             />
           </div>
