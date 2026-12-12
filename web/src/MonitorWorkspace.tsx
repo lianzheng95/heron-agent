@@ -275,7 +275,6 @@ export function MonitorWorkspace({
         {results.length === 0 && (
           <div className="thread-empty">
             <p>还没有结果。</p>
-            <p className="view-muted">有新内容时会按批次处理，一批几条、大概花多少钱，都能在设置里看到。</p>
           </div>
         )}
         {results.length > 0 && filtered.length === 0 && (
@@ -438,7 +437,7 @@ export function MonitorWorkspace({
                   <div className="thread-related">
                     {!related[task.id] && <p className="view-muted">正在查找…</p>}
                     {related[task.id]?.length === 0 && (
-                      <p className="view-muted">没有找到相关的历史结果。相关的判断维度：同一篇内容、相似标题。</p>
+                      <p className="view-muted">没有找到相关的历史结果。</p>
                     )}
                     {related[task.id]?.map((item) => (
                       <div key={item.id} className="related-item">

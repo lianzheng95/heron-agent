@@ -374,7 +374,7 @@ function PluginCard({
       const next = await updatePlugin(plugin.id, { config: patch });
       onChanged(next);
       setDraft(draftFor(next));
-      flash(true, `已保存配置（${dirty.length} 项），下一条消息和下一次轮询就生效。`);
+      flash(true, `已保存配置（${dirty.length} 项）。`);
       refresh();
     });
 
@@ -382,7 +382,7 @@ function PluginCard({
     run("toggle", async () => {
       const next = await updatePlugin(plugin.id, { enabled: !plugin.enabled });
       onChanged(next);
-      flash(true, next.enabled ? "已启用，这个插件的能力现在可用。" : "已停用，它的来源和工具会一起停下。");
+      flash(true, next.enabled ? "已启用。" : "已停用。");
       refresh();
     });
 
@@ -429,9 +429,7 @@ function PluginCard({
       setSourceName("");
       flash(
         true,
-        result.endpoint
-          ? "来源已添加。把下面的回调地址填到对方平台的事件订阅里即可接收。"
-          : "来源已添加，下一轮轮询就会开始抓取。",
+        result.endpoint ? "来源已添加。" : "来源已添加，下一轮轮询就会开始抓取。",
       );
       await reload();
       refresh();
@@ -736,7 +734,7 @@ function PluginCard({
             </button>
           </div>
           <code>{endpoint}</code>
-          <small>把它填到对方平台的事件订阅 / Webhook 配置里；这是本机服务对外可达的地址。</small>
+          <small>填到对方平台的 Webhook 配置里。</small>
         </div>
       )}
 
@@ -847,9 +845,6 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
       <header className="view-head">
         <div>
           <h1>插件</h1>
-          <p className="view-sub">
-            每个插件是一块可热插拔的能力：打开即生效，改配置不用重启；关掉后它的来源和工具会一起停下。
-          </p>
         </div>
         <div className="view-actions">
           <button

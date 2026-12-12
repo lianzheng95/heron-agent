@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   activateApiConnection,
   deleteApiConnection,
-  discoverOllamaModels,
   exportIdentity,
   importIdentity,
   runBackup,
@@ -16,6 +15,11 @@ import { relativeTime } from "./shared/format";
 import type { ApiConnectionView, Bootstrap, CustomProviderConfig, ProfileProbeStatus } from "./types";
 import { WorkspacePickerBar } from "./WorkspacePickerBar";
 import { PetAvatarStudio } from "./PetAvatarStudio";
+
+/** The built-in local runtime is provisioned server-side; users only manage external API-key providers. */
+function userSelectableProviders(providers: Bootstrap["settings"]["providers"]) {
+  return providers.filter((item) => item.isCustom || !item.keyless);
+}
 
 function ProfileProbeSettings({ status, refresh }: { status?: ProfileProbeStatus; refresh: () => void }) {
   const enabled = status?.enabled !== false;
@@ -44,8 +48,8 @@ function ProfileProbeSettings({ status, refresh }: { status?: ProfileProbeStatus
   return (
     <section className="settings-block">
       <div className="settings-block-head">
-        <strong>对话渐进画像询问（Profile Probe）</strong>
-        <small>每隔 K 轮对话附带一个轻量三选一问题完善你的偏好；完整长期画像与四层记忆在「双引擎自进化 → 四层记忆与个人画像」中集中维护。</small>
+        <strong>渐进画像询问</strong>
+        <small>每 K 轮对话附带一个三选一问题。</small>
       </div>
       <div className="settings-row">
         <label>启用询问</label>
@@ -126,11 +130,12 @@ export function SettingsModal({
   embedded?: boolean;
   focus?: string;
 }) {
-  const [demoMode, setDemoMode] = useState(Boolean(bootstrap.settings.demoMode));
-  const [bgProvider, setBgProvider] = useState(bootstrap.settings.backgroundProvider ?? "");
+  const providers = userSelectableProviders(bootstrap.settings.providers);
+  const [bgProvider, setBgProvider] = useState(() => {
+    const saved = bootstrap.settings.backgroundProvider ?? "";
+    return providers.some((item) => item.id === saved) ? saved : "";
+  });
   const [bgModel, setBgModel] = useState(bootstrap.settings.backgroundModel ?? "");
-  const [ollamaUrl, setOllamaUrl] = useState(bootstrap.settings.ollamaBaseUrl || "http://127.0.0.1:11434");
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [customProviders, setCustomProviders] = useState<CustomProviderConfig[]>(
     bootstrap.settings.customProviders ?? [],
   );
@@ -219,29 +224,11 @@ export function SettingsModal({
     window.setTimeout(() => setNotice(null), 4000);
   };
 
-  const connProviders = bootstrap.settings.providers;
+  const connProviders = providers;
   const connProviderInfo = connProviders.find((item) => item.id === connProvider);
-  const connModelOptions =
-    connProvider === "ollama" && ollamaModels.length > 0 ? ollamaModels : connProviderInfo?.models ?? [];
+  const connModelOptions = connProviderInfo?.models ?? [];
   const connEditConnection = connEditId ? connections.find((item) => item.id === connEditId) : undefined;
-  const bgProviderInfo = bootstrap.settings.providers.find((item) => item.id === bgProvider);
-
-  const handleProbeOllama = async () => {
-    setBusy(true);
-    try {
-      const res = await discoverOllamaModels(ollamaUrl);
-      if (!res.reachable) {
-        flash(`无法连接本地 Ollama（${res.baseUrl}）`, true);
-      } else {
-        setOllamaModels(res.models);
-        flash(`已嗅探到 ${res.models.length} 个本地 Ollama 模型，可在「API 连接」里作为模型候选`);
-      }
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "嗅探失败", true);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const bgProviderInfo = connProviders.find((item) => item.id === bgProvider);
 
   // ----------------------------------------------------- custom endpoints
 
@@ -282,7 +269,7 @@ export function SettingsModal({
       setCpDraft({ id: "", label: "", baseUrl: "", apiKey: "", modelsText: "" });
       setNewCpOpen(false);
       refresh();
-      flash(`已添加自定义端点「${label}」并注册为 API 连接，将在下一轮对话生效`);
+      flash(`已添加「${label}」，下一轮对话生效`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "添加自定义端点失败";
       setConnError(message);
@@ -327,9 +314,9 @@ export function SettingsModal({
     const fallbackProvider =
       activeConnection && connProviders.some((item) => item.id === activeConnection.provider)
         ? activeConnection.provider
-        : connProviders[0]?.id ?? bootstrap.settings.provider;
+        : connProviders[0]?.id ?? "";
     const info = connProviders.find((item) => item.id === fallbackProvider);
-    const options = fallbackProvider === "ollama" && ollamaModels.length > 0 ? ollamaModels : info?.models ?? [];
+    const options = info?.models ?? [];
     setConnEditId(undefined);
     setConnName("");
     setConnProvider(fallbackProvider);
@@ -360,7 +347,7 @@ export function SettingsModal({
   const handleConnectionProviderChange = (nextId: string) => {
     setConnProvider(nextId);
     const info = connProviders.find((item) => item.id === nextId);
-    const options = nextId === "ollama" && ollamaModels.length > 0 ? ollamaModels : info?.models ?? [];
+    const options = info?.models ?? [];
     setConnModel(options[0] ?? "");
   };
 
@@ -379,15 +366,6 @@ export function SettingsModal({
     setConnBusy("form");
     setConnError("");
     try {
-      // The Ollama address is a setting, so persist it before the connection
-      // snapshot is built from it.
-      if (
-        connProvider === "ollama" &&
-        ollamaUrl.trim() &&
-        ollamaUrl.trim() !== (bootstrap.settings.ollamaBaseUrl ?? "")
-      ) {
-        await saveSettings({ ollamaBaseUrl: ollamaUrl.trim() });
-      }
       await saveApiConnection({
         ...(connEditId ? { id: connEditId } : {}),
         name: connName.trim() || info.label,
@@ -398,7 +376,7 @@ export function SettingsModal({
       });
       closeConnectionForm();
       refresh();
-      flash("已保存，将在下一轮对话生效");
+      flash("已保存，下一轮对话生效");
     } catch (err) {
       setConnError(err instanceof Error ? err.message : "保存 API 连接失败");
     } finally {
@@ -413,7 +391,7 @@ export function SettingsModal({
     try {
       await activateApiConnection(conn.id);
       refresh();
-      flash(`已切换，将在下一轮对话生效（当前：${conn.name}）`);
+      flash(`已切换为「${conn.name}」，下一轮对话生效`);
     } catch (err) {
       setConnError(err instanceof Error ? err.message : "切换 API 连接失败");
     } finally {
@@ -484,10 +462,8 @@ export function SettingsModal({
     try {
       // Provider/model/apiKey now live in the API-connections registry above.
       await saveSettings({
-        demoMode,
         backgroundProvider: bgProvider || "",
         backgroundModel: bgModel || "",
-        ollamaBaseUrl: ollamaUrl,
         customProviders,
         defaultWorkspace: defaultWorkspace || undefined,
       });
@@ -499,7 +475,7 @@ export function SettingsModal({
         dailyCostCapUsd: Math.max(0, Number(dailyCostCapUsd) || 0),
       });
       refresh();
-      flash("✓ 设置已保存并立即生效！");
+      flash("设置已保存");
       if (!embedded) onClose();
     } catch (err) {
       flash(err instanceof Error ? err.message : "保存失败", true);
@@ -519,7 +495,7 @@ export function SettingsModal({
             <div className="modal-kicker">USER CONFIGURATION</div>
             <h2>用户配置</h2>
             <p className="modal-sub">
-              当前用户 <strong>{username}</strong>（全部数据保存在 `workspace/{username}/`）。API 连接、工作区、桌宠与运行护栏统一在此配置；连接切换只写入设置，下一轮对话调用模型时生效。
+              当前用户 <strong>{username}</strong>，数据保存在 workspace/{username}/。
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -561,7 +537,7 @@ export function SettingsModal({
                 <span className="settings-nav-avatar">{(username || "?").slice(0, 1).toUpperCase()}</span>
                 <div>
                   <strong>{username}</strong>
-                  <small>{bootstrap.settings.demoMode ? "演示模式" : `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`}</small>
+                  <small>{bootstrap.settings.providerLabel} · {bootstrap.settings.model}</small>
                 </div>
               </div>
             </nav>
@@ -577,10 +553,7 @@ export function SettingsModal({
                   {activeConnection ? ` · 当前使用「${activeConnection.name}」` : ""}
                 </span>
               </div>
-              <small>
-                注册多个模型 API 入口（内置服务商、本地 Ollama、自定义 OpenAI 兼容端点），随时一键切换。
-                切换只把设置写入本地，下一轮对话调用模型时生效，不会打断正在生成的回复。
-              </small>
+              <small>切换只写入设置，下一轮对话生效。</small>
             </div>
 
             {connError && <div className="api-conn-error">{connError}</div>}
@@ -588,10 +561,8 @@ export function SettingsModal({
             {connections.length === 0 ? (
               <div className="api-conn-empty">
                 <span>
-                  还没有注册任何 API 连接。
-                  {bootstrap.settings.demoMode
-                    ? "当前处于离线演示模式，不需要真实 API。"
-                    : `当前对话沿用旧配置：${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}。`}
+                  还没有注册任何 API 连接，当前对话沿用旧配置：{bootstrap.settings.providerLabel} ·{" "}
+                  {bootstrap.settings.model}。
                 </span>
               </div>
             ) : (
@@ -612,9 +583,7 @@ export function SettingsModal({
                         <code>{conn.model}</code>
                       </div>
                       {!conn.hasKey && (
-                        <div className="api-conn-warn">
-                          该连接尚未保存 API Key，激活后调用模型可能失败；点「编辑」即可补填。
-                        </div>
+                        <div className="api-conn-warn">尚未保存 API Key，调用模型可能失败。点「编辑」补填。</div>
                       )}
                     </div>
                     <div className="api-conn-actions">
@@ -658,13 +627,11 @@ export function SettingsModal({
                 >
                   ＋ 注册新 API 连接
                 </button>
-                <span className="settings-note">Key 只保存在本机凭据中，不会进入浏览器可读的设置快照。</span>
               </div>
             ) : (
               <div className="api-conn-form">
                 <div className="api-conn-form-head">
                   <strong>{connEditId ? "编辑 API 连接" : "注册新 API 连接"}</strong>
-                  <small>保存后自动设为当前连接，将在下一轮对话生效。</small>
                 </div>
                 <div className="auto-form-grid">
                   <label className="field">
@@ -681,7 +648,7 @@ export function SettingsModal({
                       {connProviders.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.label}
-                          {item.keyless ? "（免 Key）" : item.isCustom ? "（自定义端点）" : ""}
+                          {item.isCustom ? "（自定义端点）" : ""}
                         </option>
                       ))}
                     </select>
@@ -701,11 +668,6 @@ export function SettingsModal({
                         <option key={id} value={id} />
                       ))}
                     </datalist>
-                    <small>
-                      {connProviderInfo?.allowCustomModel
-                        ? "该服务商支持任意模型 ID，可直接输入最新模型。"
-                        : "请从推荐模型中选择。"}
-                    </small>
                   </label>
                   <label className="field">
                     <span>API Key</span>
@@ -714,19 +676,13 @@ export function SettingsModal({
                       value={connApiKey}
                       autoComplete="off"
                       onChange={(e) => setConnApiKey(e.target.value)}
-                      placeholder={
-                        connEditConnection?.hasKey
-                          ? "留空保持已保存的 Key"
-                          : connProviderInfo?.keyless
-                            ? "本地免 Key 服务可留空"
-                            : "输入该服务商的 API Key…"
-                      }
+                      placeholder={connEditConnection?.hasKey ? "留空保持已保存的 Key" : "输入 API Key"}
                     />
                   </label>
                 </div>
                 {connEditConnection?.hasKey && (
                   <div className="api-conn-keyhint">
-                    <span className="settings-note">已保存 Key：填写新 Key 将覆盖，留空保持不变。</span>
+                    <span className="settings-note">填写新 Key 会覆盖，留空不变。</span>
                     <button
                       type="button"
                       className="text-btn danger"
@@ -762,32 +718,12 @@ export function SettingsModal({
           {/* 2. Primary & Background Model Routing */}
           <section className="settings-block settings-wide" id="settings-model">
             <div className="settings-block-head">
-              <strong>多模型路由（当前 API 连接 + 后台轻量模型槽位）</strong>
-              <small>
-                主力对话使用上方「API 连接」中激活的入口；此处只读展示，避免两套激活入口互相覆盖。后台轻量模型、Ollama
-                地址与自定义端点仍在此维护。
-              </small>
+              <strong>模型路由</strong>
+              <small>主力对话使用当前 API 连接；后台任务可单独指定轻量模型。</small>
             </div>
 
             <div className="settings-split">
             <div className="settings-col">
-            <div className="settings-row">
-              <label>离线演示模式</label>
-              <div className="settings-actions">
-                <button
-                  type="button"
-                  className={`toggle ${demoMode ? "on" : ""}`}
-                  aria-pressed={demoMode}
-                  onClick={() => setDemoMode((v) => !v)}
-                >
-                  <span />
-                </button>
-                <span className="settings-note">
-                  {demoMode ? "已开启：无需消耗 API Token，使用内置演示回复" : "关闭：使用真实大模型推理"}
-                </span>
-              </div>
-            </div>
-
             <div className="settings-row">
               <label>当前 API 连接</label>
               <div className="settings-actions api-conn-current">
@@ -814,28 +750,6 @@ export function SettingsModal({
               </div>
             </div>
 
-            <div className="settings-row">
-              <label>Ollama 地址</label>
-              <div className="ws-browser-path-row" style={{ flex: 1 }}>
-                <input
-                  value={ollamaUrl}
-                  onChange={(e) => setOllamaUrl(e.target.value)}
-                  placeholder="http://127.0.0.1:11434"
-                />
-                <button
-                  type="button"
-                  className="secondary-btn small"
-                  disabled={busy}
-                  onClick={() => void handleProbeOllama()}
-                >
-                  嗅探本地模型
-                </button>
-              </div>
-            </div>
-            <div className="settings-note" style={{ marginTop: -4 }}>
-              该地址供「API 连接」中选择 Ollama 服务商时使用；在连接表单里保存 Ollama 连接会一并保存此处地址。
-            </div>
-
             </div>
 
             <div className="settings-col">
@@ -847,12 +761,12 @@ export function SettingsModal({
                   onChange={(e) => {
                     const nextBg = e.target.value;
                     setBgProvider(nextBg);
-                    const info = bootstrap.settings.providers.find((p) => p.id === nextBg);
+                    const info = connProviders.find((p) => p.id === nextBg);
                     setBgModel(info?.models[0] ?? "");
                   }}
                 >
                   <option value="">跟随主力模型（默认）</option>
-                  {bootstrap.settings.providers.map((item) => (
+                  {connProviders.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.label}
                     </option>
@@ -879,9 +793,7 @@ export function SettingsModal({
             {/* Custom OpenAI-Compatible Endpoints */}
             <div style={{ marginTop: 10 }}>
               <div className="auto-field-head">
-                <span className="settings-note">
-                  自定义 OpenAI 兼容端点（vLLM / LM Studio / SiliconFlow / 企业网关）· 保存后自动注册为 API 连接
-                </span>
+                <span className="settings-note">自定义 OpenAI 兼容端点</span>
                 <button type="button" className="text-btn" onClick={() => setNewCpOpen((v) => !v)}>
                   {newCpOpen ? "收起" : "＋ 添加自定义端点"}
                 </button>
@@ -889,7 +801,7 @@ export function SettingsModal({
               {customProviders.length > 0 && (
                 <div className="evo-commit-list" style={{ marginTop: 8 }}>
                   {customProviders.map((cp) => {
-                    const endpointHasKey = bootstrap.settings.providers.find((p) => p.id === cp.id)?.hasKey ?? false;
+                    const endpointHasKey = connProviders.find((p) => p.id === cp.id)?.hasKey ?? false;
                     return (
                       <div key={cp.id} className="evo-commit-row">
                         <div>
@@ -946,7 +858,7 @@ export function SettingsModal({
                       type="password"
                       value={cpDraft.apiKey}
                       onChange={(e) => setCpDraft({ ...cpDraft, apiKey: e.target.value })}
-                      placeholder="API Key（本地服务可留空）"
+                      placeholder="API Key（可留空）"
                     />
                   </div>
                   <input
@@ -963,7 +875,6 @@ export function SettingsModal({
                     >
                       {connBusy === "endpoint" ? "保存中…" : "保存端点并注册连接"}
                     </button>
-                    <span className="settings-note">会先保存端点，再以第一个模型创建并启用 API 连接。</span>
                   </div>
                 </div>
               )}
@@ -976,7 +887,6 @@ export function SettingsModal({
           <section className="settings-block" id="settings-identity">
             <div className="settings-block-head">
               <strong>默认工作区与主人身份</strong>
-              <small>普通新建对话默认挂载此固定目录；在指定自动化任务下新建对话会自动继承任务目录。</small>
             </div>
             <div className="field">
               <span>默认会话工作区目录</span>
@@ -1044,7 +954,6 @@ export function SettingsModal({
           <section className="settings-block" id="settings-runtime">
             <div className="settings-block-head">
               <strong>全局调度护栏与数据备份</strong>
-              <small>飞书等外部通道凭据已统一收敛至「插件与信息源」中心维护。</small>
             </div>
             <div className="settings-row">
               <label>后台总开关</label>
@@ -1107,7 +1016,7 @@ export function SettingsModal({
 
         <div className="modal-foot settings-foot">
           <span className="settings-note">
-            API 连接、自定义端点与画像/桌宠即时生效；工作区、身份、后台模型与调度护栏需点击下方保存。
+            即时生效：API 连接、自定义端点、画像、桌宠；其余设置需保存。
           </span>
           <div className="spacer" />
           {!embedded && (

@@ -42,7 +42,7 @@ export function UsersView({
         <div>
           <h1>切换用户</h1>
           <p className="view-sub">
-            每个用户的全部信息都保存在独立文件夹 <code>{workspaceRoot ? `${workspaceRoot}\\<用户名>` : "workspace/<用户名>"}</code> 中，下次启动自动打开最后使用的用户。
+            数据目录：<code>{workspaceRoot ? `${workspaceRoot}\\<用户名>` : "workspace/<用户名>"}</code>
           </p>
         </div>
         <div className="view-actions">

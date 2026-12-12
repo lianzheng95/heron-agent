@@ -191,7 +191,7 @@ function OutlineField({
         maxLength={40_000}
         placeholder={outlinePlaceholder(kind)}
       />
-      <small>支持 `##` 分节和 `-` 列表；生成后可在 Office / 浏览器中继续编辑。</small>
+      <small>支持 ## 分节与 - 列表。</small>
     </label>
   );
 }
@@ -222,7 +222,6 @@ function Modal({
       >
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">HERON WORKBENCH</div>
             <h2>{title}</h2>
             {subtitle && <p className="modal-sub">{subtitle}</p>}
           </div>
@@ -298,7 +297,7 @@ function ScenarioFormModal({
   return (
     <Modal
       title={title ?? (initial ? "工作台设置" : "创建专属工作台")}
-      subtitle={subtitle ?? (initial ? "调整名称、工作要求和启用技能；已创建的产物不会受影响。" : "选一个专业场景作为起点，再补充你的工作要求和常用技能。")}
+      subtitle={subtitle ?? (initial ? "调整名称、要求与技能。" : "选场景，补充名称、要求与技能。")}
       onClose={onClose}
       wide
       footer={
@@ -433,7 +432,7 @@ function ArtifactBuilderModal({
   return (
     <Modal
       title="新建产物"
-      subtitle={`在「${workbench.name}」画布上生成一份可下载、可继续编辑的交付物。`}
+      subtitle={`生成「${workbench.name}」下可下载、可继续编辑的交付物。`}
       onClose={onClose}
       wide
       footer={
@@ -479,7 +478,7 @@ function ArtifactBuilderModal({
             maxLength={200_000}
             placeholder={"指标,数值,说明\n营收,1158 亿美元,同比 +94%\n毛利率,74.9%,非 GAAP"}
           />
-          <small>CSV / Excel 会保留表头样式、列宽和冻结首行；最多 5000 行。</small>
+          <small>保留表头样式与冻结首行；最多 5000 行。</small>
         </label>
       ) : (
         <OutlineField kind={kind} value={outline} onChange={setOutline} />
@@ -624,7 +623,7 @@ function ArtifactPreviewModal({
             <div className="wb-office-placeholder">
               <span>{info.icon}</span>
               <h3>{info.label}</h3>
-              <p>Office 文件已生成，下载后即可用 Word / PowerPoint 打开并继续编辑。</p>
+              <p>已生成，下载后用 Office 打开即可。</p>
               <button type="button" className="primary-btn" onClick={download}>
                 下载并打开
               </button>
@@ -657,7 +656,7 @@ function SaveMarkdownModal({
   return (
     <Modal
       title="把这段回复保存为产物"
-      subtitle="工作台对话里的内容可以直接落到右侧交付物区。"
+      subtitle="保存到右侧交付物区。"
       onClose={onClose}
       footer={
         <>
@@ -899,7 +898,7 @@ function WorkbenchChat({
             <div className="wb-chat-head">
               <div>
                 <h3>专属专家工作台会话</h3>
-                <p>{scenario.tagline} · 独立记忆与交付规范仅作用于「{workbench.name}」</p>
+                <p>{scenario.tagline}</p>
               </div>
               <span className={`wb-chat-status ${streaming ? "busy" : ""}`}>
                 {streaming ? "Heron 正在生成" : "会话已同步"}
@@ -1230,12 +1229,11 @@ export function WorkbenchWorkspace({
     <section className="workbench" ref={rootRef}>
       <div className="wb-hero">
         <div className="wb-hero-copy">
-          <div className="wb-kicker">WORKBENCH · 专业工作空间</div>
           <h1>{detail ? detail.workbench.name : "工作台"}</h1>
           <p>
             {detail
               ? detail.scenario.description
-              : "每个工作台都是一段独立对话：岗位、技能和交付要求预先装好，产出落在旁边的交付物区。"}
+              : "选一个专业场景，开启独立对话与交付物画布。"}
           </p>
         </div>
         <div className="wb-hero-actions">
@@ -1303,7 +1301,6 @@ export function WorkbenchWorkspace({
               <div className="wb-section-head">
                 <div>
                   <h2>我的工作台</h2>
-                  <p>每个工作台都有自己的专属对话和交付物画布，点击继续。</p>
                 </div>
                 <button type="button" className="text-btn" onClick={() => { setConfigWorkbench(undefined); setCreateScenario(undefined); setCreateOpen(true); }}>
                   ＋ 新建
@@ -1333,7 +1330,6 @@ export function WorkbenchWorkspace({
             <div className="wb-section-head">
               <div>
                 <h2>专业工作台</h2>
-                <p>选定场景就会开启一段该工作台的专属对话；每个工作台独立保存消息和交付物。</p>
               </div>
             </div>
             <div className="wb-filter-bar">
@@ -1441,7 +1437,7 @@ export function WorkbenchWorkspace({
                 <div>
                   <strong>🚀 按需 AI 前沿信息源组合包（未点不轮询，零后台消耗）</strong>
                   <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                    覆盖七大实验室一手博客 + 头部中文 AI 媒体，点击后随任务按需激活；也可粘贴 WeWe-RSS / RSSHub 链接订阅任意微信公众号（如新智源、PaperWeekly）。
+                    点击启用，按需激活；也可粘贴 RSS 订阅公众号。
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -1453,7 +1449,7 @@ export function WorkbenchWorkspace({
                       setFrontierBusy("labs");
                       try {
                         await applyTemplate("ai-frontier-labs");
-                        showToast("已按需启用七大实验室官方博客追踪任务！");
+                        showToast("已启用七大实验室追踪");
                       } catch (e) {
                         showToast(e instanceof Error ? e.message : "启用失败");
                       } finally {
@@ -1471,7 +1467,7 @@ export function WorkbenchWorkspace({
                       setFrontierBusy("wechat");
                       try {
                         await applyTemplate("ai-wechat-media");
-                        showToast("已按需启用机器之心 + 量子位追踪任务！");
+                        showToast("已启用机器之心与量子位追踪");
                       } catch (e) {
                         showToast(e instanceof Error ? e.message : "启用失败");
                       } finally {
@@ -1509,7 +1505,7 @@ export function WorkbenchWorkspace({
                     await addRssSource(wechatName.trim() || "微信公众号订阅", u);
                     setWechatName("");
                     setWechatFeedUrl("");
-                    showToast("已新增微信公众号 RSS 信息源，可在任务栏关联追踪！");
+                    showToast("已新增公众号信息源");
                   } catch (err) {
                     showToast(err instanceof Error ? err.message : "添加信息源失败");
                   } finally {
@@ -1568,7 +1564,7 @@ export function WorkbenchWorkspace({
               <div className="wb-canvas-head">
                 <div>
                   <h2>交付物</h2>
-                  <p>{detail.artifacts.length ? `${detail.artifacts.length} 个产物，点击预览` : "对话里产出的内容可以保存到这里。"}</p>
+                  <p>{detail.artifacts.length ? `${detail.artifacts.length} 个产物，点击预览` : "产物保存在这里。"}</p>
                 </div>
                 <button type="button" className="secondary-btn small" onClick={() => { setArtifactKind(undefined); setArtifactOpen(true); }}>
                   ＋ 新建
@@ -1578,7 +1574,7 @@ export function WorkbenchWorkspace({
                 <div className="wb-canvas-empty compact">
                   <div className="wb-canvas-empty-art">🗂️</div>
                   <h3>还没有交付物</h3>
-                  <p>在左侧对话中让 Heron 输出报告、表格或演示，然后点“保存为产物”。</p>
+                  <p>对话产出后点「保存为产物」即可。</p>
                   <div className="wb-empty-actions">
                     <button type="button" className="primary-btn small" onClick={() => { setArtifactKind("markdown"); setArtifactOpen(true); }}>
                       新建 Markdown
@@ -1635,8 +1631,8 @@ export function WorkbenchWorkspace({
           title={configWorkbench ? "配置并开启对话" : "配置工作台"}
           subtitle={
             configWorkbench
-              ? "调整这个工作台的名称、要求和技能；已有对话与产物会保留。"
-              : "选定场景后补充名称、工作要求和技能，点击「开启对话」进入专属会话。"
+              ? "调整名称、要求与技能，已有对话和产物保留。"
+              : "补充名称、要求与技能，然后开启对话。"
           }
           submitLabel="开启对话"
           onClose={() => {

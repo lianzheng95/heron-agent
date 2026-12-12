@@ -36,14 +36,14 @@
 }
 
 .briefing2-panel-count {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
   white-space: nowrap;
 }
 
 .briefing2-hint {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--ink-3);
 }
@@ -69,7 +69,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
 }
 
@@ -106,7 +106,7 @@
 }
 
 .briefing2-plan-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
@@ -126,11 +126,11 @@
 .briefing2-plan .briefing2-select {
   height: 30px;
   min-width: 92px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .briefing2-plan-saved {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--success);
 }
 
@@ -156,7 +156,7 @@
 }
 
 .briefing2-rate {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
   display: inline-flex;
   align-items: baseline;
@@ -197,13 +197,13 @@
 }
 
 .briefing2-compare-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-3);
 }
 
 .briefing2-delta {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
@@ -229,7 +229,7 @@
 
 .briefing2-compare-line {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.65;
   color: var(--ink-2);
 }
@@ -266,7 +266,7 @@
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
@@ -310,7 +310,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -369,7 +369,7 @@
 }
 
 .briefing2-row-stats {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
@@ -390,7 +390,7 @@
 }
 
 .briefing2-row-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
   overflow-wrap: anywhere;
 }
@@ -408,7 +408,7 @@
   cursor: pointer;
   list-style: none;
   padding: 12px 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   display: flex;
@@ -423,7 +423,7 @@
 
 .briefing2-appendix > summary::before {
   content: "▸";
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   transition: transform 140ms ease;
 }
@@ -451,14 +451,14 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--ink-2);
 }
 
 .briefing2-status {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -488,7 +488,7 @@
 }
 
 .briefing2-inline-flag {
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--accent-soft);
@@ -497,7 +497,7 @@
 }
 
 .briefing2-appendix-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -515,7 +515,7 @@
 
 .briefing2-trend-label {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--accent);
   padding: 2px 7px;
@@ -538,7 +538,7 @@
 
 .briefing2-themes-line {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -549,7 +549,7 @@
 }
 
 .briefing2-theme-chip {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -559,7 +559,7 @@
 
 .briefing2-rhythm {
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--ink-3);
 }
@@ -590,14 +590,14 @@
 }
 
 .briefing2-source-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 
 .briefing2-source-num {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
@@ -608,7 +608,7 @@
 }
 
 .briefing2-source-pct {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }

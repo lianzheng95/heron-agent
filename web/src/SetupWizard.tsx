@@ -102,7 +102,7 @@ function seedDraft(bootstrap: Bootstrap | null): ModelDraft {
   const custom = (settings.customProviders ?? []).find((cp) => cp.id === settings.provider);
   const builtin = (settings.providers ?? []).find((p) => p.id === settings.provider);
   const providerName = custom?.label ?? (settings.demoMode ? "" : builtin?.label ?? "");
-  const baseUrl = custom?.baseUrl ?? builtin?.baseUrl ?? settings.ollamaBaseUrl ?? "";
+  const baseUrl = custom?.baseUrl ?? builtin?.baseUrl ?? "";
   return {
     providerName,
     model: settings.model ?? "",
@@ -205,7 +205,7 @@ export function SetupWizard({
       const label = providerName.trim() || "我的模型服务";
       const seed = seedRef.current;
       if (!cleanModel) {
-        setError("请填写主力模型 ID（例如 deepseek-chat）");
+        setError("请填写主力模型 ID（例如 deepseek-flash）");
         return;
       }
       if (!cleanBase) {
@@ -503,7 +503,7 @@ export function SetupWizard({
                     <input
                       value={model}
                       onChange={(e) => setModel(e.target.value)}
-                      placeholder="例如 deepseek-chat / gpt-5.4 / qwen3-max"
+                      placeholder="例如 deepseek-flash / gpt-5.4 / qwen3-max"
                     />
                   </label>
                 </div>

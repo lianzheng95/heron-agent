@@ -215,7 +215,6 @@ export function UpdateModal({ open, onClose }: { open: boolean; onClose: () => v
       <div className="modal update-modal" role="dialog" aria-modal="true" aria-label="检查更新">
         <header className="modal-head">
           <div>
-            <span className="modal-kicker">RELEASE CHANNEL</span>
             <h2>版本更新</h2>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭" disabled={busy === "install"}>
@@ -272,8 +271,7 @@ export function UpdateModal({ open, onClose }: { open: boolean; onClose: () => v
                 <Markdown text={release.notes} />
               </div>
               <p className="update-safety">
-                更新只替换程序文件，不会删除 workspace 中的对话、任务、文档与记忆。安装前会自动备份数据库；正在运行的任务会暂停，
-                新版本启动后从断点继续。
+                只替换程序文件；安装前自动备份，运行中的任务会暂停并在新版本中续跑。
               </p>
 
               {busy === "download" ? (
@@ -298,11 +296,11 @@ export function UpdateModal({ open, onClose }: { open: boolean; onClose: () => v
                 <div className="update-confirm">
                   <strong>确认安装 v{release.version}？</strong>
                   <ul>
-                    <li>Heron 会退出并启动安装程序，安装完成后在最后一页勾选「运行 Heron」即可回来。</li>
+                    <li>Heron 会退出并启动安装程序，装完重新打开即可。</li>
                     <li>安装前会自动备份 {confirm.users || "所有"} 个本地用户的数据库。</li>
                     {confirm.running > 0 ? (
                       <li className="is-warn">
-                        当前有 {confirm.running} 个任务正在运行：它们会暂停，新版本启动后从断点继续，不会丢失进度。
+                        当前有 {confirm.running} 个任务正在运行，会暂停并在新版本中续跑。
                       </li>
                     ) : null}
                     {confirm.queued > 0 ? <li>{confirm.queued} 个排队中的任务会在新版本里继续执行。</li> : null}
@@ -359,7 +357,7 @@ export function UpdateModal({ open, onClose }: { open: boolean; onClose: () => v
                     ? "当前已是最新版本"
                     : "还没有检查过更新"}
               </strong>
-              <p>每次打开 Heron 都会自动检查一次，之后每天 {snapshot?.dailyAt ?? "09:00"} 再检查一次。也可以立即手动检查。</p>
+              <p>每天 {snapshot?.dailyAt ?? "09:00"} 自动检查，也可点「立即检查」。</p>
             </section>
           )}
         </div>

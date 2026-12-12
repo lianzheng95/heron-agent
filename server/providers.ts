@@ -22,7 +22,10 @@ export const PROVIDERS: ProviderInfo[] = [
     label: "DeepSeek",
     env: "DEEPSEEK_API_KEY",
     baseUrl: "https://api.deepseek.com",
-    models: ["deepseek-chat", "deepseek-reasoner", "deepseek-v3.2", "deepseek-r1", "deepseek-flash"],
+    // Only IDs the DeepSeek API actually serves. The old first entry
+    // `deepseek-chat` never existed (every default turn 404'd); it is gone for
+    // good and persisted copies are rewritten by Store.migrateLegacyModelIds().
+    models: ["deepseek-flash", "deepseek-v4-pro"],
     allowCustomModel: true,
   },
   {
@@ -266,7 +269,9 @@ function buildApiKeyAuth(label: string, envVar: string, explicitKey?: string, ke
 
 /**
  * Overlay Heron's extended provider definitions onto a `MutableModels` catalog:
- * - Adds `deepseek-chat` and `deepseek-reasoner` to `deepseek` alongside pi-ai's built-ins;
+ * - Keeps the bundled pi-ai `deepseek` models and adds any id from Heron's own
+ *   catalog this build is missing (never resurrects the removed `deepseek-chat`
+ *   placeholder, and `deepseek-flash` is always resolvable);
  * - Registers keyless local `ollama` (`http://127.0.0.1:11434/v1`);
  * - Registers user-defined OpenAI-Compatible providers;
  * - Ensures a requested custom model ID on any OpenAI-compatible provider resolves cleanly.
@@ -283,19 +288,20 @@ export function configureRuntimeModels(
 ): MutableModels {
   const keys = options?.apiKeys ?? {};
   const existingDeepSeek = models.getModels("deepseek") as Model<"openai-completions">[];
-  const deepseekExtraIds = ["deepseek-chat", "deepseek-reasoner"];
-  const extraDeepSeekModels = deepseekExtraIds
-    .filter((id) => !existingDeepSeek.some((m) => m.id === id))
+  // pi-ai ships the real DeepSeek ids (deepseek-flash / deepseek-v4-pro); only
+  // synthesize catalog entries it lacks so every Settings choice is callable.
+  const deepseekDisplayNames: Record<string, string> = {
+    "deepseek-flash": "DeepSeek Flash",
+    "deepseek-v4-pro": "DeepSeek V4 Pro",
+  };
+  const extraDeepSeekModels = (PROVIDERS.find((provider) => provider.id === "deepseek")?.models ?? [])
+    .filter((id) => !existingDeepSeek.some((model) => model.id === id))
     .map((id) =>
       buildOpenAICompatModel({
         id,
-        name: id === "deepseek-reasoner" ? "DeepSeek Reasoner (R1)" : "DeepSeek Chat (V3)",
+        name: deepseekDisplayNames[id] ?? id,
         provider: "deepseek",
         baseUrl: "https://api.deepseek.com",
-        reasoning: id === "deepseek-reasoner",
-        costInput: id === "deepseek-reasoner" ? 0.55 : 0.27,
-        costOutput: id === "deepseek-reasoner" ? 2.19 : 1.1,
-        deepseekThinking: id === "deepseek-reasoner",
       }),
     );
 

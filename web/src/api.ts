@@ -484,22 +484,6 @@ export async function deleteApiConnection(id: string): Promise<void> {
   await request(`/api/settings/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export async function discoverOllamaModels(baseUrl?: string): Promise<{
-  reachable: boolean;
-  baseUrl: string;
-  models: string[];
-}> {
-  const qs = baseUrl?.trim() ? `?baseUrl=${encodeURIComponent(baseUrl.trim())}` : "";
-  const res = await request<{ ok?: boolean; reachable?: boolean; baseUrl: string; models?: string[] }>(
-    `/api/providers/ollama/models${qs}`,
-  );
-  return {
-    reachable: Boolean(res.ok ?? res.reachable),
-    baseUrl: res.baseUrl,
-    models: res.models ?? [],
-  };
-}
-
 export async function getSystem(): Promise<SystemStatus> {
   const body = await request<{ system: SystemStatus }>("/api/system");
   return body.system;

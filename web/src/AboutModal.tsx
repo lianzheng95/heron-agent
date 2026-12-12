@@ -52,7 +52,7 @@ export function AboutModal({
         <div className="about-hero">
           <HeronLockup height={34} title="Heron-Agent" />
           <p id="about-title" className="about-tagline">
-            一个本地优先、常驻观察的个人 Agent
+            本地优先的个人 Agent
           </p>
         </div>
 

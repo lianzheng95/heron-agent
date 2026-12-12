@@ -29,40 +29,40 @@ const TABS: LifeTabDef[] = [
     icon: "✈️",
     label: "机酒订阅",
     kicker: "TRAVEL",
-    description: "机票、酒店与火车票：有票/到价提醒，直达携程、Trip.com 与 12306。",
+    description: "机票、酒店、火车票：有票/到价提醒。",
     pluginIds: ["travel", "rail12306"],
     sourceTypes: ["flight_hotel", "rail12306"],
-    apiNote: "12306 为公开余票查询；机票/酒店无个人实时价格 API，默认每日查价提醒，可选自建价格接口。",
+    apiNote: "12306 走公开余票查询；机票/酒店每日查价提醒。",
   },
   {
     id: "food",
     icon: "🥡",
     label: "外卖订阅",
     kicker: "FOOD",
-    description: "午餐/晚餐/夜宵到点提醒，带美团外卖与大众点评搜索入口。",
+    description: "午餐/晚餐/夜宵到点提醒。",
     pluginIds: ["meituan", "dianping"],
     sourceTypes: ["meituan", "dianping"],
-    apiNote: "美团/点评点餐与评价 API 不对个人开放：只做到点提醒和官方接力，可选自建优惠接口。",
+    apiNote: "美团/点评 API 未开放，只做到点提醒与官方接力。",
   },
   {
     id: "shopping",
     icon: "🛒",
     label: "商品购买",
     kicker: "SHOPPING",
-    description: "淘宝/京东按关键词与预算订阅降价；搜索、比价、加购都走官方入口。",
+    description: "淘宝/京东按关键词与预算订阅降价。",
     pluginIds: ["taobao", "jd"],
     sourceTypes: ["taobao", "jd"],
-    apiNote: "淘宝客 TOP 与京东联盟开放平台可做商品搜索/券后价；下单始终由你在官方 App 确认。",
+    apiNote: "联盟 API 可查价，下单仍在官方 App 确认。",
   },
   {
     id: "jobs",
     icon: "💼",
     label: "求职订阅",
     kicker: "CAREER",
-    description: "BOSS/脉脉搜索提醒 + Remotive/Arbeitnow 公开职位自动订阅。",
+    description: "BOSS/脉脉搜索提醒，公开职位源自动订阅。",
     pluginIds: ["boss", "maimai", "jobs_feed"],
     sourceTypes: ["boss", "maimai", "jobs_feed"],
-    apiNote: "BOSS/脉脉无开放个人 API：默认搜索接力，可选会话或自建接口；公开职位源免 Key。",
+    apiNote: "BOSS/脉脉无个人 API，走搜索接力；公开职位源免 Key。",
   },
 ];
 
@@ -593,7 +593,7 @@ export function LifeWorkspace({
         await loadPlugins();
       }
       await addPluginSource(pluginId, body);
-      setNotice({ text: "订阅已创建，后台会按来源轮询并在有结果时进入任务中心。", error: false });
+      setNotice({ text: "订阅已创建，有结果会进入任务中心。", error: false });
       await refreshSources();
       onChanged();
     } catch (error) {
@@ -643,7 +643,6 @@ export function LifeWorkspace({
         <div>
           <span className="life-kicker">LIFE OS</span>
           <h2>生活订阅</h2>
-          <p>把机酒、外卖、购物和求职变成可解释的订阅：能接 API 的走 API，不能接的走官方接力，绝不编造。</p>
         </div>
         <button type="button" className="ghost-btn" onClick={onOpenPlugins}>
           管理插件与凭据
@@ -694,7 +693,7 @@ export function LifeWorkspace({
             <span>{currentSources.length} 个</span>
           </header>
           {currentSources.length === 0 ? (
-            <p className="life-empty">还没有这类订阅。用上面的表单创建一个，后台会按来源轮询。</p>
+            <p className="life-empty">还没有这类订阅，用上方表单创建。</p>
           ) : (
             <div className="life-sub-list">
               {currentSources.map((source) => (
@@ -716,7 +715,7 @@ export function LifeWorkspace({
             <span>{recentTasks.length} 条</span>
           </header>
           {recentTasks.length === 0 ? (
-            <p className="life-empty">订阅有命中后，结果会出现在这里和任务中心。</p>
+            <p className="life-empty">订阅命中后会显示在这里。</p>
           ) : (
             <div className="life-task-list">
               {recentTasks.map((task) => (

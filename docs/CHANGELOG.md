@@ -3,10 +3,40 @@
 本项目所有值得记录的变更都写在这里。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/)。
 
-**当前版本 v1.0.1**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
+**当前版本 v1.0.2**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
 在 1.x 内不做破坏性变更；破坏性变更只会出现在新的主版本中。
 
 This file is the single authoritative release list.
+
+## 1.0.2 — 2026-12-12
+
+体验修复：Windows 任务栏/托盘图标换成小尺寸可辨的深色鸟图标；应用内更新改走 Chromium 网络栈（跟随系统代理）；左侧栏改为覆盖式抽屉并收敛整个外壳的框线、色调与字号；用户配置彻底移除 Ollama / 离线演示入口；会话内的 API 菜单在单连接时也能打开；DeepSeek 默认模型修正为 `deepseek-flash`。
+
+### 桌面端与更新
+
+- **Windows 应用图标**：`assets/brand/heron.ico` 重制为真正多帧（16/24/32/48/64/128/256）。16/24 使用实心鸟剪影、32-64 使用加粗线稿、128/256 使用标准线稿，统一深色石板圆角底 + 浅色描边；任务栏、托盘、通知与安装包内嵌图标一致。托盘改为用 `heron-app-{16,24,32,48}.png` 组多分辨率 NativeImage，不再把 256px 缩小成细线。
+- **应用内更新提速**：安装包下载从 Node 全局 `fetch`（不走系统代理）改为优先 Electron `net.fetch`（Chromium 网络栈，自动使用系统代理/PAC），失败时回退 Node fetch；日志注明 transport。原有 URL 白名单、SHA-256 必填与复核、400MB 上限、`.part` 临时文件、进度事件与取消逻辑全部保留。
+
+### 界面与交互
+
+- **左侧栏改为覆盖式抽屉**：收起/展开时只有侧栏自身滑动，中间主界面不压缩、不位移；任务中心、用户配置、办公套件等全宽页面在侧栏展开时自动让出栏宽，不会被抽屉遮住内容。
+- **视觉收敛**：侧栏与主画布使用不同色调（浅色 `#eaeff3` / 深色 `#0f1317`）；去掉标题栏、状态栏、横幅与大部分卡片的装饰性框线；列表卡片改为纯表面 + 极轻阴影；输入框保留边框以便识别。
+- **字号提升**：外壳样式中的 9-12.5px 小字统一上调（信息性最少 11.5px，正文 12.5-14px），设置页、任务中心、简报、插件、工作台等页面的解释性小字压缩或删除（约减 1600 汉字），去掉「不是…而是…」「一站式」「赋能」等 AI 腔。
+- **会话内 API 菜单**：即使只有一个 API 连接，`API:` 按钮也可点击展开；菜单内提供「＋ 管理 API 连接」直达用户配置，不再因为单连接而禁用。
+- **首页与标题栏细节**：去掉首页 slogan 段与多余状态 chips，快捷建议缩为一行；顶栏搜索占位与命令面板提示精简。
+
+### 模型
+
+- **DeepSeek 模型目录修正**：默认目录改为 `deepseek-flash`（主位）与 `deepseek-v4-pro`，移除不存在的 `deepseek-chat` / `deepseek-reasoner` / `deepseek-v3.2` / `deepseek-r1`（仍允许用户手填任意模型 ID）。
+- **旧配置迁移**：启动时把历史 `model`、`apiConnections[].model`、`backgroundModel` 以及 `.heron/config.json` 中精确等于 `deepseek-chat` 的值改写为 `deepseek-flash`（仅内置 DeepSeek，幂等，不触碰自定义服务商）。
+- **用户配置彻底移除本地运行入口**：删除 Ollama 地址/嗅探/服务商选项与「离线演示模式」开关及相关代码；连接表单与后台轻量模型下拉只保留需要 API Key 的外部服务商；外壳不再显示「演示模式」状态文案。
+
+### Verified
+
+- `npm run typecheck`、`npm run build`、`npm run check:secrets` 通过；75 项相关单测全绿（模型迁移、API 连接、桌面 lib、信息源修复、日报周报、模板等）。
+- Playwright 实测：侧栏收起时主界面 composer 坐标与 workspace 宽度不变（310→310 / 1440→1440）、侧栏滑出视口；侧栏与主画布背景色不同；单连接 API 菜单可打开且「管理 API 连接」进入用户配置；设置页无 Ollama / 演示模式字样；当前模型显示 `deepseek-flash`；任务/简报/办公/插件等页面无内容被侧栏遮挡。
+- 图标：`.tmp-icon/heron-ico-qa.png` 各尺寸实拍 + 打包 exe 内嵌 7 帧提取与 ICO 逐像素一致；更新下载 E2E（本地 feed + 真实 Electron）走 `chromium-net`、SHA 校验与取消清理通过。
+- 真实用户库副本升级：`deepseek-chat` → `deepseek-flash`（settings / apiConnections / config.json），二次迁移返回 0。
 
 ## 1.0.1 — 2026-12-12
 

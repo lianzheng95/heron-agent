@@ -27,7 +27,7 @@ export function LoginScreen({ onDone, initial }: { onDone: (username: string) =>
     <div className="boot-screen login-screen">
       <div className="brand-glyph large"><HeronGlyph /></div>
       <h1>Heron</h1>
-      <p>输入用户名即可，未注册会自动创建</p>
+      <p>输入用户名；新用户会自动创建</p>
       <form
         className="login-card"
         onSubmit={(event) => {
@@ -49,9 +49,7 @@ export function LoginScreen({ onDone, initial }: { onDone: (username: string) =>
         </button>
       </form>
       {error && <p className="login-error">{error}</p>}
-      <p className="login-hint">
-        支持中文、字母、数字、下划线和短横线，1-32 个字符。数据只保存在本机，并按用户目录隔离。
-      </p>
+      <p className="login-hint">中文、字母、数字、下划线、短横线，1–32 个字符。</p>
     </div>
   );
 }

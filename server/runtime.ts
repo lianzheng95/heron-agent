@@ -292,6 +292,17 @@ export class Runtime {
     } catch (error) {
       console.warn(`[briefing] default migration skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // Upgrade path: older builds shipped the non-existent `deepseek-chat` as the
+    // default model; rewrite persisted settings/connections (and config.json)
+    // before the first bootstrap so the next model call cannot 404 again.
+    try {
+      const repairedModels = this.store.migrateLegacyModelIds();
+      if (repairedModels > 0) {
+        console.log(`[models] migrated ${repairedModels} legacy DeepSeek model id(s) to deepseek-flash`);
+      }
+    } catch (error) {
+      console.warn(`[models] legacy model migration skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
     this.plugins = new PluginService(store, BUILTIN_PLUGINS);
     this.feishu = new FeishuService(store, (sourceId, items) => this.ingestSourceItems(sourceId, items));
     this.activityWatcher = new ActivityWatcher(

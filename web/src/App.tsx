@@ -344,10 +344,7 @@ export function App() {
   // Latch the 4-step SetupWizard open once when model is not yet configured so saving Step 2 never unmounts Step 3/4
   useEffect(() => {
     if (!bootstrap || wizardAutoOpenedRef.current) return;
-    const ready =
-      bootstrap.settings.hasKey ||
-      Boolean(bootstrap.settings.demoMode) ||
-      bootstrap.settings.provider === "ollama";
+    const ready = Boolean(bootstrap.settings.hasKey);
     if (!ready && !wizardDismissed) {
       wizardAutoOpenedRef.current = true;
       // The user space already exists here — only the model is missing, so skip
@@ -1182,10 +1179,7 @@ export function App() {
     bootstrap.state.monitors.filter((m) => m.enabled).length +
     bootstrap.state.schedules.filter((s) => s.enabled).length;
   const queueCount = tasks.filter((t) => t.status === "queued" || t.status === "running").length;
-  const isModelReady =
-    bootstrap.settings.hasKey ||
-    Boolean(bootstrap.settings.demoMode) ||
-    bootstrap.settings.provider === "ollama";
+  const isModelReady = Boolean(bootstrap.settings.hasKey);
   const sourceErrors = bootstrap.state.sources.filter((s) => s.lastError);
   const pendingApprovals = bootstrap.system?.outbox.pendingApproval ?? 0;
   const unreadNotifs = bootstrap.system?.outbox.unread ?? 0;
@@ -1193,9 +1187,7 @@ export function App() {
   // Honest Topbar status label
   const statusPillText = bootstrap.settings.paused
     ? "已全局暂停"
-    : bootstrap.settings.demoMode
-      ? "演示模式"
-      : !isModelReady
+    : !isModelReady
         ? "待配置模型"
         : queueCount > 0
           ? `执行中 · ${queueCount}`
@@ -1209,7 +1201,7 @@ export function App() {
 
   return (
     <>
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? "rail-collapsed" : "rail-open"}`}>
       <TitleBar
         running={activeAutomationsCount > 0 && !bootstrap.settings.paused}
         sidebarCollapsed={sidebarCollapsed}
@@ -1236,7 +1228,7 @@ export function App() {
             setSearchQuery(val);
             if (val.trim()) setView("search");
           }}
-          placeholder="全局搜索对话、结果、事件与办公文档…"
+          placeholder="搜索对话、任务与文档"
           aria-label="全局搜索"
         />
 
@@ -1340,10 +1332,10 @@ export function App() {
           onOpenUsers={() => setView("users")}
         />
 
-        <div className="workspace-main">
+        <div className={`workspace-main view-${view}`}>
           {!isModelReady && (
             <div className="banner warn">
-              <span>尚未配置模型 API Key。你可以配置云端 Key、自定义网关、连接本地免 Key Ollama，或一键开启演示模式。</span>
+              <span>尚未配置模型 API Key。填写你自己的 API Key 后即可开始。</span>
               <div className="banner-actions">
                 <button
                   onClick={() => {
@@ -1415,6 +1407,7 @@ export function App() {
                 apiConnections={bootstrap.settings.apiConnections ?? []}
                 activeConnectionId={bootstrap.settings.activeConnectionId ?? ""}
                 onSwitchConnection={handleSwitchConnection}
+        onManageConnections={() => setView("settings")}
                 forkLineage={
                   activeSessionObj?.forkedFromTitle
                     ? { title: activeSessionObj.forkedFromTitle, at: activeSessionObj.forkedAt }
@@ -1427,10 +1420,8 @@ export function App() {
                 home={{
                   user: user ?? "default",
                   workspace: activeWorkspaceDir,
-                  providerLabel: bootstrap.settings.demoMode
-                    ? "演示模式"
-                    : bootstrap.settings.providerLabel,
-                  model: bootstrap.settings.demoMode ? "内置离线引擎" : bootstrap.settings.model,
+                  providerLabel: bootstrap.settings.providerLabel,
+                  model: bootstrap.settings.model,
                   runningTasks: queueCount,
                   activeMonitors: activeAutomationsCount,
                   sources: bootstrap.state.sources.length,
@@ -1720,11 +1711,9 @@ export function App() {
               ${(bootstrap.system?.runs.costLastHourUsd ?? 0).toFixed(4)} / 小时
             </div>
             <div className="status-right">
-              {bootstrap.settings.demoMode
-                ? "演示模式"
-                : isModelReady
-                  ? `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`
-                  : "未配置模型"}
+              {isModelReady
+                ? `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`
+                : "未配置模型"}
             </div>
           </footer>
         </div>
@@ -1938,8 +1927,8 @@ export function App() {
               id: "nav-settings",
               group: "系统",
               label: "模型、工作区与系统设置",
-              hint: "API Key、自定义网关、Ollama、演示模式与默认工作区",
-              keywords: "settings model ollama 设置",
+              hint: "API Key、自定义端点与默认工作区",
+              keywords: "settings model api 设置",
               action: () => setView("settings"),
             },
             ...bootstrap.state.monitors.map((m) => ({

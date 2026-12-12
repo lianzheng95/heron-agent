@@ -290,16 +290,20 @@ function publicSettings() {
     sourceRepoPath: settings.sourceRepoPath ?? "",
     demoMode: settings.demoMode,
     models: providerModels(provider.id, customProviders),
-    providers: providerList.map((item) => ({
-      id: item.id,
-      label: item.label,
-      models: item.models,
-      baseUrl: item.baseUrl,
-      keyless: Boolean(item.keyless),
-      allowCustomModel: Boolean(item.allowCustomModel),
-      isCustom: Boolean(item.isCustom),
-      hasKey: store.hasApiKey(item.id),
-    })),
+    // Product rule: only external model APIs are user-selectable. Local runtimes
+    // (Ollama) stay supported for legacy configs but are never advertised here.
+    providers: providerList
+      .filter((item) => item.id !== "ollama")
+      .map((item) => ({
+        id: item.id,
+        label: item.label,
+        models: item.models,
+        baseUrl: item.baseUrl,
+        keyless: Boolean(item.keyless),
+        allowCustomModel: Boolean(item.allowCustomModel),
+        isCustom: Boolean(item.isCustom),
+        hasKey: store.hasApiKey(item.id),
+      })),
     paused: settings.paused,
     quietStart: settings.quietStart,
     quietEnd: settings.quietEnd,

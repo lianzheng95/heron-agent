@@ -6,7 +6,7 @@
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   padding: 3px 6px;
   min-width: 0;
 }
@@ -53,7 +53,7 @@
 
 .plugin-group-head span {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--ink-3);
   border: 1px solid var(--line);
@@ -122,20 +122,20 @@
 
 .plugin-version {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
 .plugin-desc {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-2);
 }
 
 .plugin-value {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--ink-3);
 }
@@ -147,7 +147,7 @@
 }
 
 .plugin-locked {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   border: 1px solid var(--line);
   border-radius: 99px;
@@ -156,7 +156,7 @@
 }
 
 .plugin-status {
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.6;
   border-radius: 99px;
   padding: 0 8px;
@@ -188,21 +188,21 @@
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--ink-2);
 }
 
 .plugin-missing {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--warning);
 }
 
 .plugin-runtime {
   margin: 0;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -225,7 +225,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
@@ -233,19 +233,19 @@
 .plugin-field select,
 .plugin-field textarea {
   padding: 6px 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   border-radius: var(--radius-sm);
 }
 
 .plugin-field-hint {
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-3);
 }
 
 .plugin-required {
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--warning);
   border: 1px solid currentColor;
   border-radius: 99px;
@@ -257,7 +257,7 @@
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-2);
 }
 
@@ -286,14 +286,14 @@
 .evo-actions .primary-btn.small,
 .evo-actions .secondary-btn.small {
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   border-radius: var(--radius-sm);
 }
 
 .plugin-feedback {
   padding: 6px 9px;
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -309,7 +309,7 @@
 
 .plugin-source-meta {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -345,19 +345,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
 .plugin-endpoint code {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-2);
   overflow-wrap: anywhere;
 }
 
 .plugin-endpoint small {
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-3);
 }
@@ -369,7 +369,7 @@
 
 .plugin-tools summary {
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
   user-select: none;
 }
@@ -377,7 +377,7 @@
 .plugin-tools summary span {
   margin-left: 4px;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -392,7 +392,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
@@ -409,7 +409,7 @@
   padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 99px;
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--ink-3);
 }
 
@@ -451,13 +451,13 @@
   margin: 0;
   padding-bottom: 7px;
   border-bottom: 1px dashed var(--line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--ink-3);
 }
 
 .probe-kicker {
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.08em;
   color: var(--accent);
 }
@@ -481,7 +481,7 @@
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   transition: 140ms;
 }
@@ -505,7 +505,7 @@
 
 .probe-resolved {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -545,12 +545,12 @@
 }
 
 .evo-status-grid span {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
 .evo-status-grid strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 550;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -570,7 +570,7 @@
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--success) 9%, transparent);
   color: var(--success);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 
@@ -650,7 +650,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -672,7 +672,7 @@
   padding: 0 7px;
   border: 1px solid var(--line);
   border-radius: 99px;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -710,14 +710,14 @@
 
 .evo-summary {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--ink);
 }
 
 .evo-rationale {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--ink-2);
 }
@@ -726,7 +726,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -740,7 +740,7 @@
 
 .evo-files {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -751,7 +751,7 @@
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--danger) 9%, transparent);
   color: var(--danger);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -766,7 +766,7 @@
 .evo-diff-wrap summary {
   padding: 7px 10px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
   user-select: none;
 }
@@ -778,7 +778,7 @@
   overflow: auto;
   background: var(--canvas-glow);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-2);
   white-space: pre;
@@ -799,7 +799,7 @@
 .evo-branch {
   margin-left: auto;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   text-align: right;
   overflow-wrap: anywhere;
@@ -840,7 +840,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -892,7 +892,7 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
@@ -907,7 +907,7 @@
 .topbar-cmdk kbd,
 .cmdk-kbd {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 1px 5px;
   border-radius: 5px;
   border: 1px solid var(--line-strong);
@@ -1004,7 +1004,7 @@
 
 .cmdk-item-group {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--surface-3);
@@ -1019,7 +1019,7 @@
 
 .cmdk-item-hint {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1084,7 +1084,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 10px 16px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
   padding: 8px 10px;
@@ -1096,13 +1096,13 @@
 
 .rsi-metrics code {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--accent);
 }
 
 .rsi-badge {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--accent-soft);
@@ -1117,7 +1117,7 @@
 
 .rsi-notice {
   margin: 6px 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--accent);
 }
 
@@ -1132,7 +1132,7 @@
   border: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   padding: 3px 10px;
   border-radius: 999px;
   cursor: pointer;
@@ -1167,7 +1167,7 @@
   border: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .editor-tools-scroll {
@@ -1201,7 +1201,7 @@
 }
 
 .rail-head-link {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 2px 6px;
   border-radius: 6px;
 }
@@ -1269,7 +1269,7 @@
   border: 0;
   background: transparent;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
   padding: 5px 8px;
   border-radius: 7px;
   cursor: pointer;
@@ -1289,7 +1289,7 @@
 }
 
 .rail-subitem-ico {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.75;
   flex-shrink: 0;
 }
@@ -1318,7 +1318,7 @@
 }
 
 .rail-tier-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1335,7 +1335,7 @@
 .rail-tier-row .rail-item {
   justify-content: flex-start;
   padding: 6px 8px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 /* Unified clickable provenance chips */
@@ -1356,7 +1356,7 @@
   border: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   max-width: 240px;
   overflow: hidden;
@@ -1417,7 +1417,7 @@ button.prov-chip:disabled {
 }
 
 .chat-lineage-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-3);
   flex-shrink: 0;
@@ -1432,7 +1432,7 @@ button.prov-chip:disabled {
 }
 
 .inbox-downstream-head {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-2);
   margin-bottom: 6px;
@@ -1447,7 +1447,7 @@ button.prov-chip:disabled {
 }
 
 .schedule-strip-head {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   margin-bottom: 8px;
@@ -1538,7 +1538,7 @@ button.prov-chip:disabled {
 }
 
 .briefing-kpi span {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
 }
 
@@ -1596,7 +1596,7 @@ button.prov-chip:disabled {
 }
 
 .briefing-bar-num {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   height: 14px;
 }
@@ -1624,7 +1624,7 @@ button.prov-chip:disabled {
 }
 
 .briefing-bar-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1682,7 +1682,7 @@ button.prov-chip:disabled {
 
 .about-tagline {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   letter-spacing: 0.01em;
   color: var(--ink-3);
   text-align: center;
@@ -1726,7 +1726,7 @@ button.prov-chip:disabled {
   border: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -1753,7 +1753,7 @@ button.prov-chip:disabled {
   border-radius: 999px;
   background: var(--surface-3);
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
 }
@@ -1770,7 +1770,7 @@ button.prov-chip:disabled {
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--danger) 9%, var(--surface));
   color: var(--danger);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   word-break: break-word;
 }
@@ -1836,7 +1836,7 @@ button.prov-chip:disabled {
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 17px;
 }
 
@@ -1844,7 +1844,7 @@ button.prov-chip:disabled {
   flex: 0 0 auto;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 17px;
   white-space: nowrap;
 }
@@ -1865,7 +1865,7 @@ button.prov-chip:disabled {
   flex-wrap: wrap;
   gap: 6px;
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1875,13 +1875,13 @@ button.prov-chip:disabled {
   background: var(--surface-3);
   color: var(--ink-2);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   word-break: break-all;
 }
 
 .api-conn-warn {
   color: var(--warning);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1898,7 +1898,7 @@ button.prov-chip:disabled {
 .api-conn-actions .ghost-btn.small {
   padding: 5px 10px;
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .api-conn-empty {
@@ -1907,7 +1907,7 @@ button.prov-chip:disabled {
   border-radius: var(--radius-md);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
 }
 
@@ -1935,7 +1935,7 @@ button.prov-chip:disabled {
 
 .api-conn-form-head small {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 

@@ -57,7 +57,7 @@
 
 .wb-kicker {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.18em;
   color: var(--accent);
   margin-bottom: 8px;
@@ -105,7 +105,7 @@
 }
 
 .wb-stat span {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -150,7 +150,7 @@
 .wb-section-head p {
   margin: 0;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .wb-mine-row {
@@ -204,7 +204,7 @@
 
 .wb-mine-copy small {
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -249,7 +249,7 @@
   color: var(--ink-2);
   border-radius: 99px;
   padding: 4px 11px;
-  font-size: 12px;
+  font-size: 12.5px;
   transition: 120ms ease;
 }
 
@@ -312,12 +312,12 @@
 
 .wb-card-top small {
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .wb-created-dot {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--accent);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
   border-radius: 99px;
@@ -327,14 +327,14 @@
 
 .wb-card-tagline {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
 
 .wb-card-desc {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -350,7 +350,7 @@
 }
 
 .wb-entry-tag {
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 2px 7px;
   border-radius: 6px;
   background: var(--surface-2);
@@ -369,7 +369,7 @@
 }
 
 .wb-tools {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -400,7 +400,7 @@
 .wb-empty p {
   margin: 0 0 8px;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .wb-detail {
@@ -432,12 +432,12 @@
 
 .wb-scenario-badge strong {
   display: block;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .wb-scenario-badge small {
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .wb-tool-row {
@@ -448,7 +448,7 @@
 }
 
 .wb-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   font-family: var(--mono);
   letter-spacing: 0.04em;
@@ -457,7 +457,7 @@
 }
 
 .wb-tool-pill {
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 2px 7px;
   border-radius: 99px;
   background: var(--surface-2);
@@ -479,7 +479,7 @@
   color: var(--ink);
   border-radius: 8px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   transition: 120ms ease;
 }
 
@@ -540,7 +540,7 @@
 
 .wb-panel-head p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -570,7 +570,7 @@
 .wb-canvas-empty p {
   margin: 0 0 8px;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 13px;
   max-width: 400px;
 }
 
@@ -627,7 +627,7 @@
 
 .wb-artifact-main h3 {
   margin: 0 0 2px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.35;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -637,7 +637,7 @@
 
 .wb-artifact-main p {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -645,7 +645,7 @@
   position: absolute;
   top: 11px;
   right: 10px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--accent);
   background: var(--accent-soft);
   border-radius: 99px;
@@ -680,12 +680,12 @@
 }
 
 .wb-artifact-add strong {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-2);
 }
 
 .wb-artifact-add small {
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .wb-artifact-add:hover {
@@ -708,12 +708,12 @@
 
 .wb-run-head p {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
 .wb-run-count {
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   border: 1px solid var(--line);
   border-radius: 99px;
@@ -737,7 +737,7 @@
   border-radius: 10px;
   background: var(--surface-2);
   line-height: 1.55;
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -762,7 +762,7 @@
 
 .wb-run-form-foot > span {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -794,7 +794,7 @@
 }
 
 .wb-status {
-  font-size: 9.5px;
+  font-size: 11px;
   border-radius: 99px;
   padding: 1px 7px;
   background: var(--surface-3);
@@ -820,14 +820,14 @@
 }
 
 .wb-run-time {
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   margin-left: auto;
 }
 
 .wb-run-prompt {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -849,7 +849,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .wb-run-result .md h1,
@@ -862,13 +862,13 @@
 
 .wb-run-result .md p,
 .wb-run-result .md li {
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
 .wb-run-error {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--danger);
 }
 
@@ -877,7 +877,7 @@
   align-items: center;
   gap: 7px;
   margin-top: 5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--accent);
 }
 
@@ -896,7 +896,7 @@
 
 .wb-muted {
   margin: 6px 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
 }
 
@@ -943,7 +943,7 @@
 .wb-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .wb-table th,
@@ -987,7 +987,7 @@
 .wb-office-placeholder p {
   margin: 0 0 6px;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .wb-modal {
@@ -1007,7 +1007,7 @@
 
 .wb-field small {
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1035,14 +1035,14 @@
 }
 
 .wb-field-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   margin-bottom: 6px;
 }
 
 .wb-mono {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .wb-scenario-note {
@@ -1065,7 +1065,7 @@
 
 .wb-scenario-note p {
   margin: 2px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1083,7 +1083,7 @@
   background: var(--surface-2);
   border-radius: 99px;
   padding: 4px 9px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-2);
   transition: 120ms ease;
 }
@@ -1127,12 +1127,12 @@
 
 .wb-kind-card strong {
   display: block;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .wb-kind-card small {
   display: block;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-3);
   line-height: 1.4;
 }
@@ -1144,7 +1144,7 @@
 }
 
 .wb-run-preview-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   font-weight: 600;
 }
@@ -1163,7 +1163,7 @@
   border-radius: 999px;
   background: var(--ink);
   color: var(--canvas);
-  font-size: 12px;
+  font-size: 12.5px;
   box-shadow: var(--shadow-float);
   animation: rise 160ms ease-out both;
 }
@@ -1245,7 +1245,7 @@
   border-radius: 8px;
   padding: 6px 8px;
   margin: 4px 2px 0;
-  font-size: 11.5px;
+  font-size: 12px;
   text-align: left;
 }
 
@@ -1324,13 +1324,13 @@
 
 .wb-chat-head p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
 .wb-chat-status {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: 11.5px;
   border-radius: 99px;
   padding: 2px 8px;
   background: var(--surface-3);
@@ -1384,7 +1384,7 @@
 .wb-chat-empty p {
   margin: 4px 0;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .wb-msg {
@@ -1423,7 +1423,7 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -1469,7 +1469,7 @@
 }
 
 .wb-chat-tool {
-  font-size: 9.5px;
+  font-size: 11px;
   font-family: var(--mono);
   padding: 1px 6px;
   border-radius: 99px;
@@ -1554,7 +1554,7 @@
 }
 
 .wb-chat-skill {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--ink-3);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1565,7 +1565,7 @@
 
 .wb-chat-count {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   flex: 0 0 auto;
 }
@@ -1585,7 +1585,7 @@
 
 .wb-canvas-head p {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1599,7 +1599,7 @@
 }
 
 .wb-canvas-empty.compact p {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .wb-artifact-stack {
@@ -1644,7 +1644,7 @@
   margin: 9px 4px 2px;
   padding-top: 7px;
   border-top: 1px dashed var(--line);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.06em;
   color: var(--ink-3);
 }
@@ -1656,7 +1656,7 @@
   place-items: center;
   border-radius: 6px;
   background: var(--accent-soft);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .rail-workbench-chat .rail-name {
@@ -1670,7 +1670,7 @@
 .rail-capabilities .rail-tier-row .rail-item {
   padding: 6px 5px;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .rail-capabilities .rail-tier-row .rail-icon {

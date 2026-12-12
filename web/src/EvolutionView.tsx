@@ -175,7 +175,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
       void getEvolutionBuildStatus()
         .then((next) => {
           setBuild(next);
-          if (next.state === "succeeded") flash("编译打包已完成！");
+          if (next.state === "succeeded") flash("编译打包已完成");
           if (next.state === "failed") flash(next.error || "编译失败，请查看构建日志", true);
         })
         .catch(() => undefined);
@@ -190,7 +190,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
     try {
       await updatePlugin("evolution", { enabled: true });
       await loadExternal();
-      flash("已启用外源 SOTA 框架自进化循环");
+      flash("已启用外源框架进化循环");
     } catch (err) {
       flash(err instanceof Error ? err.message : "启用失败", true);
     } finally {
@@ -217,7 +217,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
     try {
       const items = await refreshEvolutionRadar();
       setRadar(items);
-      flash(`已同步最新学术与业界前沿雷达（共 ${items.length} 篇高相关论文/方案）`);
+      flash(`已刷新雷达：${items.length} 篇`);
     } catch (err) {
       flash(err instanceof Error ? err.message : "刷新雷达失败", true);
     } finally {
@@ -231,7 +231,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
       const status = await runEvolution();
       setExtStatus(status);
       await loadExternal();
-      flash("已在隔离 Git Worktree 中启动 SOTA 框架进化实验");
+      flash("已在隔离 Worktree 启动实验");
     } catch (err) {
       flash(err instanceof Error ? err.message : "启动实验失败", true);
     } finally {
@@ -246,7 +246,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
       await loadExternal();
       if (res.applied) {
         flash(
-          `提案已合入源码并生成 Git 归版提交 ${res.commitSha ? res.commitSha.slice(0, 8) : ""}！可在下方一键重编译生成最新 APP。`,
+          `提案已合入，生成提交 ${res.commitSha ? res.commitSha.slice(0, 8) : ""}。可在下方重编译。`,
         );
       } else {
         flash("合入时检测到代码冲突，可点击「⚡ AI 自动 Rebase 消解冲突」自动重演并校验", true);
@@ -264,7 +264,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
       const res = await rebaseEvolutionProposal(id);
       await loadExternal();
       if (res.rebased) {
-        flash("AI 已在隔离 Worktree 中完成冲突消解并通过 TypeScript 与单元测试校验，现在可以直接合入！");
+        flash("冲突已消解并通过校验，可直接合入");
       } else {
         flash(res.error || "自动消解冲突未通过校验", true);
       }
@@ -312,8 +312,8 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
       await loadPersonal();
       flash(
         res.created.length > 0
-          ? `诊断完成：从你的使用轨迹中提炼出 ${res.created.length} 项个人进化提案！`
-          : "诊断完成：当前各项指标良好，已同步最新记忆巩固。",
+          ? `诊断完成，生成 ${res.created.length} 项提案`
+          : "诊断完成，各项指标良好。",
       );
     } catch (err) {
       flash(err instanceof Error ? err.message : "诊断失败", true);
@@ -329,11 +329,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
     <section className="workspace-view evolution-hub">
       <header className="view-head">
         <div>
-          <div className="wb-kicker">DUAL-ENGINE SELF-EVOLUTION · 双引擎自进化中枢</div>
           <h1>自进化中心</h1>
-          <p className="view-sub">
-            一套面向<strong>外源学术与业界 SOTA 框架演进</strong>（Git Worktree 实验 + 归版回滚 + 一键编译 APP），一套面向<strong>内源个人习惯、专属技能与去噪回测</strong>。
-          </p>
         </div>
         <div className="view-actions">
           <button type="button" className="ghost-btn small" onClick={onOpenPlugins}>
@@ -380,9 +376,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>源码仓库绑定与 Worktree 实验引擎</h2>
-                <p>
-                  Heron 持续吸收 arXiv / Hugging Face Daily Papers / Web 上的最新 Agent 自进化、上下文工程与检索架构论文，在隔离的 Git Worktree 中编写补丁并跑通编译与单测后呈交给你审阅。
-                </p>
+                <p>自动吸收前沿论文，隔离 Worktree 验证后交你审阅。</p>
               </div>
               <div className="evo-head-btns">
                 {!extStatus?.enabled && (
@@ -444,12 +438,12 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>SOTA 前沿理论与架构雷达（{radar.length}）</h2>
-                <p>按对 Heron 框架的架构契合度（Fit Score）自动排序并映射可优化的源码模块。</p>
+                <p>按契合度排序，映射可优化的源码模块。</p>
               </div>
             </div>
             {radar.length === 0 ? (
               <div className="evo-empty">
-                尚未拉取前沿雷达，点击上方「📡 刷新 SOTA 情报雷达」立即抓取 arXiv 与 Hugging Face Daily Papers 最新成果。
+                尚未拉取；点上方「📡 刷新 SOTA 情报雷达」抓取。
               </div>
             ) : (
               <div className="evo-radar-grid">
@@ -479,11 +473,11 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>框架代码进化提案（{extProposals.length}）</h2>
-                <p>每个提案均在独立 Git Worktree 完成修改与校验；合入后自动生成结构化 Git Commit 归版。</p>
+                <p>提案在独立 Worktree 校验，合入后生成 Commit。</p>
               </div>
             </div>
             {extProposals.length === 0 ? (
-              <div className="evo-empty">暂无框架进化提案。配置好模型后点击「⚡ 立即启动框架进化实验」即可生成首份源码优化补丁。</div>
+              <div className="evo-empty">暂无框架进化提案；配置模型后点「⚡ 立即启动框架进化实验」生成。</div>
             ) : (
               <div className="evo-proposal-list">
                 {extProposals.map((prop) => (
@@ -587,7 +581,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>合入后一键编译最新桌面 APP</h2>
-                <p>框架代码合入源码后，可在此一键重新编译并打包最新 Heron 桌面客户端（Heron.exe / .app）。</p>
+                <p>合入后一键重编译并打包最新桌面端。</p>
               </div>
               <div className="evo-head-btns">
                 <button
@@ -632,7 +626,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>Git 进化归版时间线（{commits.length}）</h2>
-                <p>每一次合入都作为独立 Git Commit 归档；若新版本不符合预期，随时一键 `git revert` 安全回退。</p>
+                <p>每次合入生成独立 Commit，可随时 git revert 回退。</p>
               </div>
             </div>
             {commits.length === 0 ? (
@@ -678,9 +672,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>个人使用轨迹遥测与自诊断引擎</h2>
-                <p>
-                  基于本地 SQLite 真实交互数据（对话纠偏、收藏结果、跳过噪音率、工具报错轨迹），为你自动合成<strong>专属技能（SOP）</strong>、<strong>主动自动化提议</strong>、<strong>工具避坑手册</strong>与<strong>去噪回测调优</strong>。
-                </p>
+                <p>基于本地交互数据，合成专属技能、自动化提议与去噪调优。</p>
               </div>
               <button
                 type="button"
@@ -729,12 +721,12 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>内源个人进化提案（{personal?.proposals.length ?? 0}）</h2>
-                <p>所有提案均支持一键生效与随时无损回滚；盯盘标准调优附带历史样本前后对比回测。</p>
+                <p>提案可一键生效、随时回滚；调优附带前后对比回测。</p>
               </div>
             </div>
 
             {!personal || personal.proposals.length === 0 ? (
-              <div className="evo-empty">暂无待处理的内源提案，点击上方「🔍 立即诊断轨迹并生成进化提案」即可挖掘你的使用模式。</div>
+              <div className="evo-empty">暂无待处理提案；点上方「🔍 立即诊断」生成。</div>
             ) : (
               <div className="evo-proposal-list">
                 {personal.proposals.map((prop) => (
@@ -778,7 +770,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
                                 try {
                                   await approvePersonalProposal(prop.id);
                                   await loadPersonal();
-                                  flash("已批准生效！");
+                                  flash("已批准生效");
                                 } finally {
                                   setBusy("");
                                 }
@@ -865,7 +857,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>我的专属技能库（Custom Skills · {personal?.skills.length ?? 0}）</h2>
-                <p>启用的专属技能会自动出现在对话与工作台输入框上方，也会注入编排器供 Agent 主动遵循。</p>
+                <p>启用后会出现在对话输入框上方，并注入编排器。</p>
               </div>
               <button type="button" className="secondary-btn small" onClick={() => setNewSkillOpen((v) => !v)}>
                 {newSkillOpen ? "收起" : "＋ 手动新建技能"}
@@ -950,7 +942,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
               <div className="evo-card-head">
                 <div>
                   <h2>工具避坑手册（Playbooks · {personal?.playbooks.length ?? 0}）</h2>
-                  <p>从工具报错记录中提炼，自动注入对应插件的系统提示词中防止重蹈覆辙。</p>
+                  <p>从工具报错中提炼，注入插件提示词避免重犯。</p>
                 </div>
                 <button type="button" className="secondary-btn small" onClick={() => setNewPlaybookOpen((v) => !v)}>
                   {newPlaybookOpen ? "收起" : "＋ 添加规则"}
@@ -1016,7 +1008,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
               <div className="evo-card-head">
                 <div>
                   <h2>零编译动态插件工坊（{personal?.dynamicPlugins.length ?? 0}）</h2>
-                  <p>无需重编译桌面端，直接写入用户数据目录 `custom-plugins/*.mjs` 并实时热挂载新工具。</p>
+                  <p>无需重编译，写入 custom-plugins 目录即可热挂载。</p>
                 </div>
                 <div className="evo-head-btns">
                   <button
@@ -1063,7 +1055,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
                         await proposeDynamicPlugin({ ...dynDraft, autoApprove: true });
                         setDynPluginOpen(false);
                         await loadPersonal();
-                        flash("动态插件已通过安全校验并热挂载生效！");
+                        flash("动态插件已挂载生效");
                       } catch (err) {
                         flash(err instanceof Error ? err.message : "热加载失败", true);
                       }
@@ -1102,7 +1094,7 @@ export function EvolutionView({ onOpenPlugins }: { onOpenPlugins: () => void }) 
             <div className="evo-card-head">
               <div>
                 <h2>核心个人画像（L3 `USER.md` 五维档案）</h2>
-                <p>所有关于你的长期身份、目标、关注领域、交付风格与边界禁区统一在此维护，修改后下一轮立即生效。</p>
+                <p>长期身份、目标、风格与边界统一在此维护。</p>
               </div>
             </div>
 

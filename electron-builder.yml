@@ -17,6 +17,9 @@ files:
   - "!dist/**/*.map"
   - desktop/**/*
   - assets/brand/heron.ico
+  # Per-size ICO frames: the Windows tray builds a multi-resolution nativeImage
+  # from them because Electron keeps only the 256 px frame when it reads an .ico.
+  - assets/brand/heron-app-*.png
   - assets/brand/heron-icon-256.png
   - assets/brand/heron-logo.svg
   - assets/pet/**/*

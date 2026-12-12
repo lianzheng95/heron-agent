@@ -213,7 +213,7 @@ function ActivityJournalSection({
             {title}（{entries.length}）
           </strong>
           <div className="view-muted" style={{ fontSize: 12, marginTop: 2 }}>
-            自动感知已开启信息源中的个人动态（飞书云文档编辑、飞书协同、本地工作区与 Git 提交）并落盘至本地 journal/YYYY-MM-DD.md。
+            自动记录飞书文档、协作、工作区与 Git 提交。
           </div>
         </div>
         <button type="button" className="secondary-btn small" disabled={scanning} onClick={onScanNow}>
@@ -227,7 +227,7 @@ function ActivityJournalSection({
       )}
       {entries.length === 0 ? (
         <div className="view-muted" style={{ fontSize: 12.5 }}>
-          该时间段暂无自动捕捉的个人动态；当你在已开启的飞书文档或绑定工作区编辑内容后，Heron 会在后台自动记入此处。
+          该时间段暂无个人动态。
         </div>
       ) : (
         <div className="activity-journal-list">
@@ -855,9 +855,9 @@ export function BriefingWorkspace({
           <p className="view-sub">
             {currentPeriodEnabled
               ? period === "day"
-                ? `已开启每日自动更新（每天 ${effectiveDailyTime}）· 汇总各任务的产出与来源脉络。`
-                : `已开启每周自动更新（每${WEEKDAYS[effectiveWeeklyDay]} ${effectiveWeeklyTime}）· 汇总成果与趋势对比。`
-              : "简报属于按需开启的定时任务：选好时间并开启后，Heron 会到点自动汇总，不需要手动刷新。"}
+                ? `每天 ${effectiveDailyTime} 自动更新`
+                : `每${WEEKDAYS[effectiveWeeklyDay]} ${effectiveWeeklyTime} 自动更新`
+              : "按需开启：选好时间，开启后到点自动汇总。"}
           </p>
         </div>
         <div className="view-actions">
@@ -907,8 +907,8 @@ export function BriefingWorkspace({
           <h2>{period === "day" ? "每日简报任务尚未开启" : "每周汇总任务尚未开启"}</h2>
           <p className="view-muted">
             {period === "day"
-              ? `先选一个每天自动汇总的时间，开启后 Heron 会在到点时把昨天的结果整理成分层日报。`
-              : `先选一个每周自动汇总的日子与时间，开启后 Heron 会在到点时整理上一自然周的周报。`}
+              ? "选好每天汇总时间，开启后自动生成日报。"
+              : "选好每周汇总日子，开启后自动生成周报。"}
           </p>
           <div className="briefing2-plan-picker">
             <PlanPicker
@@ -1073,7 +1073,6 @@ export function BriefingWorkspace({
               {digest.items.length === 0 ? (
                 <div className="thread-empty">
                   <p>{digest.date} 还没有完成的结果。</p>
-                  <p className="view-muted">任务在后台持续运行，或者可以翻看前一天或切换到周报。</p>
                 </div>
               ) : null}
 
@@ -1218,7 +1217,6 @@ export function BriefingWorkspace({
               {weekly.groups.length === 0 ? (
                 <div className="thread-empty">
                   <p>这一周还没有结果。</p>
-                  <p className="view-muted">可以翻看「上一周」，或在对话里给 Heron 布置新的关注任务。</p>
                 </div>
               ) : null}
 

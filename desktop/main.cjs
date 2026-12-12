@@ -7,6 +7,7 @@ const {
   dialog,
   ipcMain,
   nativeImage,
+  net,
   screen,
   session,
   shell,
@@ -127,6 +128,27 @@ const windowStateFile = process.env.HERON_WINDOW_STATE || path.join(userData, "w
 const petStateFile = path.join(userData, "pet-state.json");
 const updatesDir = path.join(userData, "updates");
 const iconPath = path.join(appRoot, "assets", "brand", "heron.ico");
+/**
+ * Per-size PNG frames emitted next to heron.ico by scripts/brand-build.py.
+ *
+ * `nativeImage.createFromPath()` on a multi-frame .ico keeps a single
+ * representation (the 256 px frame), so a Windows tray icon built from the .ico
+ * would downscale that drawing into an unreadable 16 px smudge. The build also
+ * writes one PNG per ICO frame; the tray assembles them into a multi-resolution
+ * NativeImage and falls back to the .ico when the PNGs are missing.
+ */
+const appIconFramePath = (size) => path.join(appRoot, "assets", "brand", `heron-app-${size}.png`);
+
+function createTrayImage() {
+  const image = nativeImage.createEmpty();
+  for (const [size, scaleFactor] of [[16, 1], [24, 1.5], [32, 2], [48, 3]]) {
+    const frame = nativeImage.createFromPath(appIconFramePath(size));
+    if (frame.isEmpty()) continue;
+    image.addRepresentation({ scaleFactor, dataURL: frame.toDataURL() });
+  }
+  if (!image.isEmpty()) return image;
+  return nativeImage.createFromPath(iconPath);
+}
 
 let mainWindow = null;
 let petWindow = null;
@@ -398,6 +420,37 @@ function sha256File(file) {
 }
 
 /**
+ * Open the installer download response.
+ *
+ * Electron's `net.fetch` runs through Chromium's network stack, so it honours
+ * the system proxy / PAC configuration exactly like the browser. That is the
+ * fix for in-app updates crawling on proxied networks: Node's global fetch
+ * (undici) has its own HTTP stack and ignores system proxies. The `net` module
+ * is only usable after the app is ready, and `configureUpdates()` is called from
+ * `boot()` inside `app.whenReady()`, so the handler always runs after ready.
+ *
+ * Node's global fetch stays as the fallback for non-Electron contexts/tests and
+ * as a safety net if Chromium cannot open the request at all (it is not retried
+ * once a response started streaming).
+ */
+async function fetchInstallerResponse(url, options) {
+  if (app.isReady() && typeof net?.fetch === "function") {
+    try {
+      log("update download: using Chromium net stack (system proxy/PAC)");
+      const response = await net.fetch(url, options);
+      return { response, transport: "chromium-net" };
+    } catch (error) {
+      if (options?.signal?.aborted) throw error;
+      log(`update download: Chromium net stack failed (${error.message}); retrying with Node fetch`);
+    }
+  } else {
+    log("update download: Electron net stack unavailable, using Node fetch");
+  }
+  const response = await fetch(url, options);
+  return { response, transport: "node-fetch" };
+}
+
+/**
  * Installer download / install IPC.
  *
  * The renderer is never trusted with *what* gets downloaded or executed: it
@@ -492,7 +545,7 @@ function configureUpdates() {
     activeDownload = controller;
     const maxBytes = 400 * 1024 * 1024;
     try {
-      const response = await fetch(url, {
+      const { response, transport } = await fetchInstallerResponse(url, {
         headers: { "user-agent": `Heron/${app.getVersion()} updater` },
         redirect: "follow",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]),
@@ -526,7 +579,7 @@ function configureUpdates() {
       fs.renameSync(partial, target);
       verifiedInstaller = { path: target, sha256, version: release.version };
       sendProgress({ received, total: total || received, done: true });
-      log(`update downloaded: ${target} (${received} bytes, sha256=${sha256})`);
+      log(`update downloaded via ${transport}: ${target} (${received} bytes, sha256=${sha256})`);
       return { path: target, bytes: received, sha256, filename: safeName, version: release.version };
     } catch (error) {
       try {
@@ -899,7 +952,7 @@ function rebuildTrayMenu() {
 function createTray() {
   if (tray) return;
   try {
-    const image = nativeImage.createFromPath(iconPath);
+    const image = createTrayImage();
     tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
     tray.setToolTip("Heron");
     rebuildTrayMenu();

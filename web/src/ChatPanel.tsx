@@ -54,9 +54,9 @@ export interface HomeContext {
 }
 
 const HOME_STARTERS = [
-  "盯 arXiv 上的最新 Agent 自进化论文，总结核心方法与实验收益",
-  "每天早上 9:00 汇总昨日高价值结果并生成重点简报",
-  "读取当前工作区目录结构，帮我梳理文件与待办",
+  "盯 arXiv 上最新的 Agent 论文",
+  "每天 9:00 汇总昨日重点",
+  "梳理当前工作区文件与待办",
 ];
 
 /** The monitor/schedule this conversation belongs to (its results conversation). */
@@ -94,6 +94,7 @@ export function ChatPanel({
   apiConnections,
   activeConnectionId,
   onSwitchConnection,
+  onManageConnections,
   probeEnabled,
   probeOutcomes,
   externalDraft,
@@ -134,6 +135,7 @@ export function ChatPanel({
   apiConnections?: ApiConnectionView[];
   activeConnectionId?: string;
   onSwitchConnection?: (id: string) => void | Promise<void>;
+  onManageConnections?: () => void;
   probeEnabled: boolean;
   probeOutcomes: Record<string, ProfileProbeAction>;
   externalDraft?: { text: string; nonce: number };
@@ -174,7 +176,6 @@ export function ChatPanel({
         streaming={streaming}
         sessionId={sessionId}
         suggestion={suggestion}
-        dayBanner="你的全天候个人智能体编排中枢"
         workspaceDir={workspaceDir}
         defaultWorkspace={defaultWorkspace}
         recentWorkspaces={recentWorkspaces}
@@ -194,6 +195,7 @@ export function ChatPanel({
         apiConnections={apiConnections}
         activeConnectionId={activeConnectionId}
         onSwitchConnection={onSwitchConnection}
+        onManageConnections={onManageConnections}
         externalDraft={externalDraft}
         onSend={onSend}
         onSlash={onSlash}
@@ -268,9 +270,6 @@ export function ChatPanel({
               <HeronGlyph />
             </div>
             <h1 className="home-wordmark">Heron</h1>
-            <p className="home-lede">
-              免登录直达你的本地智能工作区。持续盯信息源、定时主动交付、沉淀个人专属技能与框架自进化。
-            </p>
           </div>
         }
         beforeComposerSlot={

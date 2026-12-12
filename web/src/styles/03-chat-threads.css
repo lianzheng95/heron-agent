@@ -39,7 +39,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -50,7 +50,7 @@
 
 .editor-field small {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -89,7 +89,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -109,7 +109,7 @@
 .editor-check em {
   font-style: normal;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .editor-check.has-error {
@@ -130,7 +130,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .editor-inline {
@@ -144,7 +144,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -156,7 +156,7 @@
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .link-btn {
@@ -189,7 +189,7 @@
   border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line));
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--warning) 8%, var(--surface));
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -199,7 +199,7 @@
 
 .composer-hint code,
 .slash-hint code {  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--surface-3);
@@ -219,7 +219,7 @@
   gap: 10px;
   align-items: baseline;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-2);
 }
 
@@ -254,7 +254,7 @@
 }
 
 .saved-move .bookmark-btn {
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.1;
   padding: 0 4px;
 }
@@ -271,7 +271,7 @@
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .intent-history {
@@ -298,7 +298,7 @@
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -310,7 +310,7 @@
 
 .intent-history-list p {
   margin: 5px 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--ink-2);
   white-space: pre-wrap;
@@ -322,7 +322,7 @@
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -352,7 +352,7 @@
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .topbar-search:focus {
@@ -371,7 +371,7 @@
 .search-section h2 {
   margin: 0;
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
@@ -385,7 +385,7 @@
   border-radius: 999px;
   background: var(--surface-3);
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .search-row {
@@ -459,7 +459,7 @@
   border-radius: 999px;
   background: var(--surface-3);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .result-row {
@@ -481,7 +481,7 @@
 .note-promote {
   margin-left: 8px;
   padding: 0 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--accent);
 }
 
@@ -496,7 +496,7 @@
   border-left: 2px solid var(--accent);
   border-radius: 0 6px 6px 0;
   background: color-mix(in srgb, var(--accent) 7%, transparent);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -508,13 +508,13 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .ask-btn {
   flex: 0 0 auto;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -575,12 +575,12 @@
 }
 
 .result-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
 .result-summary {
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink-2);
 }
@@ -592,7 +592,7 @@
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .saved-view .thread-group {
@@ -615,7 +615,7 @@
 }
 
 .import-card input[type="file"] {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -653,14 +653,14 @@
 }
 
 .template-tags {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   letter-spacing: 0.02em;
 }
 
 .template-card p {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-2);
   flex: 1 1 auto;
@@ -671,7 +671,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* --------------------------------------------------------------- ops memory */
@@ -688,7 +688,7 @@
 
 .memory-card h3 {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
 }
@@ -710,7 +710,7 @@
   border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -733,7 +733,7 @@
   background: var(--surface-2);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .memory-add {
@@ -749,12 +749,12 @@
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .memory-raw summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
   padding: 4px 0;
 }
@@ -778,7 +778,7 @@
   align-items: center;
   gap: 6px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--mono);
 }
 
@@ -799,7 +799,7 @@
   color: var(--ink-3);
   border-radius: 999px;
   padding: 1px 7px;
-  font-size: 10px;
+  font-size: 11.5px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -829,7 +829,7 @@
 
 .rail-sessions-head {
   color: var(--ink-3);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   padding: 2px 0 4px;
@@ -855,7 +855,7 @@
   display: flex;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
@@ -872,7 +872,7 @@
 }
 
 .rail-session-meta {
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -891,13 +891,13 @@
 }
 
 .session-title {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-2);
 }
 
 .session-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   font-family: var(--mono);
 }
@@ -912,7 +912,7 @@
 .memory-hint {
   margin-left: 8px;
   font-weight: 400;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .trace-pre {
@@ -972,7 +972,7 @@
 
 .settings-block-head small {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -985,7 +985,7 @@
 
 .settings-row > label {
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .settings-row input,
@@ -995,7 +995,7 @@
 
 .settings-row .settings-value {
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   word-break: break-all;
 }
 
@@ -1008,7 +1008,7 @@
 
 .settings-note {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   word-break: break-word;
 }
@@ -1027,7 +1027,7 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
@@ -1054,7 +1054,7 @@
 .settings-entry p {
   margin: 0;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
 }
 
@@ -1101,7 +1101,7 @@
   border: 0;
   background: none;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 0;
   cursor: pointer;
 }
@@ -1122,7 +1122,7 @@
   color: var(--ink-3);
   border-radius: 999px;
   padding: 3px 12px;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 
@@ -1151,7 +1151,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   font-family: var(--mono);
   margin: 0 0 4px;
@@ -1178,7 +1178,7 @@
 
 .trace-group > summary {
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .trace-title.is-running {
@@ -1198,7 +1198,7 @@
 
 .trace-row > summary {
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   min-width: 0;
 }
 
@@ -1211,7 +1211,7 @@
   flex: 0 0 15px;
   text-align: center;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .trace-label {
@@ -1220,7 +1220,7 @@
 
 .trace-detail {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1235,7 +1235,7 @@
   gap: 8px;
   color: var(--ink-3);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   flex: 0 0 auto;
 }
 
@@ -1270,7 +1270,7 @@ details[open] > summary .trace-chevron::after {
   border: 0;
   color: var(--ink-3);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1285,7 +1285,7 @@ details[open] > summary .trace-chevron::after {
 .trace-thinking-text {
   white-space: pre-wrap;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.7;
   padding: 2px 0 8px;
 }
@@ -1294,7 +1294,7 @@ details[open] > summary .trace-chevron::after {
 .trace-context {
   margin: 0 0 4px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1314,7 +1314,7 @@ details[open] > summary .trace-chevron::after {
 .trace-context-body {
   padding: 2px 0 6px 20px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--ink-3);
 }
@@ -1342,7 +1342,7 @@ details[open] > summary .trace-chevron::after {
   color: var(--ink-3);
   opacity: 0;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 12.5px;
   padding: 4px 5px;
   border-radius: 6px;
 }
@@ -1364,14 +1364,14 @@ details[open] > summary .trace-chevron::after {
 
 .rail-more {
   margin-left: 30px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
 .search-kind {
   flex: 0 0 28px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   text-align: center;
   padding-top: 2px;
@@ -1433,7 +1433,7 @@ details[open] > summary .trace-chevron::after {
 
 .thread-block h4 {
   margin: 0 0 4px;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 500;
   letter-spacing: 0.08em;
   color: var(--ink-3);
@@ -1448,7 +1448,7 @@ details[open] > summary .trace-chevron::after {
 
 .thread-block p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--ink-2);
 }
@@ -1485,13 +1485,13 @@ details[open] > summary .trace-chevron::after {
 
 .task-overview-row > span {
   padding-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
 .task-overview-row > p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--ink-2);
 }
@@ -1507,7 +1507,7 @@ details[open] > summary .trace-chevron::after {
   background: transparent;
   border-radius: 6px;
   padding: 2px 6px;
-  font-size: 10px;
+  font-size: 11.5px;
   line-height: 1.4;
   color: var(--ink-3);
 }
@@ -1644,7 +1644,7 @@ details[open] > summary .trace-chevron::after {
 
 .settings-nav-title {
   padding: 2px 8px 6px;
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   color: var(--ink-3);
 }
@@ -1700,7 +1700,7 @@ details[open] > summary .trace-chevron::after {
 }
 
 .settings-nav-user small {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -1791,7 +1791,7 @@ details[open] > summary .trace-chevron::after {
 
 .mention-menu-head {
   padding: 1px 8px 5px;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
   letter-spacing: 0.06em;
 }
@@ -1807,7 +1807,7 @@ details[open] > summary .trace-chevron::after {
   background: none;
   color: var(--ink-2);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -1822,7 +1822,7 @@ details[open] > summary .trace-chevron::after {
   padding: 1px 5px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -1833,7 +1833,7 @@ button.slash-hint {
   background: none;
   color: var(--ink-2);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -2009,14 +2009,14 @@ button.slash-hint {
   margin: 8px auto 0;
   min-width: 0;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
 .chat-fork-lineage-ico {
   flex: 0 0 auto;
   color: var(--accent);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .chat-fork-lineage-text {
@@ -2043,7 +2043,7 @@ button.slash-hint {
 }
 
 .msg-fork-ico {
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1;
 }
 
@@ -2074,7 +2074,7 @@ button.slash-hint {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .api-switcher {
@@ -2097,7 +2097,7 @@ button.slash-hint {
   background: var(--surface-2);
   color: var(--ink-2);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
@@ -2122,7 +2122,7 @@ button.slash-hint {
   flex: 0 0 auto;
   color: var(--ink-3);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.04em;
 }
 
@@ -2136,7 +2136,7 @@ button.slash-hint {
 .api-switcher-warn {
   flex: 0 0 auto;
   color: var(--warning);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
 }
 
@@ -2173,7 +2173,7 @@ button.slash-hint {
 .api-switcher-menu-head {
   padding: 3px 8px 6px;
   color: var(--ink-3);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.04em;
   white-space: nowrap;
 }
@@ -2217,7 +2217,7 @@ button.slash-hint {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink);
 }
 
@@ -2227,7 +2227,7 @@ button.slash-hint {
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
@@ -2238,7 +2238,7 @@ button.slash-hint {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-3);
-  font-size: 10px;
+  font-size: 11.5px;
   line-height: 1.5;
 }
 
@@ -2246,7 +2246,7 @@ button.slash-hint {
   grid-column: 2;
   grid-row: 1 / span 2;
   color: var(--warning);
-  font-size: 10px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 

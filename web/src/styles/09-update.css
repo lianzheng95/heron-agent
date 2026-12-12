@@ -33,7 +33,7 @@
   display: block;
   margin-bottom: 3px;
   color: var(--ink-4);
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.04em;
 }
 
@@ -45,7 +45,7 @@
 .update-meta {
   margin: 0;
   color: var(--ink-4);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .update-release {
@@ -71,7 +71,7 @@
 
 .update-release header span {
   color: var(--ink-4);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .update-notes {
@@ -84,7 +84,7 @@
   background: var(--canvas);
   color: var(--ink-2);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   word-break: break-word;
 }
@@ -99,7 +99,7 @@
 
 .update-notes h4 {
   margin: 10px 0 4px;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .update-notes ul,
@@ -115,7 +115,7 @@
 .update-safety {
   margin: 0 0 12px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -128,7 +128,7 @@
 .update-downloaded {
   margin: 10px 0 0;
   color: var(--ink-4);
-  font-size: 10px;
+  font-size: 11.5px;
   line-height: 1.5;
   word-break: break-all;
 }
@@ -150,7 +150,7 @@
   margin: 0 auto;
   max-width: 440px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -159,7 +159,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink-4);
-  font-size: 10px;
+  font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -216,7 +216,7 @@
   justify-content: space-between;
   margin-top: 6px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .update-confirm {
@@ -236,7 +236,7 @@
   margin: 0 0 10px;
   padding-left: 18px;
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
@@ -269,7 +269,7 @@
 .update-reminder p {
   margin: 4px 0 12px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -295,13 +295,13 @@
 
 .update-notice-toast strong {
   display: block;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .update-notice-toast p {
   margin: 2px 0 0;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 

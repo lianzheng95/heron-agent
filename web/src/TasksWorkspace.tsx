@@ -163,7 +163,7 @@ export function TasksWorkspace({
     try {
       await runAutomationNow(id);
       await onChanged();
-      flash("已立即触发执行，结果将直接推送至该任务的关联对话中");
+      flash("已触发执行，结果见关联对话");
     } catch (err) {
       flash(err instanceof Error ? err.message : "立即执行失败", true);
     } finally {
@@ -214,9 +214,6 @@ export function TasksWorkspace({
       <header className="view-head">
         <div>
           <h1>任务中心</h1>
-          <p className="view-sub">
-            这里只管理任务条目、简报开关与信息源插件。所有任务的执行结果均直接在对应的关联对话中呈现，不再重复堆叠结果列表。
-          </p>
         </div>
         <div className="view-actions">
           <button type="button" className="primary-btn small" onClick={onNewAutomation}>
@@ -292,9 +289,6 @@ export function TasksWorkspace({
           {entries.length === 0 ? (
             <div className="thread-empty">
               <p>{monitors.length + schedules.length === 0 ? "还没有配置后台任务。" : "没有匹配的任务条目。"}</p>
-              <p className="view-muted">
-                你可以直接点击右上角「＋ 新建任务」，或者在对话中用自然语言让 Heron 帮你持续盯盘/定时执行；任务产出都会直接出现在关联对话中。
-              </p>
               <button type="button" className="primary-btn small" onClick={onNewAutomation}>
                 ＋ 创建第一个任务
               </button>
@@ -327,7 +321,7 @@ export function TasksWorkspace({
                         <span className="task-entry-chat-hint">
                           {linkedChat
                             ? `关联对话：${linkedChat.title}`
-                            : "独立配置任务 · 点击查看结果将自动关联专属对话"}
+                            : "独立任务 · 结果自动关联专属对话"}
                         </span>
                       </div>
                     </div>
@@ -413,9 +407,9 @@ export function TasksWorkspace({
                 </button>
               </div>
               <p className="view-muted">
-                开启后，Heron 将在每天指定时间自动汇总前一天各任务的产出、重点与来源脉络，并更新左侧「简报 → 日报」。
+                到点汇总前一天产出，更新左侧「简报 → 日报」。
               </p>
-              <p className="briefing2-hint">默认 09:00，可自行调整；到点自动汇总，错过会顺延补推一次。</p>
+              <p className="briefing2-hint">默认 09:00；错过会顺延一次。</p>
               <div className="briefing-task-controls">
                 <label className="field" style={{ flex: 1 }}>
                   <span>每日更新时间</span>
@@ -481,9 +475,9 @@ export function TasksWorkspace({
                 </button>
               </div>
               <p className="view-muted">
-                开启后，Heron 将按自然周汇总产出分布、近 4 周趋势对比与精选重点，并更新左侧「简报 → 周报」。
+                到点汇总上一自然周，更新左侧「简报 → 周报」。
               </p>
-              <p className="briefing2-hint">默认 周一 09:00，可自行调整；到点自动汇总上一自然周。</p>
+              <p className="briefing2-hint">默认 周一 09:00；汇总上一自然周。</p>
               <div className="briefing-task-controls">
                 <label className="field">
                   <span>每周执行日</span>

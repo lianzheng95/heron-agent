@@ -206,6 +206,8 @@ export interface ConversationSurfaceProps {
   apiConnections?: ApiConnectionView[];
   activeConnectionId?: string;
   onSwitchConnection?: (id: string) => void | Promise<void>;
+  /** Opens the API connections section in user settings (single-connection case). */
+  onManageConnections?: () => void;
   renderMessageActions?: (message: ChatMessage) => ReactNode;
   externalDraft?: { text: string; nonce: number };
   onSend: (text: string, references?: ChatEntityRef[]) => void;
@@ -244,6 +246,7 @@ export function ConversationSurface({
   apiConnections = [],
   activeConnectionId,
   onSwitchConnection,
+  onManageConnections,
   renderMessageActions,
   externalDraft,
   onSend,
@@ -267,6 +270,8 @@ export function ConversationSurface({
   const activeConnection =
     apiConnections.find((connection) => connection.id === activeConnectionId) ?? apiConnections[0];
   const canSwitchConnection = apiConnections.length > 1 && Boolean(onSwitchConnection);
+  /** The menu always opens: with one connection it still offers "管理 API 连接". */
+  const canOpenApiMenu = apiConnections.length > 0 || Boolean(onManageConnections);
   const switchingConnection = pendingConnectionId !== "";
 
   useEffect(() => {
@@ -793,8 +798,8 @@ export function ConversationSurface({
           />
           <div className="composer-tool-line">
             <div className="composer-tool-left">
-              {apiConnections.length > 0 && (
-                <div className="api-switcher" ref={apiSwitcherRef} title="切换后下一轮回复生效">
+              {canOpenApiMenu && (
+                <div className="api-switcher" ref={apiSwitcherRef}>
                   {switchingConnection ? (
                     <button
                       type="button"
@@ -812,17 +817,12 @@ export function ConversationSurface({
                       ref={apiTriggerRef}
                       type="button"
                       className="api-switcher-btn"
-                      aria-haspopup="listbox"
+                      aria-haspopup="menu"
                       aria-expanded={apiMenuOpen}
                       aria-label={`API 连接：${activeConnection?.name ?? "未配置"}${
                         activeConnection?.hasKey ? "" : "（无 API Key）"
-                      }，切换后下一轮回复生效`}
-                      title={
-                        canSwitchConnection
-                          ? "切换后下一轮回复生效"
-                          : "当前只有一个 API 连接；在设置中添加更多连接后可在这里切换"
-                      }
-                      disabled={!canSwitchConnection}
+                      }`}
+                      title={canSwitchConnection ? "切换 API 连接" : "查看或管理 API 连接"}
                       onClick={() => setApiMenuOpen((open) => !open)}
                     >
                       <span className="api-switcher-prefix">API:</span>
@@ -834,16 +834,16 @@ export function ConversationSurface({
                     </button>
                   )}
                   {apiMenuOpen && (
-                    <div className="api-switcher-menu" role="listbox" aria-label="切换 API 连接" ref={apiMenuRef}>
-                      <div className="api-switcher-menu-head">切换后下一轮回复生效</div>
+                    <div className="api-switcher-menu" role="menu" aria-label="API 连接" ref={apiMenuRef}>
+                      {canSwitchConnection && <div className="api-switcher-menu-head">切换后下一轮回复生效</div>}
                       {apiConnections.map((connection) => {
                         const isActive = connection.id === activeConnection?.id;
                         return (
                           <button
                             key={connection.id}
                             type="button"
-                            role="option"
-                            aria-selected={isActive}
+                            role="menuitemradio"
+                            aria-checked={isActive}
                             className={`api-switcher-option ${isActive ? "is-active" : ""}`}
                             onClick={() => void chooseConnection(connection.id)}
                             title={`${connection.name} · ${connection.providerLabel} · ${connection.model}${
@@ -861,6 +861,22 @@ export function ConversationSurface({
                           </button>
                         );
                       })}
+                      {onManageConnections && (
+                        <>
+                          <div className="api-switcher-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="api-switcher-manage"
+                            onClick={() => {
+                              setApiMenuOpen(false);
+                              onManageConnections();
+                            }}
+                          >
+                            ＋ 管理 API 连接
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

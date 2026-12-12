@@ -268,7 +268,7 @@ export function Sidebar({
             <div className="rail-list">
               {conversationList.length === 0 && (
                 <button type="button" className="rail-empty-btn" onClick={onNewChat}>
-                  还没有会话，点「新会话」开始
+                  还没有会话
                 </button>
               )}
               {conversationList.slice(0, 30).map((session) => {
@@ -378,7 +378,7 @@ export function Sidebar({
             <div className="rail-list">
               {taskEntries.length === 0 ? (
                 <button type="button" className="rail-empty-btn" onClick={onNewAutomation}>
-                  还没有任务，点「新任务」开始
+                  还没有任务
                 </button>
               ) : (
                 taskEntries.slice(0, 20).map((item) => {
@@ -503,17 +503,14 @@ export function Sidebar({
           <div className="rail-user-menu" role="menu">
             <div className="rail-user-menu-head">
               <strong>{currentProfile}</strong>
-              <small>本地用户</small>
             </div>
             <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenSettings)}>
               <IconUser size={15} />
               <span>用户配置</span>
-              <small>模型、密钥、工作区与系统</small>
             </button>
             <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenUsers)}>
               <IconSwitch size={15} />
               <span>切换用户</span>
-              <small>切换、新建或删除用户</small>
             </button>
             <div className="rail-user-menu-sep" />
             <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenEvolution)}>
@@ -537,7 +534,6 @@ export function Sidebar({
           <span className="rail-profile-avatar">{(currentProfile || "?").slice(0, 1).toUpperCase()}</span>
           <span className="rail-profile-copy">
             <strong>{currentProfile}</strong>
-            <small>用户配置与系统</small>
           </span>
           <IconChevron size={12} className={`rail-chevron up ${userMenuOpen ? "open" : ""}`} />
         </button>

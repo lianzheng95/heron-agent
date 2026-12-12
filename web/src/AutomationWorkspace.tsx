@@ -248,7 +248,7 @@ export function AutomationWorkspace({
       const res = await runAutomationNow(item.id);
       await onChanged();
       if (res.kind === "schedule") {
-        flash("已立即派发一次定时执行任务，稍后在「处理结果」查看产出");
+        flash("已派发一次执行，结果见「处理结果」");
       } else {
         flash(`已立即拉取 ${res.polled ?? 0} 个信息源，捕获 ${res.newEvents ?? 0} 条新事件`);
       }
@@ -327,7 +327,7 @@ export function AutomationWorkspace({
         });
       }
       await onChanged();
-      flash("任务设置已保存，下一次触发立即生效");
+      flash("任务设置已保存");
     } catch (err) {
       flash(err instanceof Error ? err.message : "保存失败", true);
     } finally {
@@ -363,7 +363,7 @@ export function AutomationWorkspace({
           <p className="view-sub">
             {isMonitor
               ? monitor!.intent
-              : `${frequencyLabel(schedule!.frequency, schedule!.weekday)} ${schedule!.timeOfDay} · 下次执行：${timeLabel(schedule!.nextAt)} · ${schedule!.instruction}`}
+              : `${frequencyLabel(schedule!.frequency, schedule!.weekday)} ${schedule!.timeOfDay} · 下次执行：${timeLabel(schedule!.nextAt)}`}
           </p>
         </div>
 
@@ -465,9 +465,6 @@ export function AutomationWorkspace({
           {visibleTasks.length === 0 ? (
             <div className="thread-empty">
               <p>{scopedTasks.length === 0 ? "还没有产出结果。" : "没有匹配当前筛选的结果。"}</p>
-              <p className="view-muted">
-                你可以点击右上角「▶ 立即执行」马上触发一次，或在「任务设置」中调整判断标准与工作区。
-              </p>
             </div>
           ) : (
             <div className="results-list">

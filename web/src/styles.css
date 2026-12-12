@@ -14,3 +14,5 @@
 @import "./styles/10-pet-anim.css";
 /* v1.0.1 — Briefing V2（日报/周报分层视图）。 */
 @import "./styles/11-briefing-v2.css";
+/* v1.0.2 — 外壳视觉收敛：侧栏抽屉化、色调分层、去框线、字号提升。 */
+@import "./styles/12-v102-polish.css";

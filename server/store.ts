@@ -55,6 +55,19 @@ export { uid } from "./clock.js";
 export const DEFAULT_PROVIDER = defaultProvider();
 export const DEFAULT_MODEL = defaultModel(DEFAULT_PROVIDER);
 
+/**
+ * `deepseek-chat` was shipped as the default DeepSeek model by older builds even
+ * though the DeepSeek API never served it. `deepseek-flash` is the real chat
+ * model that replaces it in both the catalog and persisted settings.
+ */
+export const LEGACY_DEEPSEEK_MODEL = "deepseek-chat";
+export const DEEPSEEK_DEFAULT_MODEL = "deepseek-flash";
+
+/** Map a persisted model id onto its replacement, but only for built-in DeepSeek. */
+function replaceLegacyDeepseekModel(provider: string | undefined, model: string | undefined): string | undefined {
+  return provider === "deepseek" && model === LEGACY_DEEPSEEK_MODEL ? DEEPSEEK_DEFAULT_MODEL : undefined;
+}
+
 const TASK_CAP = 200;
 const CHAT_CAP = 100;
 const SEEN_WINDOW = 20;
@@ -740,6 +753,65 @@ export class Store {
     if (settings.briefingWeeklyDay !== 0 || settings.briefingWeeklyTime !== "20:00") return false;
     this.updateSettings({ briefingWeeklyDay: 1, briefingWeeklyTime: "09:00" });
     return true;
+  }
+
+  /**
+   * Older builds stored the non-existent DeepSeek model id `deepseek-chat` as
+   * the default model and in API connections (plus the `config.json` overlay,
+   * which re-applies settings on every boot). Rewrite the *exact* legacy id to
+   * the real `deepseek-flash`, but only for the built-in DeepSeek provider:
+   * custom providers and user-typed model ids are never touched. Idempotent —
+   * returns the number of rewritten entries, which is 0 on a clean database.
+   */
+  migrateLegacyModelIds(): number {
+    const settings = this.getSettings();
+    let rewritten = 0;
+
+    const nextModel = replaceLegacyDeepseekModel(settings.provider, settings.model);
+    if (nextModel !== undefined) rewritten += 1;
+
+    const connections = settings.apiConnections ?? [];
+    const migratedConnections = connections.map((connection) => {
+      const nextConnectionModel = replaceLegacyDeepseekModel(connection.provider, connection.model);
+      if (nextConnectionModel === undefined) return connection;
+      rewritten += 1;
+      return { ...connection, model: nextConnectionModel, updatedAt: nowIso() };
+    });
+
+    // Background workers may target a different provider than the chat default.
+    const backgroundProvider = settings.backgroundProvider ?? settings.provider;
+    const nextBackgroundModel = replaceLegacyDeepseekModel(backgroundProvider, settings.backgroundModel);
+    if (nextBackgroundModel !== undefined) rewritten += 1;
+
+    // `applyConfig()` re-applies these values on every boot, so patch the file
+    // too — otherwise the next launch would resurrect the dead model id.
+    let configChanged = false;
+    const nextConfigModel = replaceLegacyDeepseekModel(this.config.provider ?? settings.provider, this.config.model);
+    if (nextConfigModel !== undefined) {
+      this.config.model = nextConfigModel;
+      configChanged = true;
+      rewritten += 1;
+    }
+    const nextConfigBackgroundModel = replaceLegacyDeepseekModel(
+      this.config.backgroundProvider ?? this.config.provider ?? settings.provider,
+      this.config.backgroundModel,
+    );
+    if (nextConfigBackgroundModel !== undefined) {
+      this.config.backgroundModel = nextConfigBackgroundModel;
+      configChanged = true;
+      rewritten += 1;
+    }
+    if (configChanged) this.saveConfig();
+
+    const patch: Partial<AppSettings> = {};
+    if (nextModel !== undefined) patch.model = nextModel;
+    if (migratedConnections.some((connection, index) => connection !== connections[index])) {
+      patch.apiConnections = migratedConnections;
+    }
+    if (nextBackgroundModel !== undefined) patch.backgroundModel = nextBackgroundModel;
+    if (Object.keys(patch).length > 0) this.updateSettings(patch);
+
+    return rewritten;
   }
 
   rememberWorkspace(dir: string): string[] {    const clean = dir.trim();

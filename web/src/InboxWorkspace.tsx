@@ -150,11 +150,6 @@ export function InboxWorkspace({
       {!embedded && <header className="view-head">
         <div>
           <h1>{monitorId ? `收件箱 · ${monitors.find((item) => item.id === monitorId)?.name ?? ""}` : "收件箱"}</h1>
-          <p className="view-sub">
-            {monitorId
-              ? "这个关注任务相关的条目都留在这里：已经交给它处理的、还在排队的，都能看到。"
-              : "来源发现的所有内容都会先到这里，再决定交给哪些关注任务。"}
-          </p>
         </div>
       </header>}
 
@@ -214,7 +209,7 @@ export function InboxWorkspace({
 
       {notice && <div className={`view-notice ${notice.error ? "error" : ""}`}>{notice.text}</div>}
       {error && <div className="view-error">{error}</div>}
-      {monitors.length === 0 && <div className="view-note">还没有关注任务。先在对话里建一个，再把内容交给它处理。</div>}
+      {monitors.length === 0 && <div className="view-note">还没有关注任务，可先在对话里创建。</div>}
 
       <div className="inbox-body">
         <div className="inbox-list">
@@ -262,7 +257,7 @@ export function InboxWorkspace({
           {selected && (
             <>
               <div className="inbox-detail-head">
-                <span className="view-muted">收件箱 · 单条详情</span>
+                <span className="view-muted">单条详情</span>
                 <button className="icon-btn" onClick={() => setSelected(null)} aria-label="关闭详情">
                   ×
                 </button>
@@ -280,10 +275,10 @@ export function InboxWorkspace({
               )}
               <p className="view-note">
                 {selected.status === "ignored"
-                  ? "这条没有交给任何关注任务：可能当时没有匹配的订阅，或内容被判定为无关。你可以勾选它，手动交给某个任务。"
+                  ? "未交给关注任务，可勾选后手动分派。"
                   : selected.status === "new"
-                    ? "这条还在等待分派。"
-                    : "这条已经进入对应关注任务的处理队列。"}
+                    ? "等待分派。"
+                    : "已进入关注任务队列。"}
               </p>
               {selected.routedTasks && selected.routedTasks.length > 0 && (
                 <div className="inbox-downstream">
