@@ -4,189 +4,190 @@
 
 <h1>Heron</h1>
 
-<p><strong>Always on, only about you — a local-first, always-on personal AI agent.</strong></p>
+<p><strong>Always on. Only about you. A local-first, always-on personal AI agent.</strong></p>
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9-0d9488?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
-  <a href="docs/sources.md"><img src="https://img.shields.io/badge/Plugins-46%20Built--in%20%C2%B7%2095%20Tools-14b8a6?style=flat-square" alt="46 Plugins 95 Tools" /></a>
-  <a href="docs/memory-rsi.md"><img src="https://img.shields.io/badge/Memory%20RSI-4--Layer%20Hybrid-0369a1?style=flat-square" alt="Memory RSI" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.0-0f766e?style=flat-square" alt="v1.0.0" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
-  <a href="docs/CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.9.0-0f766e?style=flat-square" alt="v0.9.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="README.md">简体中文</a> · <strong>English</strong>
+  <strong>English</strong> · <a href="README.md">简体中文</a>
   &nbsp;|&nbsp;
-  <a href="#overview">Overview</a> ·
-  <a href="#heron-agent-design">Architecture</a> ·
-  <a href="#installation--quick-start">Quick Start</a> ·
-  <a href="#usage-examples">Examples</a> ·
-  <a href="#license">License</a>
+  <a href="#what-is-heron">Overview</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#documentation">Docs</a>
 </p>
 
 </div>
 
 ---
 
-## Overview
+## What is Heron
 
-**Heron** is an open-source, **local-first, always-on personal AI agent** that runs directly on your machine.
+**v1.0.0 is the first stable release of Heron.**
 
-Instead of a stateless chat window or brittle cron scripts, Heron pairs a resident conversational orchestrator with isolated background workers that watch your sources 24/7, distill what actually matters into **daily & weekly briefings**, and improve over time with a 4-layer memory engine.
+Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
-- **Resident Orchestrator + Isolated Workers**: Chat in real time while standing monitors, scheduled jobs, and one-off tasks run in short-lived isolated worker processes — even after you close the browser tab.
-- **46 Hot-Pluggable Plugins (95 Tools)**: Mail (IMAP), Feishu, DingTalk, WeCom, Telegram, Slack, GitHub, Obsidian, Notion, Yuque, Todoist, TickTick, CalDAV, arXiv, Amap, finance, weather, and health — official APIs, open protocols, and offline archives only (zero brittle scrapers).
-- **34 Professional Workbenches, each with its own conversation**: Finance, consulting, marketing, design, education, healthcare, legal, product, engineering, data, writing, media and life services. A **Workbench** button sits next to **Plugins** under Agent capabilities; pick a scenario, configure it, then click **Start conversation** — the chat is merged into the left conversation list with a scenario icon and a small “Workbench · scenario” hint, while messages and artifacts stay isolated and can be saved as Markdown, Word, Excel, PowerPoint or web pages.
-- **4-Layer Memory RSI**: Combines deterministic exact matching (boundaries, entity keys, tags) with bilingual BM25 + semantic retrieval, automatic merge/superseding, Ebbinghaus decay, and online weight adaptation.
-- **End-to-End Provenance & Briefings**: Clean `Chat → Task (Inbox / Results) → Briefing (Daily / Weekly) → Saved` workflow with persisted provenance tags across SQLite, Memory RSI, and daily on-disk journals (`memory/journal/YYYY-MM-DD.md`).
-- **Local-First & Private**: Single-machine SQLite (WAL), strictly bound to `127.0.0.1`, secrets stored only in local `data/users/<name>/config.json`, with daily spend caps, quiet hours, and optional human approval before outbound delivery.
+- **Local-first**: data, keys and memory stay in `workspace/<user>/`; the server listens on `127.0.0.1` only; no telemetry.
+- **Always on**: lives in the system tray, keeps working when the window is closed, and resumes tasks after restart, sleep or network loss.
+- **More than chat**: conversation → task → inbox → briefing → favourites form one traceable loop.
 
----
+## Capabilities
 
-## Heron Agent Design
+### Agent runtime
 
-```mermaid
-flowchart LR
-  subgraph Sources["46 Hot-Pluggable Plugins (Poll & Push)"]
-    S1["Mail & IM<br/>IMAP · Feishu · DingTalk · WeCom · Telegram · Slack"]
-    S2["Knowledge & Tasks<br/>Obsidian · Notion · Yuque · Todoist · TickTick · CalDAV"]
-    S3["Dev / Ops / Life<br/>GitHub · GitLab · Sentry · arXiv · Amap · FX · Weather"]
-  end
+- **Chat orchestrator + isolated workers**: chats answer in real time; monitors, schedules and one-off tasks run in short-lived worker processes with step / cost / time budgets.
+- **Reliable scheduling**: deduplicated inbox, persistent timers with jitter and backoff, lease recovery, daily cost caps and quiet hours.
+- **Multiple APIs & forks**: register several provider/model/credential combinations and switch at any time (effective on the next turn); fork any conversation from any message.
+- **Provenance**: every task, result, briefing and memory carries source tags and can be traced back in the UI.
 
-  subgraph CP["Resident Control Plane (127.0.0.1 · SQLite WAL)"]
-    CHAT["Chat Orchestrator<br/>Real-Time Q&A · Task Dispatch"]
-    INBOX["Unified Inbox<br/>Dedupe Events · Route"]
-    QUEUE["Durable Queue<br/>Leases · Pacing · Budget Guard"]
-    MEM["4-Layer Memory RSI & Journal<br/>USER.md · Episodic/Semantic · Provenance"]
-    GW["Tool Gateway<br/>SSRF Guard · Path Containment · Audit"]
-    OUT["Briefings & Outbox<br/>Daily/Weekly · Bookmarks · Approval"]
-  end
+### Sources and tools (59 plugins · 218 tools)
 
-  subgraph TP["Ephemeral Task Plane"]
-    W["Isolated Worker Process<br/>Scoped Plugin Tools + Step/Cost/Time Caps"]
-  end
+| Category | Coverage |
+|---|---|
+| Messaging & mail | IMAP mailboxes (163/QQ/Gmail/Outlook…), Feishu, DingTalk, WeCom, Telegram, Slack, webhooks |
+| Knowledge & productivity | Obsidian, Notion, Yuque, Todoist, TickTick, Linear, Readwise, Raindrop, CalDAV |
+| Engineering & ops | GitHub, GitLab, npm/PyPI advisories, uptime & TLS checks, Sentry, Jira, Hacker News, V2EX |
+| Research & life | arXiv, Hugging Face, PubMed, YouTube, Reddit, podcasts, RSS, Amap, weather, FX, bills, health |
+| Life subscriptions | 12306, flights/hotels, Meituan, Dianping, Taobao, JD, BOSS Zhipin, Maimai; APIs where available, official hand-off otherwise |
 
-  Sources --> INBOX --> QUEUE --> W
-  CHAT --> QUEUE
-  MEM <--> CHAT
-  MEM <--> W
-  W <--> GW
-  CHAT <--> GW
-  W --> OUT
-```
+Plugins can be enabled, disabled and connection-tested in the app, or written by yourself — see [plugins](docs/plugins.md).
 
-### Key Architectural Guarantees
-1. **Scoped Plugin Isolation**: Each plugin defines its own masked config fields, source adapter, tools, and prompt fragment. Workers only receive capabilities belonging to their task's plugins.
-2. **Crash-Safe Always-On Execution**: Unified inbox deduplication, jittered durable timers with exponential backoff, lease recovery after OS sleep/restarts, daily spend ceilings, and quiet hours.
-3. **Full Provenance Ledger**: Every monitor, schedule, inbox event, task result, bookmark, and Memory RSI item records its upstream lineage (`originChatSessionId`, `monitorId`, `scheduleId`, `eventId`, `provenanceTags`) both in SQLite and on disk.
+### Workbenches (34 scenarios)
 
-See [`docs/architecture.md`](docs/architecture.md), [`docs/sources.md`](docs/sources.md), [`docs/plugins.md`](docs/plugins.md), and [`docs/memory-rsi.md`](docs/memory-rsi.md) for deep dives.
+Finance, consulting, accounting, marketing, design, e-commerce, teaching, healthcare, research, legal, HR, product, engineering, project management, data, writing, media, translation, sales, recruiting, personal assistant and more.
 
----
+- Every workbench is an **independent conversation** with its own brief, skills and artifact canvas.
+- Artifacts export to Markdown / HTML / CSV / Excel / Word / PowerPoint and can be imported into the online editors.
 
-## Installation & Quick Start
+### Online docs / sheets / slides
 
-### Prerequisite
-- **Node.js ≥ 24** (uses built-in `node:sqlite`, no external database required)
+A built-in office suite comparable to Feishu Docs, Sheets and Slides, exposed to the agent through **107 tools**.
 
-### Install & Run
+- **Docs**: block editing, rich text, comments, outline, version history, Markdown / Word export.
+- **Sheets**: multiple sheets, 80 functions, formula shifting, conditional formatting, validation, charts, Excel / CSV import and export.
+- **Slides**: 8 layouts, 6 themes, element animation, presentation mode, PPTX import and export.
+
+### Memory and briefings
+
+- **4-layer Memory RSI**: working context → episodic memory → semantic memory → core profile, with dedupe, corrections and forgetting-curve weights.
+- **Editable profile**: `memory/USER.md` is your own file — inspect, edit or roll back at any time.
+- **Daily / weekly briefings** summarise output and spend, exportable as Markdown.
+
+### Desktop pet
+
+- **50 animated scenes**: 10 frame-by-frame scenes plus 40 transparent Seedance video clips covering agent states, mouse interactions, idle life, holidays and weather.
+- Driven by real state (thinking / replying / working / booking / night watch) and by hover, click, drag, double-click, right-click, praise and scolding.
+- Generated assets are large and not checked in; regenerate them locally per [pet animations](docs/pet-animations.md). Without them the pet falls back to static art.
+
+### Desktop app
+
+- Electron app with tray, launch at login, native menus, frameless title bar and crash recovery.
+- **Auto-update** checks GitHub Releases at startup and daily, verifies SHA-256, and keeps `workspace` data across upgrades.
+
+## Quick start
+
+### Requirements
+
+- **Node.js ≥ 24** (`node:sqlite` is built in)
+- npm (ships with Node)
+- Windows / macOS / Linux
+
+### Run from source
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/lianzheng95/heron-agent.git
 cd heron-agent
 npm install
-
-# Development (hot reload)
-npm run dev
-
-# Or production build & start
-npm run build
-npm start
+npm run desktop        # build and launch the desktop app
 ```
 
-Open **http://127.0.0.1:8787** in your browser:
-1. Choose any local username (isolated per-user local directory).
-2. Add your model API key in **Settings** (DeepSeek or Anthropic, or try Demo Mode first).
-3. Enable & test any connector live on the **Plugins** page — no restart required.
+> Behind slow networks, set `ELECTRON_MIRROR` and `ELECTRON_BUILDER_BINARIES_MIRROR` before installing — see [docs/desktop.md](docs/desktop.md).
 
-### Optional 24/7 Background Daemon
+### Package the desktop app
+
+| Command | Output | Notes |
+|---|---|---|
+| `npm run desktop:pack` | `release/win-unpacked/Heron.exe` | Portable directory, about a minute |
+| `npm run desktop:dist` | `release/Heron-<version>-Setup.exe` | Installer (Windows NSIS) |
+
+On macOS and Linux, build on the matching OS to produce `.dmg` / `.zip` / `.AppImage` / `.tar.gz`.
+
+Installers are published on [GitHub Releases](https://github.com/lianzheng95/heron-agent/releases). Local builds are unsigned; on Windows choose “More info → Run anyway” if SmartScreen appears.
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill in what you need; most settings can also be changed in the app.
+
+| Variable | Purpose |
+|---|---|
+| `PI_PROVIDER` / `PI_MODEL` | Default model provider and model |
+| `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` | Provider API keys (can also be entered in the app) |
+| `PORT` | Local port, default `8787` |
+| `DATA_DIR` | Data directory, default `./workspace` |
+| `DEMO_MODE` | Set to `1` for a zero-cost offline demo |
+| `TAVILY_API_KEY` / `BRAVE_API_KEY` | Optional web search |
+| `GITHUB_TOKEN` | Optional: GitHub rate limits and update checks |
+
+Keys live only in `workspace/<user>/.heron/config.json`; they are never written to SQLite or passed to workers.
+
+### First launch
+
+1. Create a local user name; Heron creates `workspace/<user>/`.
+2. Pick a provider and paste a key, or enable demo mode.
+3. Closing the window keeps Heron in the tray; quit from the tray menu.
+
+## Layout
+
+```text
+server/            resident service: scheduler, workers, plugins, memory, office suite (TS)
+web/               React UI and the three office apps
+desktop/           Electron main process, preload and tray
+assets/            brand and pet art
+scripts/           build, packaging and pet-animation pipelines
+docs/              architecture, plugins, office suite, pet, changelog
+workspace/<user>/  local user data (gitignored)
+```
+
+## Commands
 
 ```bash
-npm run daemon       # Start supervised background daemon
-npm run daemon:stop  # Stop daemon
-
-# Optional Windows autostart / tray
-npm run autostart:install
-npm run tray
+npm run desktop         # build and launch the desktop app
+npm run build           # build server + web into dist/
+npm run desktop:pack    # portable directory
+npm run desktop:dist    # installer
+npm run typecheck       # TypeScript checks
+npm run check:secrets   # scan git-tracked files for secrets
 ```
 
-### 4. Desktop App
+## Privacy and security
 
-The desktop build shares the same server and React bundle as the web mode; Electron only adds the window, tray and local-service lifecycle:
-
-```bash
-npm run desktop        # build and open the desktop app
-npm run desktop:pack   # unpacked app in release/win-unpacked/
-npm run desktop:dist   # Windows installer + portable build in release/
-```
-
-- Packaged data lives in `%APPDATA%\Heron\data`; development uses the repo `data/`.
-- Closing the window hides it to the tray and keeps the service running; the tray can open data/log folders, toggle autostart, or quit.
-- Markdown/JSON exports are saved to the OS downloads folder with a notification; chat, monitors, briefings, plugins, self-evolution, settings and the workbench are all shared with the web mode.
-- Builds are unsigned, so SmartScreen may warn; use `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` behind slow networks.
-- See [`docs/desktop.md`](docs/desktop.md).
-
-### 5. Workbench
-
-A **Workbench** button now sits next to **Plugins** and **Self-evolution** under Agent capabilities. Click it to open the workbench catalog: choose a scenario, configure its name, instructions and skills, then click **Start conversation**. The chat is merged into the left conversation list with a scenario icon and a small “Workbench · scenario” hint under the title; the artifact canvas sits beside it.
-
-- 34 scenarios: investment research, consulting, FP&A, accounting, marketing, creative design, e-commerce, teaching, healthcare, academic research, legal, HR, admin, product, engineering, coding, project management, data analysis, growth, long-form writing, media, translation, sales, formal documents, customer support, careers, personal assistant, university student, new-media creation, story writing, video assembly, game production, travel planning and home renovation.
-- Selecting a scenario opens a configuration dialog first; existing workbenches can be reconfigured via **Configure / Continue** without losing their conversation or artifacts.
-- 18 composable skills: deep research, data analysis, spreadsheets, long documents, slides, web pages, summaries, translation, review, meeting notes, planning, creative briefs, business writing, technical design, fact-checking, interviews, role-play and more.
-- **22/22 Doubao Work coverage**: formal documents, coding and accounting are the three standalone workbenches identified from the official 22-workbench screenshot; the remaining directions are covered by the same or more granular Heron scenarios. See [`docs/doubao-workbench-coverage.md`](docs/doubao-workbench-coverage.md).
-- The university-student, new-media, story, video, game, travel and home-renovation scenarios follow the first batch of Doubao Work workbenches; Heron keeps finer splits for finance/admin and product/project where useful.
-- Six deliverable formats beside the conversation: Markdown, HTML, CSV, Excel, Word and PowerPoint, with preview, download and delete; any reply can be saved as an artifact.
-- Each workbench conversation is isolated from normal chat and from other workbenches; the fallback for ordinary chat never attaches to a workbench session.
-- Every workbench can be renamed, re-scoped, pinned, duplicated, config-shared or deleted; deleting it also deletes its conversation and artifacts.
-- See [`docs/workbench.md`](docs/workbench.md).
-
----
-
-## Usage Examples
-
-- **Research & Open-Source Radar**: *"Watch arXiv for new Agent & Memory papers and track releases on `owner/repo`. Keep only papers with open code or novel methods, summarized in under 200 words."*
-- **Daily Morning Schedule**: *"Every morning at 08:30, check my commute route, unread IMAP emails, and due tasks, and compile a concise morning briefing."*
-- **One-Off Background Task**: *"Read `https://example.com/post` and extract 3 concrete architecture takeaways."*
-- **Daily & Weekly Review**: Open **Briefings → Daily / Weekly** in the left rail (or ask *"Give me this week's report"* in chat) to review Mon–Sun output trends, source splits, bookmarked highlights, and clickable provenance links back to the originating task or conversation.
-
----
-
-## Privacy & Security
-
-- **Local-only listener**: bound to `127.0.0.1:8787`, no telemetry, no third-party cloud hosting.
-- **Credential isolation**: API keys and plugin credentials live only in `data/users/<name>/config.json` (gitignored), never in SQLite, and are never forwarded to isolated worker processes.
-- **Layered guards**: public-URL SSRF protection (`server/net.ts`), `realpath`-based path containment, per-run step/cost/time budgets, and optional human approval before outbound delivery.
-
----
+- **Local only**: binds `127.0.0.1:8787`; no telemetry, no cloud hosting.
+- **Key isolation**: API keys and plugin credentials stay local, out of SQLite and out of workers.
+- **Boundaries**: SSRF protection, workspace path confinement, tool allow-lists and approval before outbound actions.
+- **Reporting**: see [.github/SECURITY.md](.github/SECURITY.md).
 
 ## Documentation
 
-| Doc | What it covers |
+| Document | Contents |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | Control plane / task plane design |
-| [`docs/sources.md`](docs/sources.md) | 46 built-in plugins and 95 tools |
-| [`docs/plugins.md`](docs/plugins.md) | Plugin SDK and custom plugin guide |
-| [`docs/desktop.md`](docs/desktop.md) | Desktop architecture, tray/autostart, packaging and tests |
-| [`docs/workbench.md`](docs/workbench.md) | 34 professional workbenches, skills, artifact formats and API |
-| [`docs/doubao-workbench-coverage.md`](docs/doubao-workbench-coverage.md) | Doubao Work's 22 workbenches mapped to Heron |
-| [`docs/memory-rsi.md`](docs/memory-rsi.md) | 4-layer Memory RSI engine |
-| [`.github/SECURITY.md`](.github/SECURITY.md) | Security model and vulnerability reporting |
-| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Release history |
-
----
+| [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
+| [Changelog](docs/CHANGELOG.md) | 1.0.0 and historical changes |
+| [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
+| [Sources](docs/sources.md) | 59 plugins and 218 tools |
+| [Plugin SDK](docs/plugins.md) | Writing your own plugin |
+| [Workbenches](docs/workbench.md) | 34 scenarios, skills and artifacts |
+| [Office suite](docs/office-suite/ARCHITECTURE.md) | Docs / sheets / slides architecture and API |
+| [Memory RSI](docs/memory-rsi.md) | Four-layer memory design |
+| [Desktop](docs/desktop.md) | Tray, autostart, packaging, upgrades |
+| [Pet animations](docs/pet-animations.md) | 50 scenes and the generation pipeline |
+| [Multiple APIs & forks](docs/multi-api-and-fork.md) | Connection registry and conversation forks |
 
 ## License
 
-Released under the **[MIT License](LICENSE)**.
+[MIT License](LICENSE) © 2026 Heron contributors

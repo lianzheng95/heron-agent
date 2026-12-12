@@ -1,10 +1,738 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
-project uses [semantic versioning](https://semver.org/). While the major version is
-0, minor versions may include breaking changes; they are called out explicitly.
+本项目所有值得记录的变更都写在这里。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/)。
+
+**v1.0.0 是第一个正式发布版本。** 从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
+在 1.x 内不做破坏性变更；破坏性变更只会出现在新的主版本中。
 
 This file is the single authoritative release list.
+
+## 1.0.0 — 2026-12-12
+
+首个正式发布版本：一个可直接安装、可离线演示、可在本机长期运行的桌面版个人 AI Agent。
+
+### 发布概要
+
+- **桌面端**：Electron 应用，托盘常驻、开机自启、无边框标题栏、崩溃自愈；GitHub Releases 自动更新（SHA-256 校验，升级保留 workspace 数据）。
+- **Agent 运行时**：对话编排 + 隔离 Worker、持久化调度、租约恢复、步数/费用/时长预算与静音时段。
+- **59 个插件 · 218 个工具**：通讯、知识、研发、学术、生活订阅五大类；能接 API 的走 API，其余明确走官方接力。
+- **34 个专业工作台**：每个工作台一段独立对话与交付物画布，产物可导出 Markdown / 网页 / CSV / Excel / Word / PowerPoint。
+- **在线文档 / 表格 / 演示**：107 个 Agent 工具，覆盖编辑、协作、导入导出与放映。
+- **4 层 Memory RSI**：核心画像 `USER.md` 可编辑回滚，日报/周报自动沉淀并支持导出。
+- **50 个桌宠动画**：10 个逐帧 + 40 个透明视频场景，与 Agent 状态和鼠标交互联动。
+- **安全与隐私**：仅监听 `127.0.0.1`、密钥不入库、SSRF/路径/工具边界、外发审批；提示词泄露防护、Host 白名单、日志脱敏。
+- **安装包**：`Heron-1.0.0-Setup.exe`（Windows NSIS）；macOS / Linux 在对应系统上打包。
+
+### 多 API 注册/切换、任意位置 Fork、安全加固
+
+#### Added
+
+- **多 API 注册与切换**：设置新增「API 连接」注册表，可同时保存多个「服务商 + 模型 + 凭据」组合（同服务商可多 Key/多模型，含自定义 OpenAI 兼容端点与本地 Ollama）；`activeConnectionId` 决定当前连接，聊天输入框底部提供快速切换器，设置页支持新增/编辑/设为当前/删除。Key 与连接视图分离，只存本地 AppConfig，不写 SQLite、不出现在任何 API 响应。切换只写 settings，`runChat`/`getChatAgent` 每轮重读，因此**生成中的回复不受影响、下一轮模型调用立即使用新 API**。详见 [docs/multi-api-and-fork.md](multi-api-and-fork.md)。
+- **任意对话位置 Fork**：`ChatSession` 增加 `parentSessionId/forkedFromMessageId/forkedFromTitle/forkedAt`（schema v21）；每条 user/assistant 消息新增「⑂ 分支」按钮，`POST /api/chat/sessions/:id/fork` 复制到所选消息为止的历史到新会话并自动打开，分支显示来源标题、可继续嵌套 Fork，源会话不变。
+- **安全加固**（提示词泄露与本地控制面）：system prompt 统一注入保密 + 不可信内容规则（chat/workbench/pet）；提示词提取检测、输出指纹拦截与 SSE `replace` 纠正；API Key/Token 脱敏贯穿聊天错误、工具输出、最终回复、trace/sources/bootstrap；聊天创建监控的外发通道强制审批、webhook 必须公网；审批动作要求当前用户消息明确授权；聊天工具集过滤 dangerous 风险插件工具；workspace 读取拒绝 `.env`/SSH/证书/凭据/SQLite；新增 Host 白名单中间件，公网隧道仅放行 `/api/hooks/*`。详见 [docs/security-hardening.md](security-hardening.md) 与原始审计 [docs/security-audit-2026-12.md](security-audit-2026-12.md)。
+
+#### Fixed — 应用升级与版本发布（验收问题修复）
+
+- **每次启动都提醒**：有未安装的新版本时，每次打开 Heron 都弹出一次「可以更新了」卡片（不自动消失，可直接进入更新中心）；通知中心对同一版本仍只记一条。
+- **还没有 Release 不再报错**：GitHub `releases/latest` 返回 404 时显示「还没有发布过正式版本」；Release 被撤回后客户端不再推送它。
+- **版本号单一来源**：`server/version.ts` 运行时读取 `package.json`，不会再出现「升级后仍提示同一版本」。
+- **安装包选择**：按平台/CPU 选择 `Setup.exe` / `.dmg` / `.AppImage`，永不选中 `Portable`、`.blockmap`、`latest.yml`；Release 正文可用 `<!-- minSupportedVersion: x.y.z -->`、`<!-- mandatory: true -->` 声明兼容性。
+- **下载与安装安全**：渲染进程只能指定版本号，下载地址与 SHA-256 由主进程从本地服务读取并限制在 GitHub 发布域名；必须有 SHA-256；安装只运行主进程校验过的文件并在启动前复验；下载有进度、可取消、不重复下载。`GITHUB_TOKEN` 只发给 `api.github.com`。
+- **数据目录跨版本固定**：安装版首次启动把数据目录写入 `%APPDATA%\Heron\data-root.json`，之后所有版本沿用；对外分发的安装包不再携带构建机路径。
+- **做到一半的工作**：安装前提示将被暂停的运行中任务并自动备份；退出时主进程经 IPC 让服务端优雅停机（Windows 无 SIGTERM），运行中任务放回队列且不计入重试次数；新版本启动立即接管遗留任务并从断点继续。
+- **数据库升级保护**：迁移前自动快照 `pre-upgrade-*.db`，迁移在单个事务中完成；旧版打开新版数据库时不再调低 `user_version`（`alwayson.db` 与 `office.db`）。
+- 更新中心：Markdown 渲染更新说明、修复底部布局、文案改为与 NSIS 完成页一致。
+
+#### Verified
+
+- `npx tsx --test tests/api-connections.test.ts tests/chat-fork.test.ts tests/security-prompt.test.ts tests/security-fs.test.ts tests/security-host.test.ts tests/security-monitor-output.test.ts` 全过；隔离服务端 E2E 验证多 API 切换（两个 Mock provider：同会话第 1 轮 A、切换后第 2 轮 B、再切回 A）、Fork 复制/lineage、Host 防 DNS rebinding、source/trace 响应无密钥；真实 Chrome UI E2E 验证设置页连接注册表、聊天快速切换、每条消息 Fork 与血缘条、Electron 冒烟渲染。
+- `npm run typecheck`、`npm run build`、`npm run check:secrets` 通过。
+
+### 桌宠 50 场景动画（Seedream 首帧 + Seedance 透明视频）
+
+#### Added
+
+- **桌宠动画扩展为 50 个场景** = 10 个逐帧场景（保留）+ **40 个 Seedance 2.5 flash 图生视频场景**（透明 VP9-alpha WebM，448×512 / 24fps / 每条 1-2s，复杂场景 3-4s）。覆盖智能体运作（搜索/写文档/编码/读邮件/巡检/等定时/完成庆祝/失败/等待确认/重连/记忆整理/进化/多任务/夜间守夜）、用户交互（双击/右键/听打字/目送/欢迎回来/被夸/被批评/久坐提醒）、闲时生活（起床/喝茶/看窗外/追羽毛/梳理/听歌/看书/写日记/折纸飞机/浇花/整理/晒太阳）、节日天气（看雨/数星星/生日/圣诞/热/冷）。完整清单见 [docs/pet-animation-catalog.md](pet-animation-catalog.md)，生产与成本记录见 [docs/pet-animation-batch-notes.md](pet-animation-batch-notes.md)。
+- **双引擎播放器**：`web/src/PetAnimation.tsx` 同时支持逐帧与透明视频；视频路径 poster 桥接、`prefers-reduced-motion` 降级、失败回退静态立绘；画廊用 IntersectionObserver 只播放可见卡片，避免 40+ 视频同时解码。
+- **状态机与交互扩展**：`server/routes/pet.ts` 新增 13 个 action 与关键词触发（编码/写文档/搜索/消息/巡检/定时/失败/审批/记忆/进化/多任务/夜间守夜）；客户端补双击、右键、输入监听、离开/回来、表扬/批评词、久坐提醒与**闲时轮播**（按时段从 leisure 场景中挑选播放）；主聊天表扬/批评词通过 BroadcastChannel 跨窗口送达桌宠。
+- **生成与验收管线**：`gen-keyframes.mjs`（Seedream 绿幕多参考首帧）、`compose_plates.py`、`gen-video-batch.mjs`（`--yes` 审批门禁 + 预算上限）、`process-videos.py`（色键/裁剪/循环选窗/VP9 alpha 编码）、`build-manifest.py`、`overview_sheet.py`、`showcase_video.py`、`keyframe_sheet.py`、`video_qc_metrics.py`。
+- 验收产物：`screenshots/pet-anim/all-50-scenes.png`（总览）、`final-gallery-*.png`（50 场景画廊）、`50-scenes-showcase.mp4`（50 动画带标签展示视频）、`final-electron-video-*.png`（真实 Electron 透明播放证据）、`final-verification.json` / `final-electron-verification.json`。
+
+#### Changed
+
+- Seedance 2.5 flash 已开通；视频统一按 i2v 最短 4s 生成（2s/3s 会被 API 拒绝），后处理裁剪到 1-4s；`camera_fixed` 参数在 i2v 下不支持。实测 4s 480p = 39,820 tokens ≈ ¥1.83/条，40 条约 ¥73；首帧约 ¥36；首轮总成本约 ¥110-120。
+
+#### Verified
+
+- `npm run typecheck`、`npm run build` 通过；无头 Chrome 画廊实测 50 张卡、4 个分类分组、进度「已就绪 50 / 目标 50」、视频透明播放且 currentTime 推进、0 控制台错误 / 0 资源 404。
+- 真实 Electron 实测：51 个场景 chips，搜索/喝茶视频场景与订票逐帧场景在透明桌宠窗口内正常播放（视频 448×512、`currentTime` 推进、窗口 body 透明），0 错误；证据 `screenshots/pet-anim/final-electron-*.png`。
+
+### 桌宠逐帧动画（10 场景，第一代）
+
+#### Added
+
+- **桌宠逐帧动画系统**：用 Seedream 5.0 Pro（`doubao-seedream-5-0-pro-260628`，透明背景模式）为白鹭桌宠生成 **10 个高频场景 × 6 帧**的透明精灵表，逐帧播放器（`web/src/PetAnimation.tsx`）带帧间交叉淡化、预加载、per-frame 停留时长与 `prefers-reduced-motion` 降级；静态立绘 / 自定义形象 / 素材缺失时自动回退原有 CSS 动作。详见 [docs/pet-animations.md](pet-animations.md)。
+  - 场景：待机呼吸、开场醒来挥手、鼠标滑过探头、点击被戳反应、拖拽被拎起滑翔、思考托腮、回复说话、工作敲键盘、**订票递登机牌**、休息打盹。
+  - 角色 ID 一致性：把 4 张既有立绘合成单张透明四姿态参考图（`assets/pet/animations/reference/master-ref.png`），作为每次生成的唯一 image 参考并锁定角色描述；10 套动画的脸、发型、护目镜、蝴蝶结、服装、羽翼与配色保持一致。
+  - 新增 `booking` / `thinking` / `replying` 三个服务端 PetAction：running 任务标题命中订票/机票/航班/酒店/行程/火车/高铁等关键词时播订票动画；`Runtime.petChatMoment` 在主聊天或桌宠聊天期间推送 thinking → replying（SSE `pet_updated`）。
+  - 新增验收画廊 `/?mode=pet-gallery`：10 个场景大图循环、触发说明、循环/单次角标与重播按钮；场景预览 chip 扩展为「自动 + 10 场景」。
+  - **开场表演与重新呼出**：桌宠首次出现时先完整播放 `greeting`（打盹→伸懒腰→挥手→欢呼）再回落到环境动作；从托盘/顶栏重新呼出时 Electron 主进程发送 `pet:command -> show-greeting` 重播开场，任何鼠标交互或对话会立即打断。
+  - 新增生成/组装脚本：`scripts/pet-anim/gen-scenes.mjs`、`assemble.py`、`montage.py`、`gen-seedance.mjs`、`video_to_frames.py`；Seedance 视频升级管线已实现并完成本地色键/解码冒烟测试（当前方舟账号未开通 Seedance 模型，`ModelNotOpen`，开通后一条命令升级为 24fps）。
+  - 新增验收脚本：`scripts/pet-anim/verify-ui.mjs`（无头 Chrome）、`verify-electron.mjs`（真实 Electron 桌宠交互）、`verify-electron-chat.mjs`（对话 thinking→replying）。
+  - 顺带修复：`recentDone` 使用 UTC `finishedAt` 与本地日期比较导致 UTC+8 时任务完成庆祝动作不触发；逐帧播放器两层交叉淡化后未移除底层导致姿态重影。
+
+#### Verified
+
+- `npm run typecheck`、`npm run build`、`npm run check:secrets` 通过；无头 Chrome 实测 10 场景可预览、hover/click/drag/对话/订票/夜间状态切换、画廊 10 卡、无控制台错误与 404。
+- 真实 Electron 实测：透明桌宠窗口内动画帧正常推进、hover/click/订票场景切换、开场表演与重新呼出重播、桌宠对话 thinking→replying 并收到真实模型回复；证据在 `screenshots/pet-anim/electron-*.png` 与 `electron-*.json`。
+
+## 0.33.0 — 2026-12-10
+
+### Added
+
+- **生活订阅（机酒 / 外卖 / 购物 / 求职）**：新增 9 个内置插件、9 种来源类型、15 个 Agent 工具：
+  - `rail12306`：12306 公开余票查询、站名/三字码解析、按席别余票订阅；购票始终跳官方渠道。
+  - `travel`：机票/酒店每日查价提醒 + 携程/Trip.com/美团酒店直达；可选自建价格接口做真实降价提醒。
+  - `meituan` / `dianping`：按餐次/探店时间提醒 + 美团外卖、点评搜索直达；可选自建优惠接口。
+  - `jd` / `taobao`：京东联盟、淘宝客商品搜索与预算/券后价订阅；无凭据时为官方搜索/购物车接力。
+  - `boss` / `maimai`：求职搜索接力和可选会话/自建接口；不自动投递、不冒充沟通。
+  - `jobs_feed`：Remotive / Arbeitnow 免 Key 公开职位源，关键词/地点/远程过滤。
+  - 新增 `web/src/LifeWorkspace.tsx`「生活订阅」界面：四类订阅创建、立即检查、删除与最近结果；新增 [接入调研](integrations.md) 记录 API 可行性、凭据、边界与 ToS 风险。
+- **桌面标题栏**：主窗口 `frame: false`，新增 `TitleBar`：最左 Heron 菜单（新对话 / 新任务 / 检查更新 / 关于）、第二个侧栏收起/展开按钮（localStorage 持久化）、右侧最小化/最大化/关闭；窗口拖动、双击最大化、键盘菜单与 `-webkit-app-region` 完整支持。新增 `windowControls` preload IPC，主进程校验发送方。
+- **版本更新中心**：新增 `server/updates.ts`：启动后检查一次 + 每天 09:00 固定检查；GitHub Release 或 Heron manifest 解析、semver 比较、每版本只通知一次、兼容 `minSupportedVersion`；全局 `/api/updates`、`/api/updates/check`、`/api/updates/backup`。桌面端新增安装包流式下载、SHA-256 校验、目录白名单与安装启动 IPC；前端 `UpdateModal` 展示版本、说明、兼容提示、备份与安装。
+- **桌宠 1 秒动画**：新增 `coding` 与 `writing` 动作与 1s CSS/SVG 场景循环（显示器/代码行/键盘、纸张/笔/墨迹），新增场景预览切换与 `prefers-reduced-motion` 降级；服务端按任务/活动标题关键词自动选择动作。
+
+### Changed
+
+- 内置插件 50 → **59**，工具总数 203 → **218**；`SourceType` 新增 `rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。
+- 版本号提升到 0.33.0（package、server/version、README 徽章与 changelog 同步）。
+
+### Verified
+
+- 新增 `tests/life-plugins.test.ts`（签名、12306 解析、联盟响应归一化、公开职位源、插件注册）与 `tests/updates.test.ts`（semver、manifest、每日调度、去重通知、失败降级），**14 项全绿**。
+- `npm run typecheck`、`npm run build`、`npm run check:secrets` 通过；Electron Playwright 实测标题栏（3 个窗口按钮、菜单、侧栏 248px→0→248px）、更新中心、生活订阅页与桌宠 coding/writing 场景（410×520、动画均为 1s、无滚动条、零外部请求）。
+- 更新链路集成实测：本地 manifest 返回 9.9.9 后 `/api/updates` 标记可用、通知中心出现「Heron 9.9.9 已发布」、`/api/updates/backup` 为 1 个用户成功创建备份；窗口控制实测最大化/还原/最小化/关闭均生效。
+
+## 0.32.0 — 2026-12-10
+
+### Fixed
+
+- **万行表格读取性能（O(n²) → 线性）**：`server/apps/sheets/model.ts` 的 `normalizeCells` 在逐格循环内调用 `Object.keys(cells).length` 判断 20 万格上限，导致工作簿归一化随单元格数平方增长——1 万行 × 8 列读取会挂起服务数分钟。改为 O(1) 计数器后：1.6 万格归一化 **20.2s → 10ms**，1 万行表格读取 **>5 分钟 → 787ms**，编辑器打开约 1.5s（不含稳定等待）。
+- 新增 `tests/office-perf.test.ts` 回归用例「10k-row workbooks normalize and read in linear time」，防止 O(n²) 行为回归。
+
+### Added
+
+- **飞书对标最终验收报告** [`docs/office-suite/ACCEPTANCE.md`](office-suite/ACCEPTANCE.md)：交付概览（50 插件 / 203 工具 / 办公 107 工具）、三应用功能覆盖、测试与 E2E 统计、性能验收数据、已知差异（5 项明示）、验收结论与复现命令。
+- 对照表最终复核：91 行功能项 **86 项 ✅**，5 项明示差异（只读分享链接 P3、文档表格单元格多块 P2、drawio/UML P2、飞书外部 Block、实时多人协同），均记录原因与降级方式。
+
+### Changed
+
+- 版本号提升到 0.32.0（文档、README、版本徽章同步）；办公工具 spec 65,963 字符（预算 ≤68,000）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **449 项全绿**；类型检查、生产构建、密钥扫描通过。
+- UI E2E **163 处断言**全部通过；桌面应用重启后版本 0.32.0，`capabilities` 返回 107 个办公工具。
+- 性能实测：400 块文档创建 227ms / 读取 18ms / 打开 ~0.37s；1 万行表格写入 668ms / 读取 787ms；80 页演示打开 ~0.46s。
+
+## 0.31.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 16：在线文档**
+  - **多段落引用容器**：新增块类型 `quote_container`（1–20 个受限子块、4 种语气：默认/提示/警告/技巧、可折叠）；编辑器内回车新增段落、Backspace 拆分、拖拽/复制、Slash 菜单与样式切换；HTML/DOCX/Markdown 导出、演示模式、长图、锁定/版本只读渲染一致。
+  - **阅读态**：顶栏一键只读预览（隐藏格式栏/块控件/拖拽手柄/评论输入、评论标记只读），保留导出/打印/演示/目录；Esc 退出、URL `?read=1` 刷新保持、锁定文档显示只读徽标与提示。
+- **飞书对标 Batch 16：在线表格**
+  - **打印设置与分页预览**：`printSetup`（打印区域/标题行/标题列/页边距/纸张/方向/缩放/主题/网格/行列标题/页码），`GET /print` 只读分页计算（多页缩略、当前页高亮、键盘翻页、估算 warnings）；打印 CSS 分页符、每页重复标题行/列、彩色/灰阶/深色主题；面板含重置/预览/打印。
+- **飞书对标 Batch 16：在线演示**
+  - **打印主题**：打印与 HTML 导出支持彩色/灰阶/深色（`printTheme`，响应头回显），深色模式保持幻灯片元素颜色可读。
+  - **放映/演讲者无障碍**：HUD/控制台 ARIA 状态、焦点陷阱与焦点返还、aria-live 页/自动放映播报、快捷键总览弹层（`?`）、画布元素 `role=button` + Tab 聚焦 + Enter 选中、`:focus-visible` 高对比。
+- **飞书对标 Batch 16：通用无障碍**
+  - 办公外壳：`?` 全局快捷键总览（通用/文档/表格/演示分组、焦点陷阱、Esc/遮罩关闭）、回收站确认弹层默认聚焦「取消」、aria-live 统一通知、skip link 与 main 区域、tablist ARIA。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **203**；办公套件工具 **107**（docs 30、sheets 43、slides 27、core 7），spec 合计 65,963 字符（预算 ≤68,000）。
+- 版本号提升到 0.31.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **448 项全绿**：docs 104、sheets 149、slides 139、shell-a11y 11、foundation 7、trash 10、search-integration 9、search 5、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增引用容器/阅读态、打印面板分页预览与运行、打印主题、快捷键总览等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.31.0，套件 Agent 工具 107 正常。
+
+## 0.30.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 15：在线文档**
+  - **标题 H1–H6 + 标题折叠**：heading `level` 扩到 1–6（规范化/大纲/TOC/HTML/DOCX/Markdown/Word 导入/演示分页全同步）；编辑器标题折叠按钮（隐藏更深层级子块、显示折叠计数、会话级不写库、键盘可用），Slash/`#` 快捷均支持 H1–H6。
+  - **页面设置**：`pageSetup`（页眉/页脚/页码/起始页），编辑器弹层自动保存；打印 CSS 页边距/页码计数器、HTML 导出页眉页脚容器、DOCX Header/Footer + PAGE 域 + 起始页，Markdown 导出提示忽略。
+- **飞书对标 Batch 15：在线表格**
+  - **隐藏行列/分组折叠补齐**：分组 `level` 1–7 与 `outline` PATCH、隐藏/折叠可见性统计、CSV/TSV 跳过隐藏行列 + warning、XLSX 原生 outlineLevel；前端层级条 + 隐藏提示/一键显示全部。
+  - **查找替换增强**：`GET /find`、`POST /replace` 支持正则/大小写/整格/范围（A1:D20、Sheet!A1、A:A、1:5），正则捕获组替换、公式跳过、逐个/全部、命中上限；工具 `sheets_find`/`sheets_replace` 扩展参数。
+  - **复制子表审计补测**（既有能力，含隐藏/分组/图表/透视源重映射）。
+- **飞书对标 Batch 15：在线演示**
+  - **自定义版式**：`customLayouts`（≤20，基于 8 内置版式，可复制/新建/删除/改名，使用页删除回退 base）；版式面板管理；PPTX 映射 base + warning；新增 `slides_manage_layout` 工具（27 个）。
+  - **备注视图增强**：演讲者计时器开始/暂停/重置、备注字号小/中/大与折叠、换页滚动同步；备注打印字号参数与校验。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **202 → 203**；办公套件工具 **106 → 107**（docs 30、sheets 43、slides 27、core 7），spec 合计 64,640 字符（预算 ≤68,000）。
+- 版本号提升到 0.30.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **421 项全绿**：docs 100、sheets 144、slides 132、foundation 7、trash 10、search-integration 9、search 5、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增页面设置/标题折叠、隐藏行列提示、查找正则、自定义版式/备注字号等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.30.0，套件 Agent 工具 107 正常。
+
+## 0.29.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 14：在线文档**
+  - **评论富文本**：评论/回复支持受限 Markdown（粗体/斜体/删除线/行内代码/链接 + 换行，与 @提及/图片附件共存），服务端 `parseCommentRichText` 统一解析、存储保持原文、读取返回 `segments`；前端格式工具条（作用于选区）、按段安全渲染（无 innerHTML）、链接新窗口打开；评论作者可编辑正文（PATCH，支持 expectedRevision）。
+- **飞书对标 Batch 14：在线表格**
+  - **趋势线扩展**：`polynomial`（2–3 阶）、`exponential`、`logarithmic`，最小二乘/正规方程拟合，退化时中文警告并退回线性；图表面板新增类型/阶数，图例显示 R² 与「已退回线性」。
+  - **透视层级展开/折叠**：多行字段返回 `hierarchy`，父级聚合行 + 缩进子行 + ▸/▾ 切换，`expanded[]` 持久化，全部展开/折叠；CSV/预览与 XLSX warning 同步。
+- **飞书对标 Batch 14：在线演示**
+  - **动画「同时/之后」编排**：`startMode:"after"|"with"`，时间轴逐行切换；播放计划/HTML/PPTX 均按绝对开始时间，PPTX 导出与导入可还原。
+  - **录制剪辑**：录制停止后起止滑杆（0.1s 步进、最少 0.5s）、video 预览/播放、canvas + MediaRecorder 重新导出裁剪 webm；不支持时回退原始录制。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **202**（办公 106：docs 30、sheets 43、slides 26、core 7），spec 合计 63,156 字符（foundation 预算上调至 ≤68,000）。
+- 版本号提升到 0.29.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **407 项全绿**：docs 97、sheets 140、slides 125、foundation 7、trash 10、search-integration 9、search 5、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增评论格式工具条/编辑、趋势线选项、透视层级切换、动画同时/之后等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.29.0，套件 Agent 工具 106 正常。
+
+## 0.28.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 13：在线文档**
+  - **与文档对话（Ask AI）**：`POST /docs/:id/ask` —— 确定性关键词检索选出 ≤5 个引用块（覆盖正文/列表/代码/表格/分栏/脚注/提醒），模型只依据引用回答并标注 `[n]`，回答附引用列表；支持选区问答与最近 6 轮多轮上下文；前端聊天面板（气泡/Enter 发送/清空/引用点击定位高亮/插入文末或光标后/复制）；只读不推进 revision，未配置模型/超长/失败均有中文错误。
+- **飞书对标 Batch 13：在线表格**
+  - **透视字段高级设置与刷新**：`fieldOptions`（行/列字段排序、值筛选、TopN 1–100）进入计算引擎（与计算字段/页筛选组合、中文自然排序），`POST .../pivot-tables/:pid/refresh` 只读重算并返回刷新时间；面板新增字段设置区与刷新按钮、最后刷新时间/结果行数。
+  - **单元格评论图片附件**：评论/回复支持 ≤4 张图片（缩略图/大图预览），服务端校验数量/大小/MIME/URL，`sheets_comment` 工具支持 attachments。
+- **飞书对标 Batch 13：在线演示**
+  - **幻灯片评论图片附件**（≤4 张、预览层、工具支持）。
+  - **元素锁定**：`SlideElement.locked` —— 不可拖动/缩放/旋转/删除/双击编辑，批量操作跳过并提示，复制保留锁定；放映/打印/HTML/PPTX 导出不受影响；属性面板与 L 快捷键锁定/解锁。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **202**（办公 106：docs 30、sheets 43、slides 26、core 7），spec 合计 62,790 字符（预算 ≤64,000）。
+- 版本号提升到 0.28.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **390 项全绿**：docs 92、sheets 135、slides 118、foundation 7、trash 10、search-integration 9、search 5、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增 Ask AI 面板、透视字段设置/刷新、表格/演示评论图片按钮、元素锁定等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.28.0，套件 Agent 工具 106 正常。
+
+## 0.27.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 12：通用集成**
+  - **主搜索接入办公内容**：`GET /api/search` 新增 `office[]`（最多 8 条，更新时间倒序；不注入时保持旧结构向后兼容），全局搜索页新增「办公套件」分区（图标/标题/应用/摘要），点击直达文档/表格/演示编辑器；空查询/无数据/office.db 异常均安全降级；办公首页新增「最近打开 / 收藏」聚合条（`/api/office/overview` 扩展）。
+- **飞书对标 Batch 12：在线文档**
+  - **文档演示模式**：一键全屏演示，按 H1（可选 H2）或自动分页（块数/估算高度，大块不拆分并按比例缩放），只读渲染（目录/脚注按页重新编号），键盘翻页（←/→/Space/Home/End/F/?/Esc）、自动播放（5/10/20s）、进度条与帮助浮层。
+- **飞书对标 Batch 12：在线表格**
+  - **多列筛选叠加**：`SheetFilter.conditions[]` + AND/OR（旧单列完全兼容），表头下拉条件列表/添加到筛选/清除全部、筛选面板与筛选视图同步、`readRange` 返回隐藏行；XLSX 导出给 warning。
+  - **AI 条件格式建议一键应用**：AI/确定性回退生成结构化规则建议（预览原因），`POST .../conditional-formats/apply` 批量应用（≤10 条、保护/expectedRevision 校验）；新增 `sheets_ai_format` 工具（43 个）。
+- **飞书对标 Batch 12：在线演示**
+  - **自动放映**：`DeckContent.autoPlay`（每页 1–120s、循环、暂停/进度），HUD 与演讲者视图同步，手动翻页暂停计时。
+  - **幻灯片编号**：`showSlideNumbers`/`slideNumberStart`，放映/打印/HTML/PPTX 文本页码，`footerText` 支持 `{page}`。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **201 → 202**；办公套件工具 **105 → 106**（docs 30、sheets 43、slides 26、core 7），spec 合计 62,143 字符（预算 ≤64,000）。
+- 版本号提升到 0.27.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件 + 搜索相关测试 **377 项全绿**：docs 90、sheets 131、slides 111、foundation 7、trash 10、search-integration 9、search 3+escape 2、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增全局搜索办公分区/直达、文档演示模式、多列筛选与 AI 条件格式、自动放映/页码开关等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.27.0，套件 Agent 工具 106 正常。
+
+## 0.26.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 11：在线文档**
+  - **整篇 AI 翻译生成副本**：`POST /docs/:id/translate`（目标语言/可选标题），保留标题层级、列表、表格、代码块、链接、公式/脚注/提醒 token；新文档继承父页面/文件夹/图标/封面/页面设置并记录 `meta.translatedFrom`，原文不变；未配置模型/超长/失败均有中文错误；新增 `docs_translate` 工具（30 个），列表与标题显示「译文」徽标并可回原文。
+- **飞书对标 Batch 11：在线表格**
+  - **原生 XLSX 数据透视表**：新增 `xlsx-pivots.ts`（ZIP/OOXML 后处理），生成 pivotCacheDefinition/Records + pivotTable 部件，row/column/value/page 字段与 sum/count/average/min/max 聚合映射，缓存 ≤5000 行、≤10 表；计算字段跳过 + 中文 warning；真机 Excel 16 打开验证（5 张透视表 + 原生图表同簿无修复提示）。
+- **飞书对标 Batch 11：在线演示**
+  - **隐藏幻灯片**：`Slide.hidden`，缩略图斜纹/眼睛角标、单页与批量隐藏/显示、放映/打印/HTML 默认跳过（页码按可见页重算）、PPTX `show="0"` 往返。
+  - **分节拖拽排序**与**母版页脚占位符**（`footerText` + `placeholders.footer`，新建页自动生成页脚、布局面板可编辑、PPTX 普通文本框 + 说明）。
+- **飞书对标 Batch 11：通用**
+  - **跨应用回收站**：`GET /api/office/trash`、批量 `restore`/彻底 `DELETE`（逐项结果、部分失败隔离、单批 ≤200）；`office_trash` 工具（office_core 6 → 7）；套件顶部「回收站」面板（应用筛选/计数/多选/批量恢复/彻底删除二次确认/分页/深浅主题）。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **199 → 201**；办公套件工具 **103 → 105**（docs 30、sheets 42、slides 26、core 7），spec 合计 60,953 字符（预算 ≤64,000）。
+- 版本号提升到 0.26.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **349 项全绿**：foundation 7、docs 87、sheets 126、slides 105、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5、trash 10。
+- UI E2E 全部通过（新增回收站面板、整篇翻译入口、隐藏幻灯片角标、原生透视表导出等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.26.0，套件 Agent 工具 105 正常。
+
+## 0.25.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 10：在线文档**
+  - **目录导航组件设置**：TOC 块支持标题层级（1–4）、隐藏指定标题（≤30）、显示页码、条目样式（bullet/numbered/plain）；编辑器齿轮弹层实时预览；HTML/DOCX/打印共用同一过滤规则（HTML 打印用 `target-counter` 显示页码），Markdown 降级链接列表。
+  - **智能排版**：一键整理文档——合并连续空行/删除文首文末空段落/删除空标题/清理首尾与全角空格/收敛列表缩进/删除空引用与空高亮块/可选裁剪表格末尾空行列；应用前展示排版报告（统计与变更预览），一次 PATCH + 一次撤销快照，可撤销，幂等。
+- **飞书对标 Batch 10：在线表格**
+  - **AI 执行动作**：确定性清洗 `POST /sheets/:id/clean`（不可见字符/全角转半角/空格/空值/日期统一/数字文本/可选百分比，带 expectedRevision 与保护校验、无变更不写库）与「撤销清洗」；「按选区生成图表」AI 返回结构化推荐（无模型/失败时确定性回退），一键创建图表。
+  - **表头筛选按钮**：筛选区域表头每列下拉（升序/降序、唯一值多选 + 搜索、文本筛选包含/不包含/开头/结尾、隐藏空值、清除），已筛选列高亮、与筛选面板/筛选视图共存；`autoFilter` 持久化、XLSX 导出给出 warning。
+- **飞书对标 Batch 10：在线演示**
+  - **母版占位符内容继承**：8 版式默认 title/body 占位符，新建页/切版式自动生成并继承布局样式；编辑占位符保持样式、显式改样式即解除继承；布局面板可编辑占位符位置尺寸；PPTX 导出写 `<p:ph>` 占位符、导入识别还原。
+  - **元素超链接 / 动作**：元素可跳转到指定页或打开 http(s) 网址（每页 ≤20、全稿 ≤200），画布 🔗 角标，放映点击跳转/打开，HTML 导出锚点与链接，PPTX hyperlink 往返（表格/图表/组合给 warning）。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **199**；办公套件工具 **103**（docs 29、sheets 42、slides 26、core 6），spec 合计 59,617 字符（预算 ≤64,000）。
+- 版本号提升到 0.25.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **326 项全绿**：foundation 7、docs 86、sheets 122、slides 97、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增 TOC 设置弹层、智能排版报告、表头筛选下拉、演示占位符/超链接角标等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.25.0，套件 Agent 工具 103 正常。
+
+## 0.24.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 9：在线文档**
+  - **块多选与批量操作**：Shift+点击区间、Ctrl/Cmd+点击切换、Ctrl/Cmd+A 全选、Esc 取消；多选高亮与底部工具条；批量删除/复制/剪切/粘贴（内部剪贴板保留结构样式并生成新 id）、批量缩进 ±1、批量转正文/无序列表/待办/高亮块；Ctrl/Cmd+C/X/V、Delete、Tab/Shift+Tab；单次模型变更便于撤销与自动保存。
+  - **页面树增强**：`treeOrder` 同级排序、首页树节点拖拽（成为子页面/同级前后/根，防环与深度 5、乐观更新失败回滚）、`subpage_list` 块 `showDepth`/`hideEmpty` 设置与 HTML 导出遵循。
+- **飞书对标 Batch 9：在线表格**
+  - **图表 11 → 15**：气泡（X/Y/大小 3 列）、瀑布（首值+增减+合计）、子弹（实际+目标）、热力（二维矩阵色阶）；原生 XLSX 导出气泡为 `c:bubbleChart`，其余降级经典图表并给中文 warnings。
+  - **条件格式增强**：图标集扩到 7 种（5 箭头/5 星/3 旗标/4 交通灯等）、数据条方向/实心/边框/负值色、排名百分比；XLSX 映射与前端渲染同步。
+- **飞书对标 Batch 9：在线演示**
+  - **演讲者多屏**：检测多屏并选择观众窗口屏幕（主屏/副屏/自动），`window.open` + moveTo/resizeTo 定位、F 全屏、M 移至下一屏，popup 被拦截退化为同窗口；控制台显示观众窗口屏幕状态。
+  - **拖拽排序**：幻灯片缩略图拖拽重排（同节内/跨节移入，失败回滚、revision 一次写）、动画时间轴行同组内拖拽重排。
+
+### Fixed
+
+- 本批实施过程中遇到一次编码事故（子代理用 PowerShell ANSI 读写导致 `tests/office-sheets.test.ts` 乱码损坏）与并行代理异常退出；已通过 DSH 会话事件日志逐字节恢复测试文件（损坏前后 532,549 字节完全一致）并补齐三个应用的接线、测试与文档。详见 `docs/office-suite/PLAN.md` 与各应用文档。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **198**（办公 102：docs 29、sheets 41、slides 26、core 6），spec 合计 56,747 字符（预算 ≤60,000）。
+- 版本号提升到 0.24.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **309 项全绿**：foundation 7、docs 83、sheets 116、slides 89、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增块多选工具条、气泡/热力图渲染、演示多屏控制台与拖拽属性等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.24.0，套件 Agent 工具 102 正常。
+
+## 0.23.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 8：在线文档**
+  - **评论图片附件**：评论/回复可上传 ≤4 张图片（png/jpeg/webp/gif，单张 ≤5MB），缩略图预览、删除、大图查看层；服务端校验数量/大小/MIME/URL（data URL 自动落盘），Agent `docs_add_comment` 支持 `attachments`。
+  - **@所有人**：评论 token `@{all}` 渲染「@所有人」胶囊，`@` 菜单可选；无通知/组织语义（已文档化）。
+  - **AI 扩展**：新增「生成大纲」（Markdown 章节大纲，可插入文末）与「改写选中」（≤2000 字，可替换选中），AI 动作共 6 个；未配置模型/无选区有中文提示。
+- **飞书对标 Batch 8：在线表格**
+  - **原生 XLSX 图表导出**：零依赖 ZIP+OOXML 后处理，写入 `xl/charts/chartN.xml` 与 `xl/drawings/drawingN.xml`（twoCellAnchor 锚点按位置换算），column/bar/line/area/pie/scatter/radar 精确映射、combo 简化为柱+线组合、漏斗/仪表盘/树状降级为经典图表并给 warnings；≤50 图表、无图表不重写 ZIP、失败回退原文；真机 Excel COM 打开复核通过。
+- **飞书对标 Batch 8：在线演示**
+  - **演示 AI**：`POST /slides/:id/ai`（大纲/演讲备注/设计建议/整稿摘要），outline 返回结构化页列表并可「追加为新页面」，notes 可填入当前页备注；只读不写 deck、不推进 revision；未配置模型 400。
+  - **录制摄像头画中画**：录制时可开启摄像头，canvas 合成屏幕 + 圆形摄像头小窗（四角/三档大小），输出 WebM；权限被拒自动回退只录屏幕；纯前端不写服务端。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **198**（办公 102：docs 29、sheets 41、slides 26、core 6），spec 合计 55,640 字符（预算 ≤60,000）。
+- 版本号提升到 0.23.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **290 项全绿**：foundation 7、docs 79、sheets 108、slides 82、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增评论图片附件/@所有人胶囊、文档 AI 大纲/改写按钮、演示 AI 面板等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.23.0，套件 Agent 工具 102 正常。
+
+## 0.22.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 7：在线文档**
+  - **评论 @提及**：评论/回复正文支持 `@{user:名字}` / `@{doc:文档id:标题}` token，输入 `@` 弹出用户与最近文档菜单，渲染为胶囊；@文档点击跳转（先保存）；服务端纯函数解析、非法 token 降级纯文本、正文上限 4000；Agent `docs_add_comment` 可用 token。
+  - **导出长图 PNG**：顶栏导出菜单新增「导出长图」，前端将只读正文序列化为 SVG `foreignObject` → canvas → PNG 下载，4000px 分页多张、2× 缩放（受边长/像素收敛）、图片转 data URL、iframe 占位、失败中文提示与 loading。
+- **飞书对标 Batch 7：在线表格**
+  - **表格 AI 助手**：`POST /sheets/:id/ai` 四个动作 —— 区域摘要、公式解释、自然语言生成公式、数据清洗建议（≤500×20 区域截断提示，temperature 0.2，30s 超时）；未配置模型 400 `ai_unavailable`；编辑器 AI 面板支持结果预览/复制/插入公式到当前单元格。
+  - **图表数据表与趋势线**：图表配置新增 `showDataTable` 与 `trendline`（线性最小二乘 / 移动平均 2–20 期，颜色），前端 SVG 绘制数据表与趋势线、编辑面板开关，XLSX 导出给中文 warnings。
+- **飞书对标 Batch 7：在线演示**
+  - **PPTX 导入还原**：解析 `<p:transition>`（6 种切换）、`<p:timing>`（11 种元素动画：类型/方向/时长/延迟/顺序，best-effort 映射）与 `p14:sectionLst`（分节名称与页归属），导入响应新增 `stats {slides,transitions,animations,sections}`，工具文本展示还原摘要；与导出器形成完整往返。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **198**（办公 102：docs 29、sheets 41、slides 26、core 6），spec 合计 55,516 字符（预算 ≤60,000）。
+- 版本号提升到 0.22.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **279 项全绿**：foundation 7、docs 77、sheets 105、slides 76、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增评论 @提及胶囊、长图导出入口、表格 AI 面板、图表数据表/趋势线、PPTX 导入还原 stats 等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.22.0，套件 Agent 工具 102 正常。
+
+## 0.21.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 6：评论与标注（三个应用）**
+  - **在线文档 · 图片区域评论标注**：图片工具条「框选评论」拖拽矩形 → 创建带 `anchor:{blockId,rect}` 的评论；图片上按线程顺序渲染编号标记（hover 摘要、点击定位）、已解决灰化、未解决数量徽标；评论面板显示「图片区域 n」并可定位高亮；`docs_add_comment` 支持 anchor（Agent 可指出图片具体区域问题）。
+  - **在线表格 · 单元格/区域评论线程**：独立 `office_sheet_comments` 表（根评论 + 回复 + 解决/重开/删除 + 定位），单元格红色三角指示器与未解决数，评论面板按 ref 分组、回复/解决/删除与跳转；HTTP 4 端点 + `sheets_comment` 工具；评论不写工作簿、不推进 revision。
+  - **在线演示 · 幻灯片/元素评论线程**：独立 `office_slide_comments` 表，按页分组的评论抽屉、当前页/选中元素快捷发表、回复/解决/删除/跳转选中元素、缩略图未解决角标、画布元素评论标记；HTTP 4 端点 + `slides_comment` 工具；删页/删元素/整稿变更级联清理孤儿评论。
+- 三个应用的评论表均为模块内幂等建表，旧 office.db 平滑升级；评论均为纯文本、无 @/图片附件/多级回复（已文档化）。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **196 → 198**；办公套件工具 **100 → 102**（docs 29、sheets 41、slides 26、core 6），spec 合计 54,725 字符（预算 ≤60,000）。
+- 版本号提升到 0.21.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **265 项全绿**：foundation 7、docs 75、sheets 99、slides 70、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增文档图片框选评论标记、表格评论创建/指示器、演示评论面板等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.21.0，套件 Agent 工具 102 正常。
+
+## 0.20.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 5：在线文档**
+  - **AI 写作助手**：接 Heron 已配置模型，支持摘要/续写/润色/翻译；`POST /docs/:id/ai`（可注入 runner，30s 超时）；未配置模型返回 400 `ai_unavailable`、上游失败 502、超时 `ai_timeout`；编辑器 AI 面板支持指令输入、Markdown 预览、插入文末/替换选中/复制。
+  - **脚注**：行内 `footnote` span + 文末自动编号脚注区，点击编辑/删除；Markdown `[^n]` 往返、HTML 上标链接 + 列表、DOCX 上标 + 编号列表（降级说明）。
+  - **日期提醒**：行内 `reminder` span（本地时间、文本、完成态），`@` 菜单插入，过期标红、点击切换完成；Markdown/HTML 往返。
+- **飞书对标 Batch 5：在线表格**
+  - **动态数组公式**：`UNIQUE/SORT/FILTER/SEQUENCE` 与裸区域返回矩阵，自动 spill（只读溢出单元格、`#SPILL!` 冲突、下游按值引用），CSV/XLSX/HTML 导出含溢出值。
+  - **工作表复制与隐藏**：深拷贝单元格/样式/备注/合并/条件格式/验证/迷你图/图表/透视表，id 重映射；隐藏表不进标签栏但参与公式/导出；标签右键菜单与隐藏表管理。
+  - **保护密码**：scrypt 加盐哈希（设置/修改/清除），`unlock` 端点签发 10 分钟 token（`X-Sheet-Unlock` 头），前端解锁对话框；无密码保护行为不变。
+- **飞书对标 Batch 5：在线演示**
+  - **PPTX 动画/切换写入**：零依赖 ZIP 读写后处理，将 11 种元素动画写入 `p:timing`、6 种切换写入 `p:transition`；失败自动回退原文并给 warnings；`slides_export` 支持 `includeAnimations`。
+  - **PPTX 分节写入**：`presentation.xml` 写入 `p14:sectionLst`，PowerPoint 中可见分节；`includeSections` 开关。
+  - **演示录制**：`getDisplayMedia` + MediaRecorder 录制（开始/暂停/继续/停止、计时、下载 webm），权限被拒中文提示；不改变服务端数据。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **195 → 196**；办公套件工具 **99 → 100**（docs 29、sheets 40、slides 25、core 6），spec 合计 52,897 字符（预算 ≤60,000）。
+- 版本号提升到 0.20.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **254 项全绿**：foundation 7、docs 73、sheets 95、slides 65、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增 AI 面板、动态数组溢出、工作表复制/隐藏、录制入口等检查），无控制台错误。
+- PPTX 动画/切换/分节经 LibreOffice + python-pptx 真机验证；`npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.20.0，套件 Agent 工具 100 正常。
+
+## 0.19.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 4：在线文档**
+  - **图片裁剪与蒙版**：`image` 块新增四边裁剪（0–90%）与 rect/rounded/circle 蒙版，编辑器裁剪弹层（滑杆+数字+实时预览）、重置、替换图片；HTML 导出容器裁剪 + clip-path，DOCX 说明降级。
+  - **封面与图标选择器**：9 款封面预设（渐变/纯色）+ 图片 URL/上传/移除；144 个 emoji 图标 / 6 分类 + 搜索，支持大小/位置偏好；HTML/Markdown 导出同步。
+  - **模板库扩充**：8 → **20 套 / 6 分类**（商务/项目管理/产品/写作/教育/个人），新建弹窗分类展示，`GET /docs/templates`。
+  - **文档锁定**：`PATCH /docs {locked}`，锁定时编辑器只读（保留评论/版本/导出/复制），服务端正文写返回 403 `locked`，`forceUnlock:true` 显式解锁，解锁需确认。
+- **飞书对标 Batch 4：在线表格**
+  - **透视计算字段**：`PivotTableDef.calculated`（≤10），按行/列聚合值计算（`+ - * / ( )`、数字、字段名、`SUM(字段)`），额外值列输出，CSV 含计算列，面板可增删改。
+  - **图表 11 种**：新增漏斗图、仪表盘、树状图（SVG 纯函数渲染 + 编辑面板 + 工具枚举），XLSX 导出给 warnings。
+  - **XLSX 导入样式保真**：字体/颜色/底色/对齐/换行/边框/数字格式/列宽行高/合并/冻结/工作表顺序/公式原文，日期序列号换算；图表/图片/条件格式/数据验证给出中文 warnings。
+  - **自定义数字格式**：16 种预设 + 任意格式串（千分位/百分比/货币/日期/文本后缀/多段正负），前后端同一套格式化规则，XLSX numFmt 往返。
+- **飞书对标 Batch 4：在线演示**
+  - **PPTX 图表导入**：解析 chart XML 与 rels，支持 7 种图表类型/系列/分类/标题/图例/数据标签/位置尺寸，解析失败降级占位 + warnings；修复散点图 PPTX 导出空图。
+  - **幻灯片分节**：`DeckContent.sections`（≤50 节），左侧按节分组/折叠/重命名/页归属调整/新建/删除；HTML 导出按节分组；PPTX 忽略并 warning。
+  - **表格合并单元格**：`merges` 数据 + 编辑器点击/Shift 点击合并与取消 + 属性面板简化控件，PPTX colspan/rowspan 往返。
+  - **讲义/备注页打印**：每页 1/2/4/6 张讲义（可选备注）与备注页模式，`slides-print-mode` 下拉，打印 CSS 网格布局。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **195**（办公 99：docs 29、sheets 39、slides 25、core 6，工具数量不变），spec 合计 51,576 字符（预算 ≤58,000）。
+- 版本号提升到 0.19.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **241 项全绿**：foundation 7、docs 70、sheets 90、slides 60、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过（新增文档模板库/锁定、表格透视计算字段与树状图、演示分节与打印模式等检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.19.0，套件 Agent 工具 99 正常。
+
+## 0.18.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 3：在线文档**
+  - **版本对比**：`GET /docs/:id/versions/:versionId/diff?against=current|<versionId>` 返回结构化 diff（added/removed/modified/same + 文本级差异 + 摘要）；前端版本面板「对比」打开双栏对比视图（删除红/新增绿/修改高亮、差异统计），可直接恢复；`docs_compare_versions` 工具。
+  - **导入 Word（.docx）**：零依赖 ZIP+OOXML 解析（标题 H1–H6、加粗/斜体/下划线/删除线/行内代码、超链接、有序/无序列表、表格），`POST /docs/import-docx` + `docs_import_docx` 工具（工作区路径或 base64，≤12MB，中文 warnings）。
+  - **格式刷**：复制块级（类型/对齐/缩进/代码语言）与行内格式并连续应用，Esc 取消。
+  - **页面树 / 子页面**：`DocContent.parentId`（防环/深度 5），`subpage_list` 块动态列出子页面，「新建子页面」入口，文档首页页面树（折叠/展开/打开）；删除父页时子页提升为根；`GET /docs/tree` 与 `GET /docs/:id/subpages`。
+- **飞书对标 Batch 3：在线表格**
+  - **历史版本回滚**：模块内 `office_sheet_versions` 表，自动快照（5 分钟/显著变化）+ 手动存版 + 预览 + 恢复（恢复前自动备份、revision 兼容），每工作簿 ≤50 条；`sheets_history` 工具与版本面板。
+  - **套用表格格式**：5 套预设（表头/斑马纹/边框）+ 应用到选区/移除，渲染与 XLSX 导出同步。
+  - **公式能力扩展**：函数 80 → **112**（新增日期 DATEDIF/DAYS/WEEKNUM/DATEVALUE/TIME/NETWORKDAYS/WORKDAY、查找 LOOKUP/XMATCH、文本 TEXTBEFORE/TEXTAFTER/EXACT/CHAR/CODE/CLEAN、数学 PRODUCT/SIGN/TRUNC/QUOTIENT/LOG/LN/EXP/PI、逻辑 ISERROR 系列/IFS/SWITCH 等）。
+  - **公式校验面板**：`GET .../validate` 检测语法错误/未知函数/缺失工作表/错误值并返回位置，前端面板可点击定位；`sheets_formula_audit` 工具。
+- **飞书对标 Batch 3：在线演示**
+  - **动画时间轴**：按顺序分组列出带动画元素，上移/下移重排、行内改时长/延迟、批量应用/清除，保存走整稿 PATCH + revision。
+  - **放映控制增强**：**B 黑屏 / L 激光笔（红色轨迹） / T 计时显隐 / S 暂停**，HUD 与演讲者控制台双通道，观众窗口同步状态，Esc 清理。
+  - **智能参考线 / 吸附**：拖动/缩放时显示画布与元素对齐参考线，6px 阈值吸附，仅在结束时保存一次。
+  - **模板库扩充**：6 → **18 套 / 6 分类**（商务/科技/教育/创意/极简/数据汇报），列表页按分类展示。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **191 → 195**；办公套件工具 **95 → 99**（docs 29、sheets 39、slides 25、core 6），工具名全局唯一，spec 合计 50,235 字符（预算 ≤55,000）。
+- 版本号提升到 0.18.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **224 项全绿**：foundation 7、docs 66、sheets 81、slides 56、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过：新增版本对比视图、页面树、表格格式/历史/公式校验、动画时间轴、放映黑屏/激光笔、模板选择等检查；无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.18.0，套件 Agent 工具 99 正常。
+
+## 0.17.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 2：在线文档**
+  - **行内公式 + 公式块（KaTeX 0.16.22）**：`equation` 块与行内 `equation` span，编辑弹层实时预览、`/` 菜单与格式栏 Σ 插入；Markdown `$$…$$`/`$…$` 往返；HTML 导出自带 KaTeX 内联样式；DOCX 纯文本降级。
+  - **@文档 / @用户 提及**：输入 `@` 弹出文档与用户菜单，@文档 胶囊可点击跳转（先 flush 保存），@用户 胶囊展示；HTML 链接/胶囊、Markdown `[@title](mention:doc:id)` 往返、DOCX 超链接。
+  - **图片增强**：宽度 25/50/75/100% 预设与拖拽、左/中/右对齐、说明文字、替代文本、换图，HTML/Markdown/DOCX 同步导出。
+  - **页眉页脚**：页面设置新增页眉/页脚（支持 `{title}`/`{page}` 变量），打印时固定重复、HTML `@page` 变量、DOCX Header/Footer 与 PAGE 域；PATCH `page` 改为局部补丁。
+- **飞书对标 Batch 2：在线表格**
+  - **单元格图片与浮动图片**：单元格内嵌图片（点击预览）与可拖拽/缩放的浮动图片，行列增删时锚点平移；HTTP CRUD + `sheets_image` 工具 + 图片对话框；XLSX 导出浮动图片（data URL）。
+  - **工作表/区域保护**：structure（禁结构变更）与 range（仅允许区域）两种模式，服务端统一 403 拦截、显式解锁通道、锁按钮/横幅/只读高亮；`sheets_protect` 工具。
+  - **图表 8 类 + 编辑面板**：新增横向条形、散点、雷达、组合图；图例/数据标签/调色板/轴标题/堆叠配置；点击图表打开编辑面板可改类型/数据源/样式；`sheets_update_chart` 工具。
+  - **数据工具**：分列（分隔符/固定宽度/预览）、删除重复项（按列组合保留首行）、选择性粘贴（值/格式/公式/转置）；`POST .../transform` 端点 + `sheets_transform` 工具。
+- **飞书对标 Batch 2：在线演示**
+  - **形状库 6 → 32 种**：星形/菱形/多边形/箭头/chevron/心形/云/加减号/流程图形状等，全量映射 pptxgenjs 并支持导出再导入还原；形状选择器分组网格。
+  - **表格元素编辑 UI**：表格编辑器（单元格编辑、Tab/Enter 导航、加删行列）、属性面板列宽/表头/对齐/底色/字号；PPTX 原生表格导出与导入。
+  - **图表 7 类**：新增散点、雷达、组合图（组合在 PPTX 中降级为柱状并 warning），图表配置可编辑图例/数据标签/调色板/轴标题。
+  - **PPTX 母版导出**：`defineSlideMaster` 按版式生成母版（背景 + 标题/正文样式 + 强调色），导出再导入可还原布局背景；存在降级项时响应头 `x-office-warnings` / `x-office-warning-count`。
+- **工程**：新增依赖 `katex@0.16.22`（仅文档应用懒加载 chunk）；新增 `FEISHU-PARITY.md` 对标清单持续更新。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **187 → 191**；办公套件工具 **91 → 95**（docs 27、sheets 37、slides 25、core 6），工具名全局唯一，spec 合计 48,082 字符（预算 ≤50,000）。
+- 语义变更（已文档化）：文档 `image.width` 由 px 改为 1–100 百分比；`PATCH /docs/:id {page}` 由整份覆盖改为局部补丁。
+- 版本号提升到 0.17.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **193 项全绿**：foundation 7、docs 53、sheets 70、slides 49、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- UI E2E 全部通过：新增公式块渲染、页眉页脚保存、分列对话框、雷达图渲染与图表面板、形状选择器、表格编辑器等检查；无控制台错误。
+- `npm run typecheck:app`、`npm run build`（含 KaTeX 打包）、`npm run check:secrets` 通过；桌面应用重启后版本 0.17.0，套件 Agent 工具 95 正常。
+
+## 0.16.0 — 2026-12-09
+
+### Added
+
+- **飞书对标 Batch 1：在线文档**
+  - **代码块语法高亮**：14 种语言零依赖词法高亮（关键字/字符串/注释/数字/函数/符号）、语言下拉切换、一键复制、深/浅主题配色，HTML 导出内联高亮样式，Markdown 保留语言标记。
+  - **文件/附件块**：新增 `POST /api/office/uploads/file`（pdf/docx/xlsx/pptx/zip/txt/csv/md/图片等，≤20MB，随机落盘名、宽松 magic、拒绝可执行/HTML），附件块支持上传、预览、下载，HTML/Markdown/DOCX 导出降级链接。
+  - **视频 / 内嵌网页块**：`embed` 块仅允许 http(s)，16:9 沙箱 iframe 渲染（支持 B站/YouTube 等视频页与可嵌入网页），导出 HTML iframe / Markdown 链接 / Word 链接提示。
+  - **表格块增强**：首行/首列表头、列宽拖拽（24–800px）、单元格底色/文字色/对齐（`cellStyles`），HTML `colgroup`/`th`、DOCX 列宽/底色/对齐导出；行列上限收敛为 50×20。
+  - **分栏增强**：2–5 栏 + `widthRatios` 宽度比例（归一化、预设比例），HTML flex-grow / DOCX 百分比宽度导出。
+  - **文档内查找替换**：Ctrl/⌘+F 查找条，命中高亮、上一个/下一个、替换当前/全部替换（跨 span 保留样式，覆盖表格/分栏/代码等），替换后自动保存。
+  - **快捷键帮助面板**：`?` 或顶栏入口打开，按分类列出真实实现的快捷键。
+- **飞书对标 Batch 1：在线表格**
+  - **条件格式扩展**：新增数据条、色阶（2/3 色）、图标集（3/4 图标）、排名（前/后 N）、自定义公式（服务端逐格求值）五类规则；前端渲染、XLSX 导出映射（dataBar/colorScale/iconSet/top10/expression）。
+  - **迷你图**：单元格内折线/柱形/胜负图（SVG），HTTP CRUD + `sheets_sparkline` 工具 + 右键/工具栏插入；不写 XLSX 返回 warnings。
+  - **筛选视图**：最多 30 份命名筛选视图，独立应用/退出而不改普通筛选，HTTP CRUD + `sheets_filter_view` 工具 + 面板管理。
+  - **隐藏行列与分组折叠**：`hiddenRows/hiddenCols/groups`，行/列头分组折叠按钮、右键隐藏/分组操作、行列增删时索引平移，XLSX 导出 `hidden`/`outlineLevel`。
+  - **自动填充序列**：数字等差、日期（天/工作日/月）、中文星期/月份、文本后缀数字与前导零，填充柄集成（公式仍相对引用重写）。
+- **飞书对标 Batch 1：在线演示**
+  - **母版/布局编辑**：按 8 种版式定义背景、标题/正文文字样式、强调色；新建/切换版式继承布局默认样式；`PATCH/DELETE /:id/layouts/:layoutId` + `slides_update_layout` 工具 + 布局编辑面板；PPTX 每页写入布局背景。
+  - **演讲者视图**：P 键/按钮打开，演示者窗口显示备注、计时器（开始/暂停/重置）、下一页预览、进度；观众窗口独立全屏；BroadcastChannel + postMessage 双通道同步，popup 被拦截时退化为同窗口演示者布局。
+  - **动画扩展**：进入 4 种 + 强调 4 种（脉冲/放大/旋转/变色）+ 退出 3 种，按 进入→强调→退出 顺序播放；页面切换新增 push/wipe/cover；HTML 导出 11 组 keyframes + 6 种切换。
+  - **图片裁剪与蒙版**：四边裁剪（0–90%）与矩形/圆角/圆形蒙版，属性面板控制，HTML 用 CSS 保留，PPTX 写入 `<a:srcRect>`（圆形用椭圆近似）；修复 data URL 图片导出丢失的问题。
+- **文档与验收**：新增 [`FEISHU-PARITY.md`](./office-suite/FEISHU-PARITY.md)（基于飞书/Lark 官方帮助中心与开放平台文档的逐项对标清单与 Batch 1/2/3 计划）；FEATURE-MATRIX/API/应用文档同步。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **184 → 187**；办公套件工具 **88 → 91**（docs 27、sheets 33、slides 25、core 6），工具名全局唯一，spec 合计 44,242 字符（预算 ≤46,000）。
+- 版本号提升到 0.16.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **175 项全绿**：foundation 7、docs 49、sheets 60、slides 45、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 5。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.16.0，套件 Agent 工具 91 正常。
+- UI E2E 扩展覆盖 Batch 1 关键交互（代码块/查找替换/条件格式/筛选视图/布局编辑/演讲者视图等）。
+
+## 0.15.0 — 2026-12-09
+
+### Added
+
+- **乐观并发控制（revision）跨三个办公应用**（COLLABORATION.md Phase 1）：office.db schema v2 为文档/工作簿/演示增加单调递增 `revision`；所有写操作在同一 SQLite 事务内校验并递增 revision，列表/搜索/详情返回版本号；写端点与 Agent 写工具支持可选 `expectedRevision`（JSON body 或 `if-match` / `x-office-revision` 头），过期写入返回 **409 `revision_conflict`**（含当前版本）且不落地任何内容；不带版本的旧调用保持 last-writer-wins 但仍递增版本。
+  - **文档**：27 个工具中 18 个写工具支持 `expectedRevision`；编辑器自动保存/属性/收藏写请求携带版本，冲突时自动重载最新内容、保留滚动位置、显示「已刷新」与 toast「内容已在别处更新，已加载最新版本」，并停止用旧版本重试；顶栏显示 `vN`。
+  - **表格**：42 个 mutating HTTP 端点、21 个写工具支持版本校验；多窗口/Agent 冲突时自动重载工作簿（保留活动工作表与选区）、状态栏显示「已刷新」与版本号。
+  - **演示**：18 个写工具与全部写端点支持版本校验；冲突时自动重载 deck、清空过期撤销栈、状态栏显示「已刷新」与版本号。
+  - 共享实现：`server/apps/revision.ts`（`assertExpectedRevision` / `bumpRevision` / `withRevisionWrite` / `readExpectedRevision`）、`server/apps/db.ts` 幂等迁移。
+- **协作评估与编排文档**更新：COLLABORATION.md 标记 Phase 1 完成并给出 Phase 1b（SSE 通知/写锁）与 Phase 2（CRDT）触发条件；FEATURE-MATRIX 增加并发检测行与最新工具预算。
+
+### Changed
+
+- 工具仍为 **184**（办公 88），工具 spec 因 `expectedRevision` 参数增至 39,244 字符（预算 ≤41,000）；三个应用的工具 spec 预算分别调整为 docs ≤11,600 / sheets ≤15,400 / slides ≤12,200。
+- 版本号提升到 0.15.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **149 项全绿**：foundation 7、docs 40、sheets 49、slides 39、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3、revision 契约 5。
+- UI E2E 全部通过：新增「外部写入后本地自动保存触发 409 → 自动加载最新标题 + 冲突提示」流程；原有分栏/页面设置/透视表/动画/打印/导入等检查保持通过，无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.15.0，套件 Agent 工具 88 正常。
+
+## 0.14.0 — 2026-12-09
+
+### Added
+
+- **在线文档 Round 4**：
+  - **分栏块 `columns`**：2–4 栏并排内容（栏内可放普通块），`/` 菜单与块菜单插入、栏数切换/增删列、栏内直接编辑；块树操作（插入/移动/复制/删除/replace-text）、字数与大纲、搜索文本均包含栏内内容；HTML 用 flex、DOCX 用无边框表格并排、Markdown 降级为按栏分段。
+  - **文档页面设置**：`DocContent.page`（纸张 A4/A3/Letter、方向、页边距窄/常规/宽），编辑器顶栏「页面设置」面板，画布宽度与 `@page` 打印样式随设置变化，DOCX 导出写入 `pgSz`/`pgMar`；`PATCH` 支持 `page`。
+- **在线表格 Round 4**：
+  - **数据透视表**：`PivotTableDef`（数据源区域、1–3 行字段、0–2 列字段、1–6 值字段 × 5 种聚合、过滤），独立纯函数计算引擎（过滤/分组/列展开/聚合/行合计/列合计/总计/自然排序/错误值处理），每表 ≤20 个、定义持久化；HTTP CRUD + preview + 结果 CSV 导出；Agent 工具 `sheets_pivot_table`；工具栏「透视表」面板（列表/编辑/预览/导出）与计算结果表格。10k 行数据源计算约 35–50ms。
+- **在线演示 Round 4**：
+  - **元素入场动画**：`SlideElement.animation`（fade/slideIn/zoomIn/flyIn、方向、100–5000ms 时长、0–10000ms 延迟、顺序），属性面板动画设置与画布徽标、编辑器内「预览动画」；放映模式按顺序播放、方向键优先播放下一个动画再翻页；HTML 导出用纯 CSS keyframes 播放；PPTX 仍不写动画（pptxgenjs 限制，数据持久化）。
+- **协作与工程**：新增 [`COLLABORATION.md`](./office-suite/COLLABORATION.md)（实时协作可行性、并发写入风险与 Phase 1/2 演进路线）与 [`AGENT-PLAYBOOK.md`](./office-suite/AGENT-PLAYBOOK.md)（多步任务标准编排、参数样例、冲突与失败恢复、工具速查）。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **182 → 184**；办公套件工具 **86 → 88**（docs 27、sheets 31、slides 24、core 6），工具名全局唯一，spec 合计 35,641 字符（预算 ≤38,000）。
+- Playwright UI E2E 扩展：文档分栏插入/加栏、页面设置、表格透视表面板、演示元素动画设置与预览、动画持久化；原有检查全部保留。
+- 版本号提升到 0.14.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **130 项全绿**：foundation 7、docs 35、sheets 45、slides 34、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3。
+- UI E2E 全部通过（含 Round 4 新增检查），无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.14.0，套件 Agent 工具 88 正常。
+
+## 0.13.0 — 2026-12-09
+
+### Added
+
+- **在线文档 Round 3**：
+  - **打印 / 另存为 PDF**：编辑器顶栏「打印」按钮 + 专用 `@media print` 样式（隐藏聊天侧栏/套件 tab/工具栏/大纲与评论面板，正文全宽居中、块不跨页截断、代码与表格不裁切，页脚显示文档标题与页码）；浏览器/Electron 打印对话框选择「另存为 PDF」即得到 PDF。
+  - **`docs_upload_image` Agent 工具**：dataUrl 或用户工作区文件（防路径穿越、白名单、magic 校验、≤8MB）→ 上传为可访问图片 URL，可直接在指定文档位置插入图片块；工作区读取做 realpath 二次校验防符号链接逃逸。
+  - **目录块 `table_of_contents`**：根据 heading 自动生成可跳转目录，Markdown/HTML/DOCX 导出均输出目录（HTML 为锚点导航），`/` 菜单与块菜单可插入，大纲面板不重复统计。
+  - 修复 Markdown 快捷输入（`# `、`- ` 等）转换后快捷字符残留到块内容的问题（DOM 与模型同步 + 截取方向修正）。
+- **在线表格 Round 3**：
+  - **XLSX 导出补全**：条件格式（cellIs/textContains/duplicate）、数据验证（list/whole/decimal/textLength + 错误提示）、单元格备注写入 XLSX 批注；无法映射的规则跳过并通过 `X-Export-Warnings` 响应头返回降级告警。
+  - **单元格备注**：`Cell.note`（≤2000 字）、`GET/PUT/DELETE .../notes`、工具栏/右键备注对话框、单元格角标与悬浮内容、`sheets_cell_note` 工具、随行列增删平移。
+  - **打印 / 另存为 PDF**：工具栏「打印」+ 独立可打印网格（A4 横向、表头每页重复、合并单元格保真、行不跨页拆分）。
+  - **复制粘贴/填充柄公式相对引用重写**：内部粘贴按目标−来源偏移重写相对引用（`$` 锁定不动，支持区域/跨表/字符串/越界 `#REF!`），填充柄循环取源并复制样式；外部 TSV 粘贴保持原样。
+- **在线演示 Round 3**：
+  - **基础 PPTX 导入**：零新依赖的手写 ZIP 读取器（stored/deflate）+ OOXML 解析，导入画布尺寸、文本/形状/图片/背景/备注/组合（含旋转），返回中文 warnings（跳过图表/SmartArt/动画/表格等）；`POST /api/office/slides/import`、`slides_import_pptx` 工具、列表页导入按钮（JSON base64 与二进制直传双通道）。
+  - **组合整体旋转导出保真**：组合展开为独立元素时按组中心旋转并叠加旋转角，PPTX 视觉与画布一致。
+  - **打印 / 讲义视图**：打印层每页一张幻灯片、可选显示演讲者备注、A4 横向缩放，另存为 PDF。
+- **工程与验收**：新增 [`docs/office-suite/FEATURE-MATRIX.md`](./office-suite/FEATURE-MATRIX.md)（UI ↔ HTTP API ↔ Agent 工具 ↔ 测试 全面对齐矩阵）、`tests/office-agent-workflow.test.ts`（Agent 端到端完成「纪要 → 预算表 → 汇报 PPT → 全格式导出」）、`tests/office-perf.test.ts`（大文档/大表格/大演示的性能护栏）。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **179 → 182**；办公套件工具 **83 → 86**（docs 26→27、sheets 29→30、slides 22→23、core 6），工具名全局唯一，spec 总量约 3.33 万字符（预算 ≤3.6 万）。
+- Playwright UI E2E 扩展并修复文档快捷输入问题后 **全部 41 项检查通过**。
+- 版本号提升到 0.13.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **111 项全绿**：foundation 7、docs 27、sheets 39、slides 29、tools-extra 1、workbench-bridge 3、agent-workflow 2、perf 3。
+- UI E2E：新增目录块插入与跳转、三应用打印按钮（stub `window.print`）、内部粘贴公式重写（A3→B3 得 `=SUM(B1:B2)` 且计算 30）、PPTX 通过列表页导入并保留文本；原有创建/编辑/保存/深链/导出/放映/主题/工作台导入弹窗全部保持通过，无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.13.0，套件「Agent 工具 86」徽标与三个应用正常。
+
+## 0.12.0 — 2026-12-09
+
+### Added
+
+- **在线文档 Round 2（更贴近飞书文档）**：
+  - **评论回复串**：评论支持 `parentId` 回复（一层线程），根评论可解决、回复不可单独解决；删除根评论级联删除回复；服务端幂等迁移 `parent_id`。
+  - **文档大纲**：编辑器右侧大纲面板按 heading 层级生成目录，点击平滑滚动定位、滚动高亮当前章节，折叠块内标题按层级缩进；新增 `docs_get_outline` 工具。
+  - **表格块合并单元格**：table block 支持 `merges`（如 `A1:B1`），规范化/越界/重叠校验，编辑器框选合并与拆分，HTML（`colspan/rowspan`）与 Word（`gridSpan/vMerge`）导出体现合并，Markdown 降级为普通表格。
+  - **Markdown 颜色/高亮往返保真**：`highlight` → `<mark>`、文字色/背景色 → 内联 `<span style>`，导入时解析回 `InlineSpan`，旧 `==高亮==` 兼容。
+  - **图片本地上传**：`POST /api/office/uploads`（png/jpeg/webp/gif、magic 校验、≤8MB、用户目录落盘）+ 鉴权 `GET /api/office/files/:name`（防路径穿越）；编辑器支持上传与 URL 两种插图方式，HTML 导出内联可读图片、Word 导出给出可读提示。
+- **在线表格 Round 2**：
+  - **行列增删公式引用平移**：插入/删除行列时按 Excel 语义平移公式引用（相对/绝对/区域/整列/跨表/引号表名；删除目标越界产生 `#REF!`，区域插入扩张、删除收缩），并连带平移命名区域、图表区域、条件格式/验证/筛选区域。
+  - **条件格式**：`conditionalFormats` 规则（cellIs / textContains / duplicate）+ 样式白名单，服务层与 HTTP CRUD、`readRange` 返回相交规则、网格实时渲染、工具栏面板增删规则；新增 `sheets_conditional_format` 工具。
+  - **数据验证**：`validations` 规则（list / number / textLength），编辑提交拦截（列表必须命中、数值/长度范围）、下拉箭头选择、对话框管理；新增 `sheets_set_validation` 工具。
+  - **筛选持久化**：`filter` 状态随工作表保存与恢复，UI 支持按列候选值多选与隐藏空值，横幅一键清除。
+- **在线演示 Round 2**：
+  - **自定义画布尺寸**：16:9 / 4:3 / 16:10 / 自定义（宽 480–1920、高 360–1200）；版式引擎按画布比例自适应，画布/缩略图/放映/属性面板/PPTX 与 HTML 导出均使用真实尺寸，旧 deck 默认 960×540。
+  - **元素组合 / 取消组合**：`group` 元素（3 层嵌套上限、深拷贝、级联删除），支持整体拖拽/缩放（子元素同步）、属性面板与 `Ctrl+G`/`Ctrl+Shift+G`，PPTX 导出按 z 序展开组合；新增 `slides_group_elements` / `slides_ungroup_elements` 工具。
+  - **切换动画与备注导出**：transition 完整持久化；HTML 导出实现 fade/slide/zoom 三种切换与备注视图/打印开关；PPTX 侧确认 pptxgenjs 不支持写入切换动画（已文档说明）。
+- **工作台 → 办公套件导入桥**：`GET /api/office/workbench-artifacts` + `POST /api/office/workbench-import` 把工作台的 Markdown / CSV / XLSX 交付物一键沉淀为可继续编辑的在线文档 / 表格（只读消费既有工作台产物，不修改、不删除原件；HTML/Word/PPT 暂不支持）；套件外壳新增「📥 工作台导入」弹窗；新增 `office_import_workbench` Agent 工具。
+
+### Changed
+
+- 内置插件 50 个 / 工具总数 **173 → 179**；办公套件工具 **77 → 83**（docs 25→26、sheets 27→29、slides 20→22、core 5→6），工具名全局唯一，spec 总量约 3.2 万字符（预算 ≤3.4 万）。
+- 版本号提升到 0.12.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **86 项全绿**：foundation 7、docs 22、sheets 33、slides 20、tools-extra 1、workbench-bridge 3；包含评论线程/大纲、Markdown 颜色往返、表格合并与 DOCX `gridSpan`、上传安全、公式平移矩阵（40+ 断言）、条件格式/验证/筛选持久化、画布尺寸与组合、导入桥（HTTP + 工具 + 路径穿越拒绝）。
+- Playwright UI E2E **32 项检查全部通过**：新增文档大纲与标题快捷输入、评论面板、表格条件格式/数据验证/筛选面板、演示 16:9→4:3 画布切换、工作台导入弹窗；原有创建/编辑/公式/自动保存/深链/导出/放映/主题/聊天回归全部保持通过，无控制台错误。
+- `npm run typecheck:app`、`npm run build`、`npm run check:secrets` 通过；桌面应用重启后版本 0.12.0，套件「Agent 工具 83」徽标与三个应用正常。
+
+## 0.11.0 — 2026-12-09
+
+### Added
+
+- **Heron 办公套件（Office Suite）：在线文档 / 在线表格 / 在线演示，对标飞书文档、飞书表格、飞书演示.** 左侧栏新增「创作」分区与三个入口（以及 `⌘K` 命令面板），顶层为统一的套件外壳（文档 / 表格 / 演示三个 tab、`#/office/<app>/<id>` 深链、按需懒加载，打开聊天不加载任何编辑器代码）。
+  - **在线文档**：块级编辑器（标题 H1–H4 / 正文 / 有序与无序列表 / 待办 / 引用 / 高亮块 / 代码块 / 分割线 / 图片 / 表格 / 可折叠块 / 书签），行内富文本（粗体、斜体、下划线、删除线、行内代码、高亮、文字颜色、背景色、链接），`+` 菜单与 `/` 斜杠菜单、Markdown 快捷输入、块拖拽排序与缩进、800ms 自动保存与保存状态、撤销重做、字数统计、按块评论与解决、版本历史（自动版本 + 手动存版 + 恢复）、Markdown/HTML/Word 导出、Markdown 导入、8 个常用模板（空白 / 会议纪要 / 周报 / 需求文档 / OKR / 复盘 / 阅读笔记等）、云空间文件夹、收藏、回收站、全文搜索。
+  - **在线表格**：多工作表工作簿（tab 增删改序）、完整公式引擎（递归下降解析 + 依赖求值 + 循环检测，80 个函数：SUM/…IF(S)/VLOOKUP/HLOOKUP/XLOOKUP/INDEX/MATCH/日期与文本函数等，错误值 `#DIV/0! #VALUE! #REF! #NAME? #N/A #NUM! #NULL! #CIRC!`）、单元格区域读写与批量格式（字体/字号/颜色/背景/对齐/换行/数字格式/边框）、列宽行高拖拽、合并单元格、行列增删（值随行列移动，公式引用平移）、冻结窗格、排序、查找替换、筛选视图、TSV 复制粘贴、虚拟滚动网格与键盘导航（方向键/Tab/Enter/F2/双击）、名称框与公式栏、SVG 图表（柱/折线/面积/饼）、多模板新建、XLSX/CSV/TSV/HTML/JSON 导出与 CSV/XLSX 导入、收藏 / 文件夹 / 回收站 / 搜索。
+  - **在线演示**：16:9 960×540 画布、8 种版式（标题页/标题和内容/章节页/两栏/对比/引用页/图文页/空白）与 6 套主题、6 套多页模板（项目汇报/季度总结/产品发布/团队介绍/培训课件/极简汇报）、元素画布（文本富文本、形状、图片、表格、原生 SVG 图表）、拖拽/8 向缩放/旋转/多选/对齐吸附/层级与对齐分布、属性面板、原位文本编辑、演讲者备注、放映模式（←/→/空格/Home/End/N 备注/Esc）、缩略图增删排序、PPTX（原生版式、图表、备注）与自包含 HTML 导出、自动保存与撤销重做、收藏 / 文件夹 / 回收站 / 搜索。
+- **办公套件作为 Agent 的一等能力（77 个工具）.** 新增 4 个内置插件：`office_docs`（25 工具）、`office_sheets`（27 工具）、`office_slides`（20 工具）与共享的 `office_core`（5 工具：跨应用搜索、云空间文件夹、移动归档、能力目录）。全部工具进入工具网关：可在插件页热开关、逐工具限权、写 `tool_calls` 审计、参与任务 CapabilityBundle 与预算护栏；聊天与 worker 提示词注入各应用的能力说明；`GET /api/office/capabilities` 返回机器可读的端点 + 工具（含参数 schema）目录，外部客户端/Agent 可自发现。人工在 UI 能完成的操作均有对应工具（含批量写入、格式化、排序、合并、图表、评论、版本恢复、导出等）。
+- **可扩展的「第一方应用层」目录 `server/apps/` + `web/src/apps/office/`.** 每个应用自包含（模型/服务/路由/工具/导出/manifest 与前端 Home/Editor），通过 `server/apps/registry.ts` 的 `OFFICE_APPS` 注册；新增应用只需一个子目录 + 一行注册 + 一个前端 index，即自动获得套件外壳、共享路由、能力目录与 Agent 工具注册。数据按用户隔离在 `<user>/.heron/office.db`（独立 SQLite，WAL，前向迁移），随用户目录一起备份/迁移/删除。详见 [`docs/office-suite/ARCHITECTURE.md`](./office-suite/ARCHITECTURE.md) 与 [`API.md`](./office-suite/API.md)。
+
+### Changed
+
+- 左侧栏「创作」分区：在线文档 / 在线表格 / 在线演示三个入口（折叠状态本地记忆），当前所在应用高亮；`⌘K` 命令面板新增三个「打开在线文档/表格/演示」命令；hash 路由支持 `#/office/<app>/<id>` 刷新与前进后退。
+- 工具目录从 46 个插件 / 95 个工具扩展为 **50 个插件 / 173 个工具**；办公工具 spec 经过精简（77 个工具合计约 2.9 万字符），避免显著膨胀每次请求的提示词。
+- 版本号提升到 0.11.0（文档、README、版本徽章同步）。
+
+### Verified
+
+- 办公套件私有测试 **60 项全绿**：`tests/office-foundation.test.ts`（应用注册 / 工具唯一性 / 能力目录 / 云空间文件夹 / 跨应用搜索 / 工具 spec 预算 / 每用户 DB 路径）、`tests/office-docs.test.ts`（15 项：模型上限、块树、Markdown 双向、服务层、全 HTTP 端点成功+失败、导出、25 工具链路）、`tests/office-sheets.test.ts`（24 项：区域语法、公式引擎 80+ 断言、工作簿服务、全端点、导入导出、27 工具链路）、`tests/office-slides.test.ts`（14 项：模型、8 版式、6 主题、模板、deck/页/元素服务、PPTX/HTML、全端点、20 工具链路）、`tests/office-tools-extra.test.ts`（3 个补全人工操作缺口的工具：删除评论 / 导入表格 / 复制单页）。
+- Playwright UI E2E：登录 → 在线文档（新建、输入、自动保存、API 校验、深链刷新、Markdown 下载）→ 在线表格（新建模板、单元格输入、公式计算、加粗、自动保存、刷新、XLSX 下载）→ 在线演示（模板建稿、缩略图、新增页、放映、API 校验、PPTX 下载）→ 主题切换 → 聊天入口回归，全程无控制台错误，截图见 `screenshots/office-e2e-*.png`。
+- `npm run typecheck:app`、`npm run build` 通过；既有功能回归套件无新增失败。
+
+## 0.10.1 — 2026-12-08
+
+### Fixed
+
+- **「新建用户」第 2 步点击「创建用户，下一步」后停留在第 2 步。** 原因：注册时前端先清空当前 bootstrap，主界面短暂渲染为「无法连接」页，导致向导被卸载并以第 2 步重新挂载（输入也被清空）。现在先拉取新用户的 bootstrap 再一次性切换状态，且首次启动 / 加载中 / 主界面三种状态下始终渲染**同一个**向导实例，注册后稳定进入第 3 步。
+- **新建用户向导无法关闭。** 从「切换用户 → 新建用户」打开的向导在任意步骤都可通过右上角「取消创建 ✕ / 稍后配置 ✕」或 `Esc` 关闭；取消时不会创建用户、也不会影响当前用户。仅在 `workspace/` 中还没有任何用户的首次启动时，注册前不可关闭。
+- 注册新用户时，第 3 步表单不再沿用上一个用户的模型配置。
+
+### Changed
+
+- **向导顶部 1–5 步骤标签可点击。** 点击已完成的步骤直接回退；点击后续步骤会执行与「下一步」相同的校验与保存（未创建用户时会提示先填写用户名），不会跳过必填项或丢失输入。注册完成后可以回到第 2 步查看当前用户。
+- 向导底部「上一步 / 下一步」增加左右与底部留白和分隔线，按钮不再贴边。
+- **「用户配置」页改为全宽布局。** 左侧为可点击、随滚动高亮的「配置目录」（模型与路由 / 工作区与身份 / 调度护栏与备份 / 渐进画像询问 / 桌宠形象）及当前用户卡片；右侧卡片按两列铺满（模型路由卡片内部也分为两列），窄窗口下自动降为单列；保存按钮固定在页面底部。
+
+## 0.10.0 — 2026-12-08
+
+### Added
+
+- **独立透明陪伴桌宠与自定义形象工坊（Companion Desktop Pet）.** Electron 主进程新增独立无边框透明置顶桌宠窗口（`?mode=pet`），与主窗口共用同一个本地后端服务、用户画像与实时 SSE 流；支持透明边缘鼠标穿透、全桌面自由拖拽与位置持久化、原生右键菜单（和 Heron 聊天 / 更换形象 / 打开主窗口 / **隐藏桌宠**，与系统托盘勾选项实时同步）。内置白鹭 Heron 四姿态透明立绘，并支持上传单张 PNG/JPG/WebP 自动边缘连通去白底（存入 `workspace/<user>/pet/avatar.png`）；默认立绘与自定义图片共享 **7 套基础动作**（`idle / greeting / working / celebrate / care / observing / sleeping`）以及 **5 套鼠标互动动画**（悬停探头、单击三选一果冻弹跳/摘星跳跃/害羞轻晃 + 粒子飞散、双击 360° 翻转跳、拖拽摆动与落地回弹）。桌宠对话直接接入后台真实 LLM 编排器（保存为专属会话「🐾 Heron 桌宠陪伴」），采用深海蓝高对比度回复气泡，在任意桌面壁纸上清晰可读。
+- **按用户完全隔离的 `workspace/<用户名>/` 目录体系.** 每个用户拥有一个独立文件夹 `workspace/<用户名>/`，集中存放该用户的**全部信息**：`.heron/`（SQLite 数据库、密钥与模型配置 `config.json`、账号 `account.json`、备份 `backups/`、运行轨迹 `traces/`、自进化 `evolution/`、自定义插件 `custom-plugins/`）、`files/`（默认工作区）、`conversations/`（每段对话实时镜像为 Markdown）、`tasks/`（每条完成的任务按日期落盘为 `tasks/YYYY-MM-DD/<id>.md`）、`checkpoints/`（任务执行断点）、`memory/`（`USER.md` 画像、关注任务进度与操作历史）、`journal/`（个人工作足迹）、`exports/`（日报/周报归档）、`workbench-files/`（工作台产物）、`pet/`（桌宠形象）。启动时自动将 v0.9 的 `data/users/<name>/` 迁移至新结构；本机打包安装的 `Setup.exe` 与源码运行 `npm run desktop` 默认共用同一个仓库 `workspace/`。
+- **后台任务断点续跑（Task Checkpoints）.** 隔离 Worker 每完成一步工具调用向控制面发送进度与精简消息轨迹，原子写入 `workspace/<user>/checkpoints/<taskId>.json` 并推送 SSE 进度；进程崩溃、重启或租约超时后重新调度的同一任务自动从断点步骤继续执行，不重复已完成的工具调用。新增 `GET /api/tasks/:id/checkpoint` 与 `GET /api/checkpoints/active`，任务详情抽屉新增「执行进度与断点」面板。
+- **首次启动用户注册向导与左下角用户菜单.** 当 `workspace/` 下尚无注册用户时，启动进入带 Heron 桌宠形象陪伴的 **5 步欢迎与注册向导**（认识 Heron → 创建用户 → 接入大脑 → 主动任务 → 开启工作区）；已有注册用户时重启自动进入**上次关闭时最后使用的用户**。左下角用户按钮上浮菜单统一承载 **用户配置**（整合原「模型与系统设置」）、**切换用户**（支持切换、新建用户以及二次确认后移入 `workspace/.trash/<用户名>-<时间>/` 回收站的**删除用户**）、**双引擎自进化**与**运行监控台**。
+- **「AI 前沿追踪官」工作台与按需信息源组合包.** 工作台目录首位新增 `ai-frontier` 场景（共 35 个专业场景），支持一键按需启用七大 AI 实验室官方博客（Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed、Hugging Face）与机器之心 / 量子位，以及 WeWe-RSS / RSSHub 微信公众号订阅入口；所有信息源坚持随任务按需开启。
+- **个人工作足迹引擎（Activity Journal）与飞书云文档编辑监听.** SQLite schema v20 新增 `activity_logs` 表并同步落盘 `workspace/<user>/journal/YYYY-MM-DD.md`，按需感知飞书云文档编辑（`GET /open-apis/drive/v1/files`）、飞书协同消息、绑定工作区文件变更与 Git 提交，自动汇入日报、周报与桌宠上下文。
+
+### Changed
+
+- **左侧栏结构重构.** 从上到下依次为：**新建会话 / 新建任务** 快捷按钮 → **工作台 / 收藏** → 分界线 → **会话列表** → 分界线 → **任务列表** → 分界线 → **简报**，最底部固定对齐**当前用户菜单**。
+- **全面聚焦桌面端并移除便携版产物.** 退役旧版独立 Web 守护/托盘脚本，同时移除启动解压缓慢的 Windows `Portable.exe` 构建目标，保留 `npm run desktop`（源码运行）、`npm run desktop:pack`（免安装目录）与 `npm run desktop:dist`（标准 `Setup.exe` 安装包）。
 
 ## 0.9.0 — 2026-12-04
 
