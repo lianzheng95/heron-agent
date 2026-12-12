@@ -29,16 +29,15 @@ import {
 import type { ArchiveFile, Bootstrap, MemoryDoc, OutboxMessage, RunRecord, Schedule, ScheduleFrequency, SourceHealth, SystemStatus, ToolCallRecord } from "./types";
 import { MemoryRsiPanel } from "./MemoryRsiPanel";
 
-type Tab = "overview" | "approvals" | "outbox" | "sources" | "memory" | "runs" | "tools";
+type Tab = "overview" | "approvals" | "outbox" | "sources" | "runs" | "tools";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "overview", label: "概览" },
   { id: "approvals", label: "待审批" },
-  { id: "outbox", label: "消息" },
-  { id: "sources", label: "来源" },
-  { id: "memory", label: "画像" },
-  { id: "runs", label: "运行与 trace" },
-  { id: "tools", label: "工具记录" },
+  { id: "outbox", label: "消息投递" },
+  { id: "sources", label: "来源健康" },
+  { id: "runs", label: "运行与 Trace" },
+  { id: "tools", label: "工具审计" },
 ];
 
 const WEEKDAY_OPTIONS = [
@@ -224,16 +223,14 @@ export function OpsModal({
   }, []);
 
   useEffect(() => {
-    if (tab === "memory") {
-      void reloadMemory().catch((error) => flash(String(error), true));
-    } else if (tab === "runs") {
+    if (tab === "runs") {
       void getRuns(30).then(setRuns).catch((error) => flash(String(error), true));
     } else if (tab === "tools") {
       void getToolCalls(80).then(setToolCalls).catch((error) => flash(String(error), true));
     } else if (tab === "sources") {
       void getSourceHealth().then(setSourceHealth).catch((error) => flash(String(error), true));
     }
-  }, [tab, reloadMemory]);
+  }, [tab, flash]);
 
   const removeMemoryEntry = async (dimension: string, line: number) => {
     setBusy(true);
@@ -630,78 +627,24 @@ export function OpsModal({
                 </div>
 
                 <div className="ops-panel">
-                  <h3>计划任务</h3>
-                  {schedules.length ? (
+                  <h3>自动化调度概览</h3>
+                  <p className="ops-muted">
+                    常驻盯盘（{bootstrap.state.monitors.length} 个）与定时执行计划（{schedules.length} 个）已统一合并至左侧导航栏「自动化」模块创建与编辑。
+                  </p>
+                  {schedules.length > 0 && (
                     <ul className="ops-list">
-                      {schedules.map((schedule) => (
+                      {schedules.slice(0, 6).map((schedule) => (
                         <li key={schedule.id}>
                           <span className="ops-ellipsis" title={schedule.instruction}>
-                            {schedule.instruction.slice(0, 40)}
+                            ⏱ {schedule.name || schedule.instruction.slice(0, 40)}
                           </span>
                           <span className="ops-muted">
-                            {schedule.timeOfDay} · {schedule.frequency}
-                            {schedule.frequency === "weekly"
-                              ? ` · ${WEEKDAY_OPTIONS.find((day) => day.value === (schedule.weekday ?? 1))?.label ?? "周一"}`
-                              : ""}
-                          </span>
-                          <span className="ops-muted">{schedule.enabled ? `下次 ${inFuture(schedule.nextAt)}` : "已暂停"}</span>
-                          <span className="ops-actions">
-                            <button className="text-btn" onClick={() => void toggleSchedule(schedule.id, !schedule.enabled)}>
-                              {schedule.enabled ? "暂停" : "启用"}
-                            </button>
-                            <button className="text-btn danger" onClick={() => void removeSchedule(schedule.id)}>
-                              删除
-                            </button>
+                            {schedule.timeOfDay} · {schedule.enabled ? `下次 ${inFuture(schedule.nextAt)}` : "已暂停"}
                           </span>
                         </li>
                       ))}
                     </ul>
-                  ) : (
-                    <p className="ops-empty">还没有计划任务。在对话里说“每天早上 9 点总结昨天的结果”就会出现在这里。</p>
                   )}
-                  <div className="ops-schedule-form">
-                    <input
-                      className="ops-input wide"
-                      placeholder="要做的事，例如：总结昨天的结果"
-                      value={scheduleDraft.instruction}
-                      onChange={(event) => setScheduleDraft((current) => ({ ...current, instruction: event.target.value }))}
-                    />
-                    <input
-                      className="ops-input"
-                      type="time"
-                      value={scheduleDraft.time}
-                      onChange={(event) => setScheduleDraft((current) => ({ ...current, time: event.target.value }))}
-                    />
-                    <select
-                      className="ops-input"
-                      value={scheduleDraft.frequency}
-                      onChange={(event) =>
-                        setScheduleDraft((current) => ({ ...current, frequency: event.target.value as ScheduleFrequency }))
-                      }
-                    >
-                      <option value="once">一次</option>
-                      <option value="daily">每天</option>
-                      <option value="weekdays">工作日</option>
-                      <option value="weekly">每周</option>
-                    </select>
-                    {scheduleDraft.frequency === "weekly" && (
-                      <select
-                        className="ops-input"
-                        aria-label="每周日"
-                        value={scheduleDraft.weekday}
-                        onChange={(event) =>
-                          setScheduleDraft((current) => ({ ...current, weekday: Number(event.target.value) }))
-                        }
-                      >
-                        {WEEKDAY_OPTIONS.map((day) => (
-                          <option key={day.value} value={day.value}>{day.label}</option>
-                        ))}
-                      </select>
-                    )}
-                    <button className="primary-btn small" disabled={busy || !scheduleDraft.instruction.trim()} onClick={() => void addSchedule()}>
-                      添加
-                    </button>
-                  </div>
                 </div>
               </div>
             </>
@@ -796,117 +739,6 @@ export function OpsModal({
                   )}
                 </tbody>
               </table>
-            </div>
-          )}
-
-          {tab === "memory" && (
-            <div className="ops-memory">
-              <p className="ops-muted">
-                画像只放五类长期信息。一次任务里的字数、频率、某条结论都不算偏好，它们属于对应关注任务的判断标准。
-              </p>
-              {(memory?.dimensions ?? []).map((dimension) => {
-                const entries = (memory?.entries ?? []).filter((entry) => entry.dimension === dimension.id);
-                return (
-                  <section key={dimension.id} className="memory-card">
-                    <h3>
-                      {dimension.title}
-                      <span className="ops-muted memory-hint">{dimension.hint}</span>
-                    </h3>
-                    {entries.length === 0 && <p className="ops-muted">还没有条目。</p>}
-                    <ul className="memory-list">
-                      {entries.map((entry) => (
-                        <li key={entry.line}>
-                          {editing && editing.dimension === dimension.id && editing.line === entry.line ? (
-                            <>
-                              <input
-                                className="memory-edit"
-                                value={editing.text}
-                                autoFocus
-                                onChange={(event) => setEditing({ ...editing, text: event.target.value })}
-                                onKeyDown={(event) => {
-                                  if (event.key === "Enter" && !event.nativeEvent.isComposing) void saveMemoryEntry();
-                                  if (event.key === "Escape") setEditing(null);
-                                }}
-                              />
-                              <button className="primary-btn small" disabled={busy} onClick={() => void saveMemoryEntry()}>保存</button>
-                              <button className="text-btn" disabled={busy} onClick={() => setEditing(null)}>取消</button>
-                            </>
-                          ) : (
-                            <>
-                              <span>{entry.text}</span>
-                              <button
-                                className="text-btn"
-                                disabled={busy}
-                                onClick={() => setEditing({ dimension: dimension.id, line: entry.line, text: entry.text })}
-                              >
-                                编辑
-                              </button>
-                              <button
-                                className="text-btn"
-                                disabled={busy}
-                                onClick={() => void removeMemoryEntry(dimension.id, entry.line)}
-                              >
-                                删除
-                              </button>
-                            </>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="memory-add">
-                      <input
-                        value={addDraft[dimension.id] ?? ""}
-                        onChange={(event) => setAddDraft((current) => ({ ...current, [dimension.id]: event.target.value }))}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.nativeEvent.isComposing) void addMemoryEntry(dimension.id);
-                        }}
-                        placeholder="添加一条长期事实…"
-                      />
-                      <button
-                        className="ghost-btn small"
-                        disabled={busy || !(addDraft[dimension.id] ?? "").trim()}
-                        onClick={() => void addMemoryEntry(dimension.id)}
-                      >
-                        添加
-                      </button>
-                    </div>
-                  </section>
-                );
-              })}
-              <MemoryRsiPanel
-                onProfileUpdated={() => {
-                  void reloadMemory().catch(() => undefined);
-                  void load();
-                }}
-              />
-              <details className="memory-raw">
-                <summary>历史版本（{revisions.length}）</summary>
-                {revisions.length === 0 && <p className="ops-muted">还没有可恢复的快照。</p>}
-                <ul className="memory-list">
-                  {revisions.slice(0, 10).map((revision) => (
-                    <li key={revision.name}>
-                      <span>
-                        {revision.at ? new Date(revision.at).toLocaleString() : revision.name}
-                        <span className="ops-muted"> · {revision.bytes} B</span>
-                      </span>
-                      <button className="text-btn" disabled={busy} onClick={() => void restoreRevision(revision.name)}>
-                        恢复
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-              <details className="memory-raw">
-                <summary>高级：直接编辑 USER.md</summary>
-                <label className="ops-field">
-                  <span>USER.md</span>
-                  <textarea rows={12} value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} />
-                </label>
-                <div className="ops-actions">
-                  <button className="primary-btn small" disabled={busy} onClick={() => void save()}>保存原文</button>
-                  {memory && <span className="ops-muted ops-mono">{memory.root}</span>}
-                </div>
-              </details>
             </div>
           )}
 

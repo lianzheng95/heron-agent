@@ -33,6 +33,7 @@ export type MemorySourceKind =
   | "chat_conclusion"
   | "task_result"
   | "bookmark"
+  | "artifact_saved"
   | "consolidation"
   | "profile_sync";
 export type MemoryFeedbackSignal = "helpful" | "irrelevant" | "outdated" | "contradicted";

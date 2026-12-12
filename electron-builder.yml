@@ -19,6 +19,20 @@ files:
   - assets/brand/heron.ico
   - assets/brand/heron-icon-256.png
   - assets/brand/heron-logo.svg
+  - assets/pet/**/*
+  # The pet animation runtime only reads manifest.json + scenes/<id>/ frames,
+  # posters, WebP previews + videos/<id>/*.webm|poster.png and the character
+  # reference. Generation sources (2x3 sheets, keyframes, raw Seedance videos,
+  # QA contact sheets, cost logs) stay out of the installer.
+  - "!assets/pet/animations/sheets/**"
+  - "!assets/pet/animations/keyframes/**"
+  - "!assets/pet/animations/raw/**"
+  - "!assets/pet/animations/videos/**/contact.jpg"
+  - "!assets/pet/animations/scenes/**/contact.png"
+  - "!assets/pet/animations/generation-log.json"
+  - "!assets/pet/animations/video-batch-log.json"
+  - "!assets/pet/animations/video-tasks.json"
+  - "!assets/pet/animations/catalog.json"
   - package.json
   - LICENSE
   - node_modules/**/*
@@ -27,7 +41,6 @@ win:
   icon: assets/brand/heron.ico
   target:
     - nsis
-    - portable
 
 nsis:
   oneClick: false
@@ -38,5 +51,16 @@ nsis:
   shortcutName: Heron
   artifactName: Heron-${version}-Setup.${ext}
 
-portable:
-  artifactName: Heron-${version}-Portable.${ext}
+mac:
+  icon: assets/brand/heron-icon-256.png
+  category: public.app-category.productivity
+  target:
+    - dmg
+    - zip
+
+linux:
+  icon: assets/brand/heron-icon-256.png
+  category: Utility
+  target:
+    - AppImage
+    - tar.gz

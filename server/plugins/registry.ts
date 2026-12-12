@@ -54,6 +54,16 @@ import { wechatPlugin } from "./builtin/wechat.js";
 import { wecomAppPlugin } from "./builtin/wecom-app.js";
 import { youtubePlugin } from "./builtin/youtube.js";
 import { yuquePlugin } from "./builtin/yuque.js";
+import { rail12306Plugin } from "./builtin/rail12306.js";
+import { travelPlugin } from "./builtin/travel.js";
+import { meituanPlugin } from "./builtin/meituan.js";
+import { dianpingPlugin } from "./builtin/dianping.js";
+import { jdPlugin } from "./builtin/jd.js";
+import { taobaoPlugin } from "./builtin/taobao.js";
+import { bossPlugin } from "./builtin/boss.js";
+import { maimaiPlugin } from "./builtin/maimai.js";
+import { jobsFeedPlugin } from "./builtin/jobs-feed.js";
+import { OFFICE_APP_PLUGINS } from "../apps/registry.js";
 
 export const BUILTIN_PLUGINS: PluginManifest[] = [
   corePlugin,
@@ -102,6 +112,20 @@ export const BUILTIN_PLUGINS: PluginManifest[] = [
   webPlugin,
   researchPlugin,
   evolutionPlugin,
+  // Life services: travel, food, shopping and jobs. Each plugin is honest
+  // about whether it has a real API or only an official-link handoff.
+  rail12306Plugin,
+  travelPlugin,
+  meituanPlugin,
+  dianpingPlugin,
+  jdPlugin,
+  taobaoPlugin,
+  bossPlugin,
+  maimaiPlugin,
+  jobsFeedPlugin,
+  // First-party productivity apps (online docs / sheets / slides). Their tools
+  // are the Agent-facing API for the office suite and are hot-toggleable here.
+  ...OFFICE_APP_PLUGINS,
 ];
 
 const sourceIndex = new Map<SourceType, PluginManifest>();

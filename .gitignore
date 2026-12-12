@@ -95,13 +95,42 @@ tsconfig.test.json
 .editorconfig
 .nvmrc
 
+# Python caches / virtualenvs (the pet-animation pipeline and brand scripts are Python)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
 # brand source material and local-only QA tooling (kept on disk, not published)
 assets/brand/source/
 assets/brand/alternatives/
 assets/brand/prompts.json
 assets/brand/README.md
+assets/brand/heron-source.jpg
+assets/brand/preview.png
 scripts/brand-from-aigc.py
 scripts/soak-test.mjs
 scripts/ui-smoke.mjs
 scripts/ui-scroll-check.mjs
 scripts/seed-demo.mjs
+
+# per-user workspaces (all user data lives in workspace/<username>/)
+workspace/
+
+# Pet animation generation scratch. Only the scripts, scenes.json and catalog.json
+# are source; every rendered frame/video/sheet is produced locally by
+# scripts/pet-anim/* and must not be committed (~440 MB of binaries).
+assets/pet/animations/raw/
+assets/pet/animations/keyframes/
+assets/pet/animations/sheets/
+assets/pet/animations/scenes/
+assets/pet/animations/videos/
+assets/pet/animations/manifest.json
+assets/pet/animations/generation-log.json
+assets/pet/animations/video-batch-log.json
+assets/pet/animations/**/contact.png
+assets/pet/animations/**/contact.jpg
+.tmp-pet/

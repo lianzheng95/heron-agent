@@ -4,6 +4,40 @@ import { log } from "./logger.js";
 
 const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
+function hostnameOfHostHeader(host: string | undefined): string {
+  const raw = (host ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    return end >= 0 ? raw.slice(0, end + 1) : raw;
+  }
+  return raw.split(":")[0] ?? "";
+}
+
+/**
+ * DNS-rebinding / tunnel guard: the control plane only answers requests whose
+ * Host is loopback (plus explicit `HERON_ALLOWED_HOSTS`). A remote tunnel may
+ * still deliver inbound webhooks under `/api/hooks/*`, but every other API is
+ * refused so a public URL cannot expose settings, chat, or the evolution APIs.
+ */
+export function hostGuard(req: Request, res: Response, next: NextFunction): void {
+  const hostname = hostnameOfHostHeader(req.get("host"));
+  const configured = (process.env.HERON_ALLOWED_HOSTS ?? "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (LOCAL_HOSTNAMES.has(hostname) || configured.includes(hostname)) {
+    next();
+    return;
+  }
+  if (req.path.startsWith("/api/hooks/")) {
+    next();
+    return;
+  }
+  log.warn("host_rejected", { host: req.get("host"), path: req.path });
+  res.status(403).json({ ok: false, code: "bad_host", error: "只接受本机访问" });
+}
+
 /** Attach a request id, baseline security headers, and emit one structured access log line per request. */
 export function requestContext(req: Request, res: Response, next: NextFunction): void {
   const id = randomUUID().slice(0, 12);

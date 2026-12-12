@@ -65,7 +65,7 @@ export const corePlugin: PluginManifest = {
       name: "list_files",
       label: "列出本地文件",
       description:
-        "List files and directories under the user's allowed folder to find what exists before reading it.",
+        "List files and directories under the active workspace folder to find what exists before reading or writing.",
       risk: "read",
       parameters: {
         type: "object",
@@ -73,6 +73,23 @@ export const corePlugin: PluginManifest = {
         additionalProperties: false,
       },
     },
+    {
+      name: "write_file",
+      label: "写入工作区文件",
+      description:
+        "Create, overwrite, or append a text/code/markdown/json/csv file inside the active session or task workspace folder. Paths must be relative to the workspace root.",
+      risk: "write",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path inside workspace, e.g. reports/summary.md" },
+          content: { type: "string", description: "UTF-8 file content to write" },
+          mode: { type: "string", enum: ["overwrite", "append"], description: "Default 'overwrite'" },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
   ],
-  chatHint: "可以读写长期记忆、读取授权目录里的文本文件。",
+  chatHint: "可读写长期记忆，并直接列出、读取、写入当前工作区目录内的文本与代码文件。",
 };

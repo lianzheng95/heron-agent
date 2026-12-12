@@ -2,13 +2,14 @@ import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Agent } from "@earendil-works/pi-agent-core";
-import { Store, nowIso, uid } from "./store.js";
-import { clampSummary, isTerminalStatus, taskInstructionMessage, taskSystemPrompt, taskUserMessage } from "./core.js";
-import { createChatAgent } from "./pi.js";
+import { buildHistoryMessagesForAgent, createChatAgent, getModels, resolveModel } from "./pi.js";
 import { isPushSourceType } from "./connectors.js";
 import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./notifications.js";
-import { getProvider, providerModels } from "./providers.js";
+import { findProvider, getProvider, providerModels } from "./providers.js";
+import { listFiles, resolveWorkspaceRoot } from "./fs-tools.js";
+import { ControlEventBus } from "./sse.js";
+import { Store, nowIso, uid } from "./store.js";
+import { clampSummary, isTerminalStatus, taskInstructionMessage, taskSystemPrompt, taskUserMessage } from "./core.js";
 import { budgetFromEnv, estimateCostUsd } from "./budget.js";
 import { defaultVolumePolicy, formatVolumePolicy } from "./volume.js";
 import { flushPendingMonitors, flushUnroutedEvents, ingestItems, queryEvents, routeEventsToMonitor } from "./events.js";
@@ -30,6 +31,7 @@ import {
   MAX_ATTEMPTS,
   queueStats,
   reconcileTasks,
+  requeueForShutdown,
   runningLeases,
   scheduleRetryAfterRejection,
   startRun,
@@ -73,17 +75,52 @@ import { pushDigestEvent } from "./digest-push.js";
 import { pushWeeklyEvent } from "./weekly-push.js";
 import { approveOutbox, createNotifier, drainOutbox, listOutbox, notifyNow, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
 import { executeTool } from "./gateway.js";
+import {
+  detectPromptExtraction,
+  PROMPT_EXTRACTION_GUARD,
+  redactSecrets,
+  redactSystemPromptLeak,
+  secretsFromConfig,
+} from "./redact.js";
 import { PluginService } from "./plugins/service.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import type { PluginView } from "./plugins/types.js";
 import { FeishuService } from "./feishu-service.js";
+import { ActivityWatcher, recordActivity } from "./activity-journal.js";
 import { EvolutionService } from "./evolution.js";
 import { displayNameFor } from "./identity.js";
 import { inQuietHours, startOfLocalDay } from "./schedules.js";
 import { workerEnv } from "./worker-env.js";
+import {
+  deleteOld as pruneOldCheckpoints,
+  markCheckpoint,
+  markRunningInterrupted,
+  readCheckpoint,
+  writeCheckpoint,
+  type CheckpointStatus,
+  type TaskCheckpoint,
+} from "./checkpoints.js";
 import { SCHEMA_VERSION } from "./db.js";
 import { VERSION } from "./version.js";
-import type { ChatMessage, ChatToolTrace, RunRecord, RunTrace, SourceItem, SystemStatus, Task, ToolRequest, ToolResponse, WorkerPayload, WorkerResult, WorkerToolSpec } from "./types.js";
+import type {
+  AppSettings,
+  ChatEntityRef,
+  ChatMessage,
+  ChatToolTrace,
+  CustomProviderConfig,
+  RunRecord,
+  RunTrace,
+  SourceItem,
+  SystemStatus,
+  Task,
+  ToolRequest,
+  ToolResponse,
+  WorkerCheckpointMessage,
+  WorkerPayload,
+  WorkerResult,
+  WorkerResume,
+  WorkerToolSpec,
+} from "./types.js";
 
 function parseEnvNumber(raw: string | undefined, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
   if (raw === undefined || raw.trim() === "") return Math.min(max, Math.max(min, fallback));
@@ -102,7 +139,16 @@ const LEASE_TTL_MS = parseEnvNumber(process.env.LEASE_TTL_MS, DEFAULT_LEASE_MS, 
 const MAX_THINKING_CHARS = 20_000;
 const MAX_TRACE_CHARS = 1_600;
 /** Profile text injected into the chat prompt; the task prompt has its own budget. */
-const MAX_PROFILE_PROMPT_CHARS = 2_400;
+const MAX_PROFILE_PROMPT_CHARS = 3_600;
+/**
+ * Safety caps for the transient desktop-pet chat state. A hung model call can
+ * never pin `thinking`/`replying` on the pet state endpoint: `until` goes stale
+ * and GET /api/pet/state falls back to the environment action.
+ */
+const PET_CHAT_TIMEOUT_MS = 3 * 60_000;
+/** How long `replying` is held after the final delta (scaled by reply length). */
+const PET_CHAT_REPLY_MIN_MS = 2_500;
+const PET_CHAT_REPLY_MAX_MS = 12_000;
 
 const SENSITIVE_SOURCE_CONFIG_KEY = /(secret|token|password|passwd|apikey|api_key|cookie|auth|privatekey|private_key)/i;
 
@@ -191,8 +237,20 @@ export class Runtime {
   readonly notifier: Notifier;
   /** Feishu / Lark capability: client, token cache and the always-on watcher. */
   readonly feishu: FeishuService;
+  /** Personal Activity Journal watcher (Feishu Drive docs + local workspaces + Git). */
+  readonly activityWatcher: ActivityWatcher;
   /** Hot-pluggable capability catalog and the user's enable/config state. */
   readonly plugins: PluginService;
+  /** Per-user SSE event bus for real-time control-plane updates. */
+  readonly events = new ControlEventBus();
+  /**
+   * Transient desktop-pet chat state: `thinking` while the model is working and
+   * `replying` for a short hold after the answer. Read by GET /api/pet/state
+   * (server/routes/pet.ts); `until` is an epoch-ms deadline so a stale moment can
+   * never outlive its turn even if the clearing timer is lost.
+   */
+  petChatMoment: { kind: "thinking" | "replying"; until: number } | null = null;
+  private petMomentTimer?: NodeJS.Timeout;
   private tickMs: number;
   private pollMs: number;
   private workerTimeoutMs: number;
@@ -210,27 +268,51 @@ export class Runtime {
   private owner = `runtime:${process.pid}`;
   /** Task id → child process (undefined while a demo run is in flight). */
   private active = new Map<string, ChildProcess | undefined>();
-  private chatAgents = new Map<string, Agent>();
+  /** Checkpoint progress SSE throttle: last emit time and trailing timer per task. */
+  private progressEmitAt = new Map<string, number>();
+  private progressTimers = new Map<string, NodeJS.Timeout>();
   private chatChain: Promise<void> = Promise.resolve();
+  private cachedBackupAt?: string;
+  private cachedBackupCheckedMs = 0;
 
   constructor(store: Store, options: RuntimeOptions = {}) {
     this.store = store;
     this.plugins = new PluginService(store, BUILTIN_PLUGINS);
     this.feishu = new FeishuService(store, (sourceId, items) => this.ingestSourceItems(sourceId, items));
+    this.activityWatcher = new ActivityWatcher(
+      store,
+      this.feishu,
+      (entry) => {
+        this.events.emit("activity_updated", {
+          id: entry.id,
+          kind: entry.kind,
+          source: entry.source,
+          title: entry.title,
+        });
+      },
+      () => this.plugins.enabled("feishu"),
+    );
     this.notifier =
       options.notifier ??
       createNotifier({
         dir: store.dir,
         feishu: async (chatId, text, options) => {
-          // Delivery belongs to the Feishu plugin: once it is switched off, a
-          // queued message fails visibly instead of silently using a capability
-          // the user turned off.
           if (!this.plugins.enabled("feishu")) throw new Error("飞书插件已停用，无法投递");
           if (options?.replyTo) {
             await this.feishu.replyToMessage(options.replyTo, text);
             return;
           }
           await this.feishu.sendText(chatId, text);
+        },
+        pluginChannel: async (channel, msg) => {
+          await this.plugins.deliverChannel(channel, msg);
+        },
+        onDelivered: (msg) => {
+          this.events.emit("notification", {
+            channel: msg.channel,
+            title: msg.title,
+            body: msg.body.slice(0, 280),
+          });
         },
       });
     this.tickMs = options.tickMs ?? WORKER_TICK_MS;
@@ -239,7 +321,7 @@ export class Runtime {
     this.concurrency = options.concurrency ?? WORKER_CONCURRENCY;
     this.demoRunMs = options.demoRunMs ?? DEMO_RUN_MS;
     this.outboxWindowMs = options.outboxWindowMs;
-    this.backupDir = options.backupDir ?? path.join(store.dir, "backups");
+    this.backupDir = options.backupDir ?? path.join(store.systemDir, "backups");
     this.autoBackup = options.autoBackup ?? process.env.AUTO_BACKUP !== "0";
   }
 
@@ -249,6 +331,9 @@ export class Runtime {
     this.startedAt = Date.now();
     ensureMemoryFiles(this.store);
     this.recover();
+    void this.plugins.reloadDynamicPlugins().catch((error) => {
+      console.warn(`[plugins] dynamic plugin load failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
     // Feishu is a standing capability, but only while its plugin is enabled.
     if (this.plugins.enabled("feishu")) {
       try {
@@ -257,15 +342,27 @@ export class Runtime {
         console.error(`[feishu] watcher failed to start: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    this.activityWatcher.start();
     this.tickTimer = setInterval(() => void this.tick(), this.tickMs);
     void this.tick();
   }
 
   stop(): void {
     this.stopping = true;
+    this.activityWatcher.stop();
     this.feishu.stop();
     if (this.tickTimer) clearInterval(this.tickTimer);
     this.tickTimer = undefined;
+    for (const taskId of this.active.keys()) {
+      this.finishCheckpoint(taskId, "interrupted", { onlyIfRunning: true });
+      // A clean stop (quit, restart for an upgrade) hands the task back to the
+      // queue without charging it an attempt; it resumes from its checkpoint.
+      try {
+        requeueForShutdown(this.store, taskId, this.owner);
+      } catch {
+        // database already closed: boot recovery requeues it instead
+      }
+    }
     for (const child of this.active.values()) child?.kill();
     this.active.clear();
   }
@@ -295,7 +392,9 @@ export class Runtime {
         // already gone
       }
     }
+    if (task) this.finishCheckpoint(task.id, "cancelled");
     if (task?.sessionId) this.store.refreshSession(task.sessionId);
+    if (task) this.events.emit("task_updated", { taskId: task.id, status: "cancelled" });
     return Boolean(task);
   }
 
@@ -311,8 +410,16 @@ export class Runtime {
 
   /** Boot recovery: requeue orphaned runs, then let the tick schedule timers. */
   private recover(): void {
+    try {
+      // No worker survives a restart: whatever was mid-run is now resumable.
+      const interrupted = markRunningInterrupted(this.store.dir);
+      if (interrupted) console.log(`[recovery] ${interrupted} task checkpoint(s) marked interrupted`);
+    } catch (error) {
+      console.warn(`[recovery] checkpoint scan failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const { requeued, failed } = reconcileTasks(this.store, new Date(), MAX_ATTEMPTS, {
       alive: (row) => this.isAlive(row),
+      ignoreLease: true,
     });
     if (requeued || failed) {
       console.log(`[recovery] requeued ${requeued} task(s), failed ${failed} after lease expiry`);
@@ -474,8 +581,50 @@ export class Runtime {
     const source = this.store.getSource(sourceId);
     if (!source) throw new Error("source not found");
     const result = ingestItems(this.store, source, items, new Date());
+    if (result.accepted > 0) {
+      this.events.emit("inbox_updated", { sourceId, ...result });
+    }
     this.wake([sourceId]);
     return result;
+  }
+
+  /** Immediate on-demand source poll used by UI "拉取" action (`POST /api/sources/:id/poll`). */
+  async pollSourceNow(sourceId: string): Promise<{ fetched: number; newEvents: number }> {
+    const source = this.store.getSource(sourceId);
+    if (!source) throw new Error("信息源不存在");
+    if (!this.plugins.sourceEnabled(source.type)) {
+      throw new Error("提供该来源的插件当前已停用");
+    }
+    try {
+      const items = await this.plugins.fetchSource(source);
+      this.store.recordSourcePoll(source.id, { at: new Date().toISOString() });
+      const ingested = items.length
+        ? ingestItems(this.store, source, items, new Date())
+        : { created: 0, buffered: 0, skipped: 0, accepted: 0 };
+      if (ingested.accepted > 0) {
+        this.events.emit("inbox_updated", { sourceId, ...ingested });
+      }
+      this.wake([source.id]);
+      return { fetched: items.length, newEvents: ingested.accepted };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.store.recordSourcePoll(source.id, { at: new Date().toISOString(), error: message });
+      throw error;
+    }
+  }
+
+  private resolveBackgroundModel(): { provider: string; model: string } {
+    const settings = this.store.getSettings();
+    const bgProvider = settings.backgroundProvider?.trim();
+    const bgModel = settings.backgroundModel?.trim();
+    if (bgProvider && this.store.hasApiKey(bgProvider)) {
+      const info = getProvider(bgProvider, settings.customProviders, this.store.config.ollamaBaseUrl);
+      return {
+        provider: info.id,
+        model: bgModel || info.models[0] || settings.model,
+      };
+    }
+    return { provider: settings.provider, model: settings.model };
   }
 
   private async dispatch(now: Date): Promise<void> {
@@ -517,13 +666,32 @@ export class Runtime {
     heartbeat.unref?.();
 
     try {
-      // Inside the try: a failing insert (disk full, SQLITE_BUSY, closed DB during
-      // shutdown) used to leak the active slot, wedge the scheduler for good and
-      // reject an unawaited promise.
-      run = startRun(this.store, task, { provider: settings.provider, model: settings.model });
-      const result = demoMode ? await this.runDemoTask(task) : await this.runWorker(task, run.id);
+      const bgTarget = this.resolveBackgroundModel();
+      run = startRun(this.store, task, { provider: bgTarget.provider, model: bgTarget.model });
+      this.events.emit("task_updated", { taskId: task.id, status: "running" });
+      const resume = this.beginCheckpoint(task, run.id, !demoMode);
+      const result = demoMode ? await this.runDemoTask(task, run.id) : await this.runWorker(task, run.id, resume);
+      if (this.stopping) {
+        // stop() killed the worker and already requeued the task: a truncated
+        // outcome from a killed child must never be recorded as a real failure.
+        this.finishCheckpoint(task.id, "interrupted", { onlyIfRunning: true });
+        try {
+          finishRun(this.store, run.id, {
+            status: "failed",
+            steps: result.steps,
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+            costUsd: result.costUsd,
+            error: "interrupted: Heron was shutting down",
+          });
+        } catch {
+          // database may already be closed
+        }
+        return;
+      }
       const current = this.store.getTask(task.id);
       if (current?.status === "cancelled") {
+        this.finishCheckpoint(task.id, "cancelled");
         // The user cancelled while the worker was running: keep the cancellation
         // while still recording any tokens/spend the worker already incurred.
         if (run) {
@@ -556,6 +724,11 @@ export class Runtime {
       const tracePath = result.trace ? this.writeTrace(run.id, result.trace) : undefined;
       if (tracePath) result.trace = undefined;
       const completed = completeTask(this.store, task.id, result);
+      this.finishCheckpoint(
+        task.id,
+        completed?.status === "done" ? "done" : completed?.status === "cancelled" ? "cancelled" : "failed",
+        { error: completed?.status === "failed" ? completed.error : undefined },
+      );
       finishRun(this.store, run.id, {
         status: result.status === "done" ? "completed" : result.status === "cancelled" ? "completed" : "failed",
         steps: result.steps,
@@ -612,7 +785,90 @@ export class Runtime {
         } catch {
           // auxiliary memory write is non-fatal
         }
+        try {
+          if (!completed.demo) {
+            const monitorName = completed.monitorId
+              ? this.store.getMonitor(completed.monitorId)?.name
+              : undefined;
+            const rec = recordActivity(this.store, {
+              kind: "task_done",
+              source: monitorName || completed.sourceName || "Heron 任务",
+              title: completed.title,
+              summary: (completed.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 260),
+              url: completed.url,
+              dedupeKey: `task:${completed.id}`,
+              occurredAt: completed.finishedAt ?? nowIso(),
+              metadata: {
+                taskId: completed.id,
+                monitorId: completed.monitorId,
+              },
+            });
+            if (rec.created && rec.entry) {
+              this.events.emit("activity_updated", {
+                id: rec.entry.id,
+                kind: rec.entry.kind,
+                source: rec.entry.source,
+                title: rec.entry.title,
+              });
+            }
+          }
+        } catch {
+          // activity journal write is non-fatal
+        }
         recordTaskResult(this.store, completed);
+      }
+      if (completed) {
+        this.events.emit("task_updated", {
+          taskId: completed.id,
+          status: completed.status,
+          monitorId: completed.monitorId,
+          scheduleId: completed.scheduleId,
+        });
+        // Push every completed or failed task execution result directly into its associated conversation:
+        // - If originated from a chat session, deliver right into that chat;
+        // - If configured directly as a standalone task, automatically ensure/start a dedicated conversation.
+        if (completed.status === "done" || completed.status === "failed") {
+          let targetSession = completed.originChatSessionId
+            ? this.store.getChatSession(completed.originChatSessionId)
+            : undefined;
+          const autoId = completed.monitorId ?? completed.scheduleId;
+          if (!targetSession && autoId) {
+            targetSession = this.store.ensureAutomationChatSession(autoId, { backfill: false });
+          }
+          if (targetSession && !this.store.hasTaskCardInSession(targetSession.id, completed.id)) {
+            const monitorName = completed.monitorId
+              ? this.store.getMonitor(completed.monitorId)?.name
+              : undefined;
+            const prefix = monitorName ? `【${monitorName}】` : completed.scheduleId ? "【定时任务】" : "【后台任务】";
+            const cardText =
+              completed.status === "done"
+                ? `${prefix} **${completed.title}**\n\n${completed.summary ?? "已完成执行。"}`
+                : `${prefix} **${completed.title}** 未完成：${completed.error ?? completed.cancelReason ?? "执行失败"}`;
+            const preview = (completed.summary ?? completed.error ?? completed.cancelReason ?? "").slice(0, 180);
+            this.store.addChat({
+              id: uid("msg"),
+              sessionId: targetSession.id,
+              role: "assistant",
+              text: cardText,
+              createdAt: nowIso(),
+              taskCard: {
+                taskId: completed.id,
+                title: completed.title,
+                status: completed.status,
+                summary: completed.summary ?? completed.error ?? completed.cancelReason,
+                summaryPreview: preview,
+                monitorId: completed.monitorId,
+                scheduleId: completed.scheduleId,
+                sourceName: completed.sourceName,
+                url: completed.url,
+              },
+            });
+            this.events.emit("chat_updated", {
+              sessionId: targetSession.id,
+              taskId: completed.id,
+            });
+          }
+        }
       }
       // A rejection is information, not a reason to idle: retry the next
       // buffered candidate shortly instead. Any model-driven skip counts (the
@@ -625,6 +881,11 @@ export class Runtime {
       const message = error instanceof Error ? error.message : String(error);
       // During shutdown the database may already be closed; throwing here would
       // surface as an unhandled rejection and a non-zero exit for a clean stop.
+      // A stop/restart leaves the checkpoint resumable; a real failure closes it.
+      this.finishCheckpoint(task.id, this.stopping ? "interrupted" : "failed", {
+        error: message,
+        onlyIfRunning: true,
+      });
       if (!this.stopping) {
         try {
           const failed = completeTask(this.store, task.id, { status: "failed", error: message });
@@ -643,15 +904,125 @@ export class Runtime {
 
   /** Persist the full prompt/response/tool transcript so a run is debuggable. */
   private writeTrace(runId: string, trace: RunTrace): string {
-    const dir = path.join(this.store.dir, "traces");
+    const dir = path.join(this.store.systemDir, "traces");
     fs.mkdirSync(dir, { recursive: true });
-    const relative = path.posix.join("traces", `${runId}.json`);
+    const relative = path.posix.join(".heron", "traces", `${runId}.json`);
     fs.writeFileSync(path.join(this.store.dir, relative), `${JSON.stringify(trace, null, 2)}\n`, "utf8");
     return relative;
   }
 
-  private async runDemoTask(task: Task): Promise<WorkerResult> {
+  // ------------------------------------------------------------ checkpoints
+
+  /**
+   * Open this attempt's checkpoint. When the previous attempt of the same task
+   * was interrupted (crash, restart, lease expiry) mid-run, its transcript is
+   * returned as `resume` so the worker continues instead of starting over. The
+   * queue's attempt counter / MAX_ATTEMPTS still bound how often this happens.
+   */
+  private beginCheckpoint(task: Task, runId: string, allowResume: boolean): WorkerResume | undefined {
+    try {
+      const prior = readCheckpoint(this.store.dir, task.id);
+      let resume: WorkerResume | undefined;
+      let resumedFrom: TaskCheckpoint["resumedFrom"];
+      if (
+        allowResume &&
+        prior &&
+        (prior.status === "running" || prior.status === "interrupted") &&
+        prior.runId !== runId &&
+        prior.messages.length > 1
+      ) {
+        resume = { messages: prior.messages, steps: prior.steps, fromRunId: prior.runId, fromAttempt: prior.attempt };
+        resumedFrom = { runId: prior.runId, attempt: prior.attempt, steps: prior.steps, at: nowIso() };
+      }
+      writeCheckpoint(this.store.dir, {
+        taskId: task.id,
+        runId,
+        attempt: task.attempts ?? 1,
+        status: "running",
+        steps: resume ? prior?.steps ?? 0 : 0,
+        lastTool: resume ? prior?.lastTool : undefined,
+        lastToolAt: resume ? prior?.lastToolAt : undefined,
+        messages: resume?.messages ?? [],
+        resumedFrom,
+      });
+      if (resume) {
+        console.log(`[checkpoint] ${task.id}: resuming attempt ${task.attempts ?? "?"} from step ${resume.steps}`);
+      }
+      return resume;
+    } catch (error) {
+      console.warn(`[checkpoint] ${task.id}: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /** Persist a worker progress snapshot and tell the UI (throttled). */
+  private recordCheckpoint(task: Task, runId: string | undefined, message: WorkerCheckpointMessage): void {
+    try {
+      const current = readCheckpoint(this.store.dir, task.id);
+      // Never let a late snapshot reopen a closed checkpoint or overwrite a newer attempt's.
+      if (current && current.status !== "running") return;
+      if (current?.runId && runId && current.runId !== runId) return;
+      const steps = Math.max(0, Math.floor(Number(message.steps) || 0));
+      const lastTool = typeof message.lastTool === "string" ? message.lastTool.slice(0, 120) : current?.lastTool;
+      writeCheckpoint(this.store.dir, {
+        taskId: task.id,
+        runId: runId ?? current?.runId,
+        attempt: current?.attempt ?? task.attempts ?? 1,
+        status: "running",
+        steps,
+        lastTool,
+        lastToolAt: typeof message.lastToolAt === "string" ? message.lastToolAt : current?.lastToolAt,
+        startedAt: current?.startedAt,
+        messages: Array.isArray(message.messages) ? message.messages : current?.messages ?? [],
+        partialText: typeof message.partialText === "string" ? message.partialText : undefined,
+        resumedFrom: current?.resumedFrom,
+      });
+      this.emitProgress(task.id, { steps, lastTool });
+    } catch (error) {
+      console.warn(`[checkpoint] ${task.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private emitProgress(taskId: string, progress: { steps: number; lastTool?: string }): void {
+    const pending = this.progressTimers.get(taskId);
+    if (pending) clearTimeout(pending);
+    this.progressTimers.delete(taskId);
+    const fire = () => {
+      this.progressTimers.delete(taskId);
+      this.progressEmitAt.set(taskId, Date.now());
+      this.events.emit("task_updated", { taskId, progress });
+    };
+    const wait = 1_000 - (Date.now() - (this.progressEmitAt.get(taskId) ?? 0));
+    if (wait <= 0) {
+      fire();
+      return;
+    }
+    const timer = setTimeout(fire, wait);
+    timer.unref?.();
+    this.progressTimers.set(taskId, timer);
+  }
+
+  private finishCheckpoint(
+    taskId: string,
+    status: CheckpointStatus,
+    options: { error?: string; onlyIfRunning?: boolean } = {},
+  ): void {
+    const pending = this.progressTimers.get(taskId);
+    if (pending) clearTimeout(pending);
+    this.progressTimers.delete(taskId);
+    this.progressEmitAt.delete(taskId);
+    try {
+      if (options.onlyIfRunning && readCheckpoint(this.store.dir, taskId)?.status !== "running") return;
+      markCheckpoint(this.store.dir, taskId, status, { error: options.error });
+    } catch {
+      // checkpoints are advisory
+    }
+  }
+
+  private async runDemoTask(task: Task, runId?: string): Promise<WorkerResult> {
     if (this.demoRunMs) await sleep(this.demoRunMs);
+    // Demo runs have no worker, but the progress UI should still show a step.
+    this.recordCheckpoint(task, runId, { type: "checkpoint", steps: 1, lastTool: "demo_summary", lastToolAt: nowIso(), messages: [] });
     const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
     const excerpt = (task.abstract ?? task.title).replace(/\s+/g, " ").slice(0, 180);
     return {
@@ -666,11 +1037,19 @@ export class Runtime {
     };
   }
 
-  private async runWorker(task: Task, runId: string): Promise<WorkerResult> {
+  private async runWorker(task: Task, runId: string, resume?: WorkerResume): Promise<WorkerResult> {
     const settings = this.store.getSettings();
+    const bgTarget = this.resolveBackgroundModel();
     const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
+    const schedule = task.scheduleId ? this.store.getSchedule(task.scheduleId) : undefined;
     const source = this.store.getSource(task.sourceId);
     if (!source) throw new Error("source missing");
+
+    const explicitTools = monitor?.tools ?? schedule?.tools;
+    const workspaceDir = resolveWorkspaceRoot(
+      this.store,
+      task.workspaceDir ?? monitor?.workspaceDir ?? schedule?.workspaceDir,
+    );
 
     // Never hand source credentials (secrets, tokens, passwords, cookies, API keys) to a task worker.
     const safeSourceConfig = sanitizeSourceConfigForWorker(source.config);
@@ -679,12 +1058,10 @@ export class Runtime {
       query: [task.title, monitor?.intent, task.instruction].filter(Boolean).join(" "),
       budgetTokens: Number(process.env.MEMORY_BUDGET_TOKENS || 1_200),
     });
-    // The bundle is resolved against enabled plugins: switching a plugin off
-    // removes its tools from every future worker, no restart required.
-    const allowedTools = this.plugins.allowedToolNames(monitor?.tools);
+    const allowedTools = this.plugins.allowedToolNames(explicitTools);
     const toolSpecs = this.resolveToolSpecs(allowedTools);
     const pluginInstructions = this.plugins.workerInstructionsFor(source.type, allowedTools, {
-      explicitTools: Boolean(monitor?.tools?.length),
+      explicitTools: Boolean(explicitTools?.length),
     });
     const basePrompt = taskSystemPrompt({
       monitor,
@@ -696,18 +1073,23 @@ export class Runtime {
       related: findRelatedTasks(this.store, task, 3),
       maxSummaryChars: monitor?.maxSummaryChars,
     });
+    const workspaceHint = `\n\n当前任务绑定的本地工作区：${workspaceDir}（调用 list_files / read_file / write_file 时使用相对该工作区的路径）。`;
     const payload: WorkerPayload = {
       task,
       monitor,
       source: { ...source, config: safeSourceConfig },
-      provider: settings.provider,
-      model: settings.model,
+      provider: bgTarget.provider,
+      model: bgTarget.model,
       demoMode: false,
-      systemPrompt: pluginInstructions.length
-        ? `${basePrompt}\n\n这次任务的插件说明（只包含本任务用到的插件）：\n${pluginInstructions.join("\n\n")}`
-        : basePrompt,
+      systemPrompt:
+        (pluginInstructions.length
+          ? `${basePrompt}\n\n这次任务的插件说明（只包含本任务用到的插件）：\n${pluginInstructions.join("\n\n")}`
+          : basePrompt) + workspaceHint,
       maxSummaryChars: monitor?.maxSummaryChars,
       runId,
+      workspaceDir,
+      customProviders: settings.customProviders,
+      ollamaBaseUrl: this.store.config.ollamaBaseUrl,
       userMessage: task.instruction
         ? taskInstructionMessage({ instruction: task.instruction, url: task.url })
         : taskUserMessage(task),
@@ -715,18 +1097,18 @@ export class Runtime {
       allowedTools,
       toolSpecs,
       pluginInstructions,
+      ...(resume ? { resume } : {}),
     };
     return this.spawnWorker(payload, task);
   }
 
   /**
-   * Tool definitions for one task, resolved from the plugin manifests. The
-   * worker receives data, not code, so its context contains exactly the tools
-   * this task can call — nothing from plugins the user did not enable.
+   * Tool definitions for one task, resolved from all registered plugin manifests
+   * (including hot-loaded user-space dynamic plugins).
    */
   private resolveToolSpecs(allowedTools: string[]): WorkerToolSpec[] {
     const specs: WorkerToolSpec[] = [];
-    for (const plugin of BUILTIN_PLUGINS) {
+    for (const plugin of this.plugins.all()) {
       if (!this.plugins.enabled(plugin.id)) continue;
       for (const tool of plugin.tools) {
         if (!allowedTools.includes(tool.name)) continue;
@@ -737,6 +1119,7 @@ export class Runtime {
           description: tool.description,
           parameters: tool.parameters,
           pluginId: plugin.id,
+          risk: tool.risk,
         });
       }
     }
@@ -751,9 +1134,12 @@ export class Runtime {
         child = fork(entry.file, [], {
           execArgv: entry.execArgv,
           stdio: ["ignore", "pipe", "pipe", "ipc"],
-          // Whitelisted env: no unrelated secrets reach the worker process, and
-          // this user's configured provider key takes precedence over global env.
-          env: workerEnv(payload.provider, process.env, this.store.apiKeyFor(payload.provider)),
+          env: workerEnv(
+            payload.provider,
+            process.env,
+            this.store.apiKeyFor(payload.provider),
+            payload.customProviders,
+          ),
         });
       } catch (error) {
         reject(error);
@@ -777,6 +1163,10 @@ export class Runtime {
         const typed = message as { type?: string } & ToolRequest;
         if (typed?.type === "tool_request") {
           void this.handleToolRequest(child, task, payload.runId, typed);
+          return;
+        }
+        if (typed?.type === "checkpoint") {
+          if (!settled) this.recordCheckpoint(task, payload.runId, message as WorkerCheckpointMessage);
           return;
         }
         if (settled) return;
@@ -812,7 +1202,12 @@ export class Runtime {
     request: ToolRequest,
   ): Promise<void> {
     const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
-    const allowedTools = this.plugins.allowedToolNames(monitor?.tools);
+    const schedule = task.scheduleId ? this.store.getSchedule(task.scheduleId) : undefined;
+    const allowedTools = this.plugins.allowedToolNames(monitor?.tools ?? schedule?.tools);
+    const workspaceDir = resolveWorkspaceRoot(
+      this.store,
+      task.workspaceDir ?? monitor?.workspaceDir ?? schedule?.workspaceDir,
+    );
     let response: ToolResponse;
     try {
       const execution = await executeTool(
@@ -822,8 +1217,10 @@ export class Runtime {
           runId: runId ?? task.runId,
           monitorId: monitor?.id,
           taskUrl: task.url,
+          workspaceDir,
           allowedTools,
           feishu: this.feishu,
+          plugins: this.plugins,
         },
         request.name,
         request.args ?? {},
@@ -861,6 +1258,7 @@ export class Runtime {
     try {
       const pruned = this.store.pruneRetention({}, now);
       this.pruneTraces(now);
+      pruneOldCheckpoints(this.store.dir, now);
       if (pruned.tasks || pruned.events || pruned.toolCalls) {
         console.log(
           `[retention] tasks=${pruned.tasks} events=${pruned.events} runs=${pruned.runs} tool_calls=${pruned.toolCalls} chat=${pruned.chat}`,
@@ -915,7 +1313,7 @@ export class Runtime {
 
   /** Trace files follow the same retention window as runs, so debug data does not grow forever. */
   private pruneTraces(now: Date): void {
-    const dir = path.join(this.store.dir, "traces");
+    const dir = path.join(this.store.systemDir, "traces");
     if (!fs.existsSync(dir)) return;
     const keepDays = Math.max(1, Number(process.env.TRACE_KEEP_DAYS || 30));
     const cutoff = now.getTime() - keepDays * 86_400_000;
@@ -931,9 +1329,58 @@ export class Runtime {
 
   // ------------------------------------------------------------------- chat
 
-  /** Chat messages are serialised instead of rejected: a second POST waits. */
-  chat(message: string, emit: Emit, sessionId?: string, workbenchContext?: string): Promise<void> {
-    const run = this.chatChain.then(() => this.runChat(message, emit, sessionId, workbenchContext));
+  /**
+   * Chat messages are serialised instead of rejected: a second POST waits.
+   *
+   * The per-turn wrapper publishes the transient desktop-pet moment
+   * (`thinking` → `replying`) around the real run and notifies SSE clients via
+   * `pet_updated`, while forwarding every chat event unchanged so SSE ordering,
+   * error handling and the chat chain stay untouched.
+   */
+  chat(
+    message: string,
+    emit: Emit,
+    sessionId?: string,
+    workbenchContext?: string,
+    options?: { workspaceDir?: string; references?: ChatEntityRef[] },
+  ): Promise<void> {
+    let streamedChars = 0;
+    let sawDelta = false;
+    let failed = false;
+    const wrappedEmit: Emit = (event) => {
+      if (event.type === "delta" && typeof event.text === "string" && event.text) {
+        streamedChars += event.text.length;
+        if (!sawDelta) {
+          sawDelta = true;
+          // First visible token: the character starts speaking while the rest streams.
+          this.setPetChatMoment("replying", PET_CHAT_TIMEOUT_MS);
+        }
+      } else if (event.type === "error") {
+        failed = true;
+      }
+      emit(event);
+    };
+    const run = this.chatChain.then(async () => {
+      this.setPetChatMoment("thinking", PET_CHAT_TIMEOUT_MS);
+      try {
+        await this.runChat(message, wrappedEmit, sessionId, workbenchContext, options);
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        if (failed || streamedChars === 0) {
+          this.clearPetChatMoment();
+        } else {
+          // Longer answers stay "replying" a little longer (2.5s – 12s) before the
+          // environment action takes over again.
+          const holdMs = Math.min(
+            PET_CHAT_REPLY_MAX_MS,
+            Math.max(PET_CHAT_REPLY_MIN_MS, PET_CHAT_REPLY_MIN_MS + streamedChars * 40),
+          );
+          this.setPetChatMoment("replying", holdMs);
+        }
+      }
+    });
     this.chatChain = run.then(
       () => undefined,
       () => undefined,
@@ -941,16 +1388,149 @@ export class Runtime {
     return run;
   }
 
-  private async runChat(message: string, emit: Emit, sessionId?: string, workbenchContext?: string): Promise<void> {
-    const session =
-      (sessionId ? this.store.getChatSession(sessionId) : undefined) ??
+  /** Sets (and broadcasts) the transient pet chat moment, replacing any previous one. */
+  private setPetChatMoment(kind: "thinking" | "replying", holdMs: number): void {
+    if (this.petMomentTimer) {
+      clearTimeout(this.petMomentTimer);
+      this.petMomentTimer = undefined;
+    }
+    const moment = { kind, until: Date.now() + holdMs };
+    this.petChatMoment = moment;
+    const timer = setTimeout(() => {
+      if (this.petChatMoment !== moment) return;
+      this.petChatMoment = null;
+      this.petMomentTimer = undefined;
+      this.events.emit("pet_updated", { petChatMoment: null });
+    }, Math.max(0, holdMs));
+    timer.unref?.();
+    this.petMomentTimer = timer;
+    this.events.emit("pet_updated", { petChatMoment: { kind, until: moment.until } });
+  }
+
+  /** Clears the pet chat moment (failed/empty turns) and tells connected pets to refresh. */
+  private clearPetChatMoment(): void {
+    if (this.petMomentTimer) {
+      clearTimeout(this.petMomentTimer);
+      this.petMomentTimer = undefined;
+    }
+    if (!this.petChatMoment) return;
+    this.petChatMoment = null;
+    this.events.emit("pet_updated", { petChatMoment: null });
+  }
+
+  private resolveChatReferences(references?: ChatEntityRef[]): string | undefined {
+    if (!references?.length) return undefined;
+    const blocks: string[] = [];
+    for (const ref of references) {
+      if (ref.kind === "task") {
+        const task = this.store.getTask(ref.id);
+        if (task) {
+          blocks.push(
+            `[@结果《${task.title}》(${task.status})]\n来源：${task.sourceName}${task.url ? ` · ${task.url}` : ""}\n正文：${(task.summary ?? task.error ?? task.cancelReason ?? task.abstract ?? "").slice(0, 3_000)}`,
+          );
+        }
+      } else if (ref.kind === "monitor") {
+        const mon = this.store.getMonitor(ref.id);
+        if (mon) {
+          blocks.push(
+            `[@自动化监控「${mon.name}」(${mon.enabled ? "运行中" : "已暂停"})]\n判断标准：${mon.intent}\n订阅信息源 ID：${mon.sourceIds.join(", ")}`,
+          );
+        }
+      } else if (ref.kind === "schedule") {
+        const sch = this.store.getSchedule(ref.id);
+        if (sch) {
+          blocks.push(
+            `[@定时计划「${sch.name || sch.instruction.slice(0, 30)}」(${sch.timeOfDay} · ${sch.frequency})]\n执行指令：${sch.instruction}`,
+          );
+        }
+      } else if (ref.kind === "source") {
+        const src = this.store.getSource(ref.id);
+        if (src) {
+          blocks.push(
+            `[@信息源「${src.name}」(类型: ${src.type}，健康状态: ${src.health ?? "ok"})]${src.lastError ? `\n最近错误：${src.lastError}` : ""}`,
+          );
+        }
+      } else if (ref.kind === "session") {
+        const targetMsgs = this.store.listChat(10, ref.id).filter((m) => m.text.trim());
+        if (targetMsgs.length) {
+          blocks.push(
+            `[@历史对话「${ref.label}」最近摘录]\n` +
+              targetMsgs.map((m) => `${m.role === "user" ? "用户" : "Heron"}：${m.text.slice(0, 500)}`).join("\n"),
+          );
+        }
+      } else if (ref.kind === "skill") {
+        const custom = this.store.getCustomSkill(ref.id);
+        if (custom) {
+          this.store.incrementSkillUsage(custom.id);
+          blocks.push(`[@启用专属技能「${custom.name}」]\n执行规范：${custom.instructions}`);
+        }
+      }
+    }
+    return blocks.length ? blocks.join("\n\n---\n\n") : undefined;
+  }
+
+  private summarizeWorkspaceDir(workspaceDir: string): string | undefined {
+    try {
+      const listing = listFiles(workspaceDir, ".", 24);
+      if (!listing.entries.length) return "（工作区目前为空，可直接创建文件）";
+      return listing.entries
+        .map((e) => (e.isDir ? `${e.name}/` : e.name))
+        .join(", ");
+    } catch {
+      return undefined;
+    }
+  }
+
+  private captureImplicitUserFeedback(sessionId: string, message: string): void {
+    const clean = message.trim();
+    if (clean.length < 4 || clean.length > 360) return;
+    if (/(?:以后不要|以后别|以后都|请记住|太啰嗦|太长了|不要用表格|不要发表情|说错了|不对，应该是)/.test(clean)) {
+      try {
+        const isOutput = /(?:啰嗦|太长|格式|表格|表情|语气|字数|简洁|详细)/.test(clean);
+        recordMemoryItem(this.store, {
+          content: `用户在对话中给出的明确偏好/纠偏：${clean.slice(0, 260)}`,
+          dimension: isOutput ? "output" : "boundaries",
+          layer: "semantic",
+          sourceKind: "user_correction",
+          originChatSessionId: sessionId,
+          provenanceTags: ["origin:implicit_feedback"],
+          confidence: 0.88,
+          salience: 0.9,
+          contradicts: true,
+        });
+      } catch {
+        // non-fatal implicit feedback
+      }
+    }
+  }
+
+  private async runChat(
+    message: string,
+    emit: Emit,
+    sessionId?: string,
+    workbenchContext?: string,
+    options?: { workspaceDir?: string; references?: ChatEntityRef[] },
+  ): Promise<void> {
+    const existedSession = sessionId ? this.store.getChatSession(sessionId) : undefined;
+    let session =
+      existedSession ??
       this.store.latestChatSession() ??
       this.store.createChatSession();
+    // Only apply options.workspaceDir when creating/initializing a session without an explicit binding;
+    // explicit workspace changes go through PATCH /api/chat/sessions/:id so a stale UI fallback never overwrites a bound workspace.
+    if (options?.workspaceDir && !existedSession) {
+      session = this.store.setChatSessionWorkspace(session.id, options.workspaceDir) ?? session;
+    }
+    const activeWorkspaceDir = resolveWorkspaceRoot(this.store, session.workspaceDir);
     const conversationState = this.store.state;
-    const history = this.store.listChat(50, session.id);
-    const previous = history[history.length - 1];
+    // Capture prior conversation history BEFORE persisting the incoming user message
+    // so Agent.initialState.messages contains strictly prior turns and agent.prompt(message) appends the new turn once.
+    const priorHistory = this.store.listChat(60, session.id);
+    const previous = priorHistory[priorHistory.length - 1];
     const baseMemoryFiles = memoryPack(this.store, {}).files;
     const recalledMemory = buildRsiMemoryContext(this.store, { query: message, limit: 6, maxChars: 900 });
+    const referenceContext = this.resolveChatReferences(options?.references);
+    this.captureImplicitUserFeedback(session.id, message);
     const context = {
       at: nowIso(),
       sinceLastTurnMs: previous ? Math.max(0, Date.now() - Date.parse(previous.createdAt)) : undefined,
@@ -964,9 +1544,10 @@ export class Runtime {
       role: "user",
       text: message,
       createdAt: nowIso(),
+      ...(options?.references?.length ? { references: options.references } : {}),
     };
     this.store.addChat(userMessage);
-    emit({ type: "user", message: userMessage, sessionId: session.id });
+    emit({ type: "user", message: userMessage, sessionId: session.id, workspaceDir: activeWorkspaceDir });
 
     try {
       if (this.store.getSettings().demoMode) {
@@ -982,19 +1563,25 @@ export class Runtime {
         return;
       }
 
-      const agent = this.getChatAgent(session.id, message, recalledMemory, workbenchContext);
+      const agent = this.getChatAgent(session.id, message, recalledMemory, workbenchContext, {
+        priorHistory,
+        workspaceDir: activeWorkspaceDir,
+        referenceContext,
+        securityNote: detectPromptExtraction(message) ? PROMPT_EXTRACTION_GUARD : undefined,
+      });
       let assistantText = "";
       let assistantThinking = "";
       let assistantError = "";
       const assistantUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
       const assistantTools: ChatToolTrace[] = [];
-      const persistAssistant = (text: string) => {
+      const persistAssistant = (text: string): string => {
         const thinking = assistantThinking.trim();
         for (const tool of assistantTools) {
           if (tool.status === "running") tool.status = "error";
         }
+        const assistantId = uid("msg");
         this.store.addChat({
-          id: uid("msg"),
+          id: assistantId,
           sessionId: session.id,
           role: "assistant",
           text,
@@ -1023,8 +1610,10 @@ export class Runtime {
         } catch {
           // journal write is best-effort
         }
+        return assistantId;
       };
 
+      const knownSecrets = secretsFromConfig(this.store.config);
       const unsubscribe = agent.subscribe((event: any) => {
         if (event.type === "message_update") {
           const assistantEvent = event.assistantMessageEvent;
@@ -1044,14 +1633,14 @@ export class Runtime {
         } else if (event.type === "tool_execution_start") {
           const id = String(event.toolCallId);
           const name = String(event.toolName);
-          const input = formatTraceValue(event.args);
+          const input = redactSecrets(formatTraceValue(event.args) ?? "", knownSecrets) || undefined;
           assistantTools.push({ id, name, status: "running", input });
           emit({ type: "tool", phase: "start", id, name, input });
         } else if (event.type === "tool_execution_end") {
           const id = String(event.toolCallId);
           const name = String(event.toolName);
           const status = event.isError ? "error" : "done";
-          const output = toolResultText(event.result);
+          const output = redactSecrets(toolResultText(event.result) ?? "", knownSecrets) || undefined;
           const durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined;
           const trace = assistantTools.find((candidate) => candidate.id === id);
           if (trace) Object.assign(trace, { status, output, durationMs });
@@ -1110,61 +1699,71 @@ export class Runtime {
         });
       }
 
+      // Defense in depth: even with the confidentiality policy, a model can be
+      // tricked into echoing its system prompt. Detect distinctive verbatim
+      // fragments, replace the turn with a neutral refusal, and correct the
+      // streamed text in the UI via a `replace` event.
+      const leakCheck = redactSystemPromptLeak(assistantText);
+      if (leakCheck.leaked) {
+        console.warn("[security] blocked system-prompt echo", { sessionId: session.id, sessionIdLength: session.id.length });
+        assistantText = leakCheck.text;
+        emit({ type: "replace", text: assistantText });
+      }
+
       if (assistantText.trim() && needsNotificationNotice(message, assistantText)) {
         assistantText += NO_OUTBOUND_NOTIFICATION_NOTICE;
         emit({ type: "delta", text: NO_OUTBOUND_NOTIFICATION_NOTICE });
       }
 
       if (assistantError && !assistantText.trim()) {
-        const text = `模型调用失败：${assistantError}`;
+        const text = `模型调用失败：${redactSecrets(assistantError, knownSecrets)}`;
         emit({ type: "error", message: text });
         persistAssistant(text);
         return;
       }
+      let assistantMsgId: string;
       if (assistantText.trim()) {
-        persistAssistant(assistantText.trim());
+        assistantMsgId = persistAssistant(assistantText.trim());
       } else {
         const text = "模型没有返回文本。请检查 API Key 和模型配置。";
         emit({ type: "error", message: text });
         persistAssistant(text);
         return;
       }
+      // Attach any periodic profile question directly onto this assistant message BEFORE emitting `done`
+      // so the composer never unlocks prematurely and no empty phantom assistant bubble is created.
+      await this.maybeAskProfileQuestion(session.id, assistantMsgId, message, assistantText, emit);
       emit({ type: "done" });
-      // The profile question is generated after the answer is on screen: it is
-      // one extra cheap model call, and the user should never wait for it.
-      await this.maybeAskProfileQuestion(session.id, message, assistantText, emit);
     } catch (error) {
-      const text = `对话失败：${error instanceof Error ? error.message : String(error)}`;
+      const detail = redactSecrets(error instanceof Error ? error.message : String(error), secretsFromConfig(this.store.config));
+      const text = `对话失败：${detail}`;
       emit({ type: "error", message: text });
       this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text, createdAt: nowIso(), context });
     }
   }
 
   /**
-   * Periodic profile question ("定时询问"). Runs after the assistant answer is
-   * delivered; failures are silent because probing must never break a chat.
+   * Periodic profile question ("定时询问"). Attaches `probe` onto the current
+   * assistant reply row (bounded by a 4.5s timeout) before `done` is emitted;
+   * failures are silent so probing never breaks or stalls a chat.
    */
   private async maybeAskProfileQuestion(
     sessionId: string,
+    assistantMessageId: string,
     userMessage: string,
     assistantText: string,
     emit: Emit,
   ): Promise<void> {
     try {
       if (!readProbeConfig(this.store).enabled) return;
-      const question = await generateProbeQuestion(this.store, { sessionId, userMessage, assistantText });
+      const question = await Promise.race([
+        generateProbeQuestion(this.store, { sessionId, userMessage, assistantText }),
+        sleep(4_500).then(() => undefined),
+      ]);
       if (!question) return;
-      const message: ChatMessage = {
-        id: uid("msg"),
-        sessionId,
-        role: "assistant",
-        text: "",
-        createdAt: nowIso(),
-        probe: question,
-      };
-      this.store.addChat(message);
+      this.store.attachChatProbe(assistantMessageId, question);
       markProbeShown(this.store, question, sessionId);
-      emit({ type: "probe", question, message });
+      emit({ type: "probe", question, messageId: assistantMessageId });
     } catch (error) {
       console.warn(`[probe] ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1196,15 +1795,43 @@ export class Runtime {
    * conversation and after creating a monitor its prompt still said "(none)".
    * Rebuilding is cheap; stale context is not.
    */
-  private getChatAgent(sessionId: string, incoming?: string, precomputedRsi?: string, workbenchContext?: string): Agent {
-    const recent = this.store
-      .listChat(12, sessionId)
-      .filter((message) => message.role !== "system")
-      .map((message) => ({
-        role: message.role as "user" | "assistant",
-        text: clipText(message.text.replace(/\s+/g, " ").trim(), 240),
-        at: message.createdAt,
-      }));
+  private getChatAgent(
+    sessionId: string,
+    incoming?: string,
+    precomputedRsi?: string,
+    workbenchContext?: string,
+    turnOptions?: {
+      priorHistory?: ChatMessage[];
+      workspaceDir?: string;
+      referenceContext?: string;
+      securityNote?: string;
+    },
+  ) {
+    const settings = this.store.getSettings();
+    const session = this.store.getChatSession(sessionId);
+    const activeWorkspaceDir =
+      turnOptions?.workspaceDir ?? resolveWorkspaceRoot(this.store, session?.workspaceDir);
+    const prior = turnOptions?.priorHistory ?? this.store.listChat(60, sessionId);
+    const models = getModels({
+      customProviders: settings.customProviders,
+      ollamaBaseUrl: this.store.config.ollamaBaseUrl,
+      ensureProviderId: settings.provider,
+      ensureModelId: settings.model,
+    });
+    const resolvedModel = resolveModel(
+      models,
+      settings.provider,
+      settings.model,
+      settings.customProviders,
+      this.store.config.ollamaBaseUrl,
+    );
+    const historyMessages = buildHistoryMessagesForAgent(prior, {
+      api: String(resolvedModel.api),
+      provider: String(resolvedModel.provider),
+      id: String(resolvedModel.id),
+    });
+    const customSkills = this.store.listCustomSkills().filter((s) => s.enabled);
+
     const extras = {
       profile: clipText(renderProfileForPrompt(readProfile(this.store)), MAX_PROFILE_PROMPT_CHARS),
       recalledMemory:
@@ -1213,21 +1840,30 @@ export class Runtime {
           : buildRsiMemoryContext(this.store, { query: incoming, limit: 6, maxChars: 900 }),
       owner: this.store.owner,
       account: this.store.account,
-      recent,
+      historyMessages,
+      workspaceDir: activeWorkspaceDir,
+      workspaceSummary: this.summarizeWorkspaceDir(activeWorkspaceDir),
+      customSkills,
+      referenceContext: turnOptions?.referenceContext,
       pluginHints: this.plugins.chatHints(),
       workbenchContext,
       now: new Date(),
+      securityNote: turnOptions?.securityNote,
     };
     const { agent } = createChatAgent({
       getState: () => this.store.state,
+      ...(incoming !== undefined ? { userMessage: incoming } : {}),
       save: () => this.store.saveConfig(),
+      ollamaBaseUrl: this.store.config.ollamaBaseUrl,
       createMonitor: (input) => {
         const monitor = this.store.addMonitor({
           ...input,
+          workspaceDir: activeWorkspaceDir,
           originType: "chat",
           originChatSessionId: sessionId,
           intentSource: "chat",
         });
+        this.events.emit("automation_updated", { id: monitor.id, kind: "event" });
         try {
           appendHistoryJournal(this.store, {
             kind: "monitor_created",
@@ -1279,7 +1915,19 @@ export class Runtime {
       addSource: (input) => {
         const source = this.store.addSource(input);
         if (!isPushSourceType(source.type)) this.wake([source.id]);
+        this.events.emit("bootstrap_dirty", { reason: "source_added", sourceId: source.id });
         return source;
+      },
+      updateSource: (id, patch) => {
+        const updated = this.store.updateSource(id, patch);
+        if (updated && !isPushSourceType(updated.type)) this.wake([updated.id]);
+        if (updated) this.events.emit("bootstrap_dirty", { reason: "source_updated", sourceId: updated.id });
+        return updated;
+      },
+      removeSource: (id) => {
+        const result = this.store.removeSource(id);
+        if (result.removed) this.events.emit("bootstrap_dirty", { reason: "source_removed", sourceId: id });
+        return result;
       },
       listPendingApprovals: () =>
         listOutbox(this.store, 20, "pending_approval").map((message) => ({
@@ -1328,7 +1976,12 @@ export class Runtime {
       runGatewayTool: async (name, args) => {
         const result = await executeTool(
           this.store,
-          { allowedTools: this.plugins.availableToolNames(), feishu: this.feishu },
+          {
+            workspaceDir: activeWorkspaceDir,
+            allowedTools: this.plugins.availableToolNames(),
+            feishu: this.feishu,
+            plugins: this.plugins,
+          },
           name,
           args,
         );
@@ -1347,6 +2000,7 @@ export class Runtime {
           ...input,
           triggerKind: "chat_oneoff",
           originChatSessionId: sessionId,
+          workspaceDir: activeWorkspaceDir,
         });
         try {
           appendHistoryJournal(this.store, {
@@ -1360,15 +2014,18 @@ export class Runtime {
         } catch {
           // non-fatal
         }
+        this.events.emit("task_updated", { taskId: task.id, status: "queued" });
         this.wake();
         return task;
       },
       addSchedule: (input) => {
         const schedule = this.store.addSchedule({
           ...input,
+          workspaceDir: activeWorkspaceDir,
           originType: "chat",
           originChatSessionId: sessionId,
         });
+        this.events.emit("automation_updated", { id: schedule.id, kind: "schedule" });
         try {
           appendHistoryJournal(this.store, {
             kind: "schedule_created",
@@ -1520,17 +2177,13 @@ export class Runtime {
       },
       extras,
     );
-    // One live agent per session is enough; the transcript lives in the database.
-    if (!this.chatAgents.has(sessionId) && this.chatAgents.size >= 8) {
-      const oldest = this.chatAgents.keys().next().value;
-      if (oldest) this.chatAgents.delete(oldest);
-    }
-    this.chatAgents.set(sessionId, agent);
     return agent;
   }
 
   resetChat(): void {
-    this.chatAgents.clear();
+    // Chat agents are reconstructed statelessly per turn from SQLite messages;
+    // notify connected clients when configuration affecting chat changes.
+    this.events.emit("bootstrap_dirty", { reason: "chat_reset" });
   }
 
   private async demoChat(message: string, emit: Emit, sessionId?: string): Promise<void> {
@@ -1708,43 +2361,190 @@ export class Runtime {
   updateSettings(input: {
     apiKey?: string;
     clearKey?: boolean;
+    keyProvider?: string;
     provider?: string;
     model?: string;
+    backgroundProvider?: string;
+    backgroundModel?: string;
+    customProviders?: CustomProviderConfig[];
+    ollamaBaseUrl?: string;
+    defaultWorkspaceDir?: string;
+    sourceRepoPath?: string;
     demoMode?: boolean;
+    briefingDailyEnabled?: boolean;
+    briefingDailyTime?: string;
+    briefingWeeklyEnabled?: boolean;
+    briefingWeeklyDay?: number;
+    briefingWeeklyTime?: string;
   }): void {
+    if (input.customProviders !== undefined) {
+      this.store.config.customProviders = input.customProviders;
+      this.store.updateSettings({ customProviders: input.customProviders });
+    }
+    if (input.ollamaBaseUrl !== undefined) {
+      this.store.config.ollamaBaseUrl = input.ollamaBaseUrl || undefined;
+    }
+    const customProviders = this.store.config.customProviders ?? [];
+    const ollamaUrl = this.store.config.ollamaBaseUrl;
+
     if (input.provider) {
-      const nextProvider = getProvider(input.provider).id;
+      const info = getProvider(input.provider, customProviders, ollamaUrl);
+      const nextProvider = info.id;
+      const available = providerModels(nextProvider, customProviders);
       const nextModel =
-        input.model && providerModels(nextProvider).includes(input.model)
+        input.model && (info.allowCustomModel || available.includes(input.model))
           ? input.model
-          : providerModels(nextProvider)[0];
+          : available[0] || "deepseek-flash";
       this.store.updateSettings({ provider: nextProvider, model: nextModel });
       this.store.config.provider = nextProvider;
       this.store.config.model = nextModel;
     }
     const provider = this.store.getSettings().provider;
+    const targetKeyProvider = input.keyProvider || provider;
     if (input.clearKey) {
       this.store.config.keys ??= {};
-      delete this.store.config.keys[provider];
-      delete this.store.config.apiKey;
+      delete this.store.config.keys[targetKeyProvider];
+      if (targetKeyProvider === provider) delete this.store.config.apiKey;
     } else if (input.apiKey !== undefined && input.apiKey.trim()) {
       this.store.config.keys ??= {};
-      this.store.config.keys[provider] = input.apiKey.trim();
-      this.store.config.apiKey = input.apiKey.trim();
+      this.store.config.keys[targetKeyProvider] = input.apiKey.trim();
+      if (targetKeyProvider === provider) this.store.config.apiKey = input.apiKey.trim();
     }
-    if (input.model && providerModels(provider).includes(input.model)) {
-      this.store.updateSettings({ model: input.model });
-      this.store.config.model = input.model;
+    // The legacy settings screen writes keys per provider; mirror that into the
+    // active registered connection so the two credential surfaces never drift.
+    const activeConnection = this.store
+      .getSettings()
+      .apiConnections?.find((item) => item.id === this.store.getSettings().activeConnectionId);
+    if (activeConnection && activeConnection.provider === targetKeyProvider) {
+      this.store.config.connectionKeys ??= {};
+      if (input.clearKey) delete this.store.config.connectionKeys[activeConnection.id];
+      else if (this.store.config.keys?.[targetKeyProvider]) {
+        this.store.config.connectionKeys[activeConnection.id] = this.store.config.keys[targetKeyProvider];
+      }
+    }
+    if (input.model) {
+      const info = getProvider(provider, customProviders, ollamaUrl);
+      const available = providerModels(provider, customProviders);
+      if (info.allowCustomModel || available.includes(input.model)) {
+        this.store.updateSettings({ model: input.model });
+        this.store.config.model = input.model;
+      }
+    }
+    if (input.backgroundProvider !== undefined) {
+      this.store.config.backgroundProvider = input.backgroundProvider || undefined;
+      this.store.updateSettings({ backgroundProvider: input.backgroundProvider });
+    }
+    if (input.backgroundModel !== undefined) {
+      this.store.config.backgroundModel = input.backgroundModel || undefined;
+      this.store.updateSettings({ backgroundModel: input.backgroundModel });
+    }
+    if (input.defaultWorkspaceDir !== undefined) {
+      this.store.updateSettings({ defaultWorkspaceDir: input.defaultWorkspaceDir });
+    }
+    if (input.sourceRepoPath !== undefined) {
+      this.store.config.sourceRepoPath = input.sourceRepoPath || undefined;
+      this.store.updateSettings({ sourceRepoPath: input.sourceRepoPath });
     }
     if (input.demoMode !== undefined) {
       this.store.updateSettings({ demoMode: input.demoMode });
       this.store.config.demoMode = input.demoMode;
+      if (input.demoMode) this.wake();
+    }
+    if (
+      input.briefingDailyEnabled !== undefined ||
+      input.briefingDailyTime !== undefined ||
+      input.briefingWeeklyEnabled !== undefined ||
+      input.briefingWeeklyDay !== undefined ||
+      input.briefingWeeklyTime !== undefined
+    ) {
+      this.store.updateSettings({
+        ...(input.briefingDailyEnabled !== undefined ? { briefingDailyEnabled: input.briefingDailyEnabled } : {}),
+        ...(input.briefingDailyTime !== undefined ? { briefingDailyTime: input.briefingDailyTime } : {}),
+        ...(input.briefingWeeklyEnabled !== undefined ? { briefingWeeklyEnabled: input.briefingWeeklyEnabled } : {}),
+        ...(input.briefingWeeklyDay !== undefined ? { briefingWeeklyDay: input.briefingWeeklyDay } : {}),
+        ...(input.briefingWeeklyTime !== undefined ? { briefingWeeklyTime: input.briefingWeeklyTime } : {}),
+      });
     }
     this.store.saveConfig();
     this.resetChat();
   }
 
+  // ------------------------------------------------------- API connections
+
+  /**
+   * Register/update one API connection. Switching (activation) only writes
+   * settings: the next chat turn re-reads them in runChat/getChatAgent, so a
+   * mid-conversation switch takes effect on the very next model call, while an
+   * in-flight reply keeps using the connection it started with.
+   */
+  saveApiConnection(input: {
+    id?: string;
+    name?: string;
+    provider: string;
+    model?: string;
+    apiKey?: string;
+    clearKey?: boolean;
+    makeActive?: boolean;
+  }): AppSettings {
+    const customProviders = this.store.config.customProviders ?? [];
+    const info = findProvider(input.provider, customProviders, this.store.config.ollamaBaseUrl);
+    if (!info) throw new Error("未知的服务商");
+    const models = providerModels(info.id, customProviders);
+    const model = (input.model ?? "").trim() || models[0] || "deepseek-flash";
+    if (!info.allowCustomModel && !models.includes(model)) {
+      throw new Error(`服务商 ${info.label} 不支持模型 ${model}`);
+    }
+    const apiKey = input.apiKey?.trim();
+    if (apiKey && (apiKey.length > 4096 || /\s/.test(apiKey))) throw new Error("API Key 格式不合法");
+    const name = (input.name ?? "").trim() || info.label;
+    this.store.upsertApiConnection({
+      ...(input.id ? { id: input.id } : {}),
+      name,
+      provider: info.id,
+      model,
+      ...(apiKey ? { apiKey } : {}),
+      ...(input.clearKey ? { clearKey: true } : {}),
+      // First connection auto-activates; later saves never steal the active
+      // slot unless the caller explicitly asks for it.
+      makeActive: typeof input.makeActive === "boolean" ? input.makeActive : undefined,
+    });
+    return this.store.getSettings();
+  }
+
+  activateApiConnection(id: string): AppSettings {
+    if (!this.store.getApiConnection(id)) throw new Error("API 连接不存在");
+    return this.store.setActiveApiConnection(id);
+  }
+
+  deleteApiConnection(id: string): AppSettings {
+    if (!this.store.getApiConnection(id)) throw new Error("API 连接不存在");
+    return this.store.deleteApiConnection(id);
+  }
+
   // ---------------------------------------------------------------- status
+
+  private resolveLastBackupAt(): string | undefined {
+    const nowMs = Date.now();
+    if (nowMs - this.cachedBackupCheckedMs < 60_000) {
+      return this.cachedBackupAt;
+    }
+    this.cachedBackupCheckedMs = nowMs;
+    if (!fs.existsSync(this.backupDir)) {
+      this.cachedBackupAt = undefined;
+      return undefined;
+    }
+    const backupFiles = fs
+      .readdirSync(this.backupDir)
+      .filter((name) => name.startsWith("alwayson-") && name.endsWith(".db"));
+    const lastBackup = backupFiles
+      .map((name) => {
+        const file = path.join(this.backupDir, name);
+        return { file, at: fs.statSync(file).mtime.toISOString() };
+      })
+      .sort((left, right) => right.at.localeCompare(left.at))[0];
+    this.cachedBackupAt = lastBackup?.at;
+    return this.cachedBackupAt;
+  }
 
   systemStatus(): SystemStatus {
     const timers = listTimers(this.store);
@@ -1756,15 +2556,6 @@ export class Runtime {
     );
     const tools = this.store.toolCallStats(lastHour);
     const dbSize = fs.existsSync(this.store.dbPath) ? fs.statSync(this.store.dbPath).size : 0;
-    const backupFiles = fs.existsSync(this.backupDir)
-      ? fs.readdirSync(this.backupDir).filter((name) => name.startsWith("alwayson-") && name.endsWith(".db"))
-      : [];
-    const lastBackup = backupFiles
-      .map((name) => {
-        const file = path.join(this.backupDir, name);
-        return { file, at: fs.statSync(file).mtime.toISOString() };
-      })
-      .sort((left, right) => right.at.localeCompare(left.at))[0];
 
     return {
       version: VERSION,
@@ -1779,10 +2570,15 @@ export class Runtime {
       runs: { lastHour: Number(runRow?.n ?? 0), costLastHourUsd: Number(runRow?.cost ?? 0) + this.chatCostSince(lastHour) },
       toolCalls: { lastHour: tools.total, deniedLastHour: tools.denied },
       db: { path: this.store.dbPath, sizeBytes: dbSize, schemaVersion: SCHEMA_VERSION },
-      backup: { dir: this.backupDir, lastAt: lastBackup?.at },
+      backup: { dir: this.backupDir, lastAt: this.resolveLastBackupAt() },
       supervisor: supervisorStatus(),
       leases: runningLeases(this.store),
     };
+  }
+
+  /** Trigger an immediate personal activity scan (Feishu docs + local workspaces + Git). */
+  async scanActivitiesNow() {
+    return this.activityWatcher.scanNow();
   }
 
   /** Exposed for tests and diagnostics. */
@@ -1791,8 +2587,11 @@ export class Runtime {
   }
 }
 
-/** True when the server was started by `npm run daemon` and that process is alive. */
+/** True when the local engine is supervised by the Electron desktop host process. */
 function supervisorStatus(): { running: boolean; pid?: number } {
+  if (process.env.HERON_DESKTOP === "1") {
+    return { running: true, pid: process.ppid || undefined };
+  }
   const pid = Number(process.env.ALWAYSON_SUPERVISOR_PID || 0);
   if (!pid) return { running: false };
   try {

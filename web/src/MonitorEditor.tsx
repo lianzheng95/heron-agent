@@ -151,7 +151,7 @@ export function MonitorEditor({
   // New monitors start with every tool enabled: the default is "full
   // permissions", and narrowing it is an explicit choice.
   const [tools, setTools] = useState<string[]>(monitor.tools?.length ? monitor.tools : TOOLS.map((tool) => tool.id));
-  const [channel, setChannel] = useState<"local" | "webhook" | "feishu">(outputOf(monitor).channel);
+  const [channel, setChannel] = useState(outputOf(monitor).channel);
   const [feishuChatId, setFeishuChatId] = useState(outputOf(monitor).chatId ?? "");
   const [webhookUrl, setWebhookUrl] = useState(outputOf(monitor).webhookUrl ?? "");
   const [approval, setApproval] = useState(outputOf(monitor).notify === "approval");

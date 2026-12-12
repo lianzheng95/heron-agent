@@ -7,6 +7,28 @@ export const SOURCE_TIMER_PREFIX = "source:";
 const MAX_BACKOFF_MS = 60 * 60_000;
 const JITTER_RATIO = 0.15;
 
+/**
+ * Consumer/life sources are polite by design. The control-plane default is a
+ * 45-second source tick, which is fine for local files but would hammer 12306
+ * or a public job feed (and get rate-limited). These per-type floors are used
+ * instead of the global interval; the user can still hit "立即检查" manually.
+ */
+const SLOW_SOURCE_INTERVALS: Partial<Record<Source["type"], number>> = {
+  rail12306: 10 * 60_000,
+  flight_hotel: 15 * 60_000,
+  meituan: 10 * 60_000,
+  dianping: 10 * 60_000,
+  jd: 15 * 60_000,
+  taobao: 15 * 60_000,
+  boss: 15 * 60_000,
+  maimai: 15 * 60_000,
+  jobs_feed: 60 * 60_000,
+};
+
+function sourceIntervalMs(type: Source["type"], base: number): number {
+  return Math.max(base, SLOW_SOURCE_INTERVALS[type] ?? 0);
+}
+
 interface TimerRow {
   id: string;
   kind: string;
@@ -113,7 +135,24 @@ export function ensureSourceTimers(
   let removed = 0;
   for (const sourceId of desired) {
     const key = `${SOURCE_TIMER_PREFIX}${sourceId}`;
-    if (existing.has(key)) continue;
+    const source = store.getSource(sourceId);
+    if (!source) continue;
+    const interval = sourceIntervalMs(source.type, safeIntervalMs);
+    const jitter = jitterFor(key, interval);
+    const existingRow = existing.get(key);
+    if (existingRow) {
+      // Source types added after the timer was created (e.g. life sources with
+      // a polite floor) must not keep hammering the old 45-second cadence.
+      if (existingRow.interval_ms !== interval || existingRow.jitter_ms !== jitter) {
+        store.db.run(
+          "UPDATE timers SET interval_ms = ?, jitter_ms = ?, status = 'active' WHERE id = ?",
+          interval,
+          jitter,
+          existingRow.id,
+        );
+      }
+      continue;
+    }
     store.db.run(
       `INSERT INTO timers (id, kind, key, fire_at, interval_ms, jitter_ms, status, created_at)
        VALUES (?, 'source_poll', ?, ?, ?, ?, 'active', ?)
@@ -125,8 +164,8 @@ export function ensureSourceTimers(
       uid("tmr"),
       key,
       now.toISOString(),
-      safeIntervalMs,
-      jitterFor(key, safeIntervalMs),
+      interval,
+      jitter,
       nowIso(now),
     );
     added += 1;

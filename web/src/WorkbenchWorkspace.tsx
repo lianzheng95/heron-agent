@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { getChatMessages, streamChat } from "./api";
+import { addRssSource, applyTemplate, getChatMessages, streamChat } from "./api";
+import { ConversationSurface } from "./ConversationSurface";
 import { Markdown } from "./Markdown";
 import {
   createWorkbench,
@@ -15,7 +16,7 @@ import {
   listWorkbenches,
   updateWorkbench,
 } from "./workbench-api";
-import type { ChatMessage, ChatToolTrace } from "./types";
+import type { ChatEntityRef, ChatMessage, ChatToolTrace, CustomSkill } from "./types";
 import type {
   ArtifactPreview,
   ArtifactSpec,
@@ -721,6 +722,11 @@ function WorkbenchChat({
   scenario,
   entryPoints,
   catalog,
+  defaultWorkspace,
+  recentWorkspaces,
+  mentions,
+  customSkills,
+  onWorkspaceChanged,
   onSaveArtifact,
   onToast,
 }: {
@@ -728,6 +734,11 @@ function WorkbenchChat({
   scenario: WorkbenchScenario;
   entryPoints: WorkbenchEntryPoint[];
   catalog: WorkbenchCatalog | null;
+  defaultWorkspace: string;
+  recentWorkspaces?: string[];
+  mentions?: ChatEntityRef[];
+  customSkills?: CustomSkill[];
+  onWorkspaceChanged: (nextDir: string) => Promise<void>;
   onSaveArtifact: (message: ChatMessage, kind: WorkbenchArtifactKind, title: string) => Promise<void>;
   onToast: (message: string) => void;
 }) {
@@ -735,10 +746,8 @@ function WorkbenchChat({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [streaming, setStreaming] = useState(false);
-  const [input, setInput] = useState("");
+  const [draft, setDraft] = useState<{ text: string; nonce: number } | undefined>(undefined);
   const [saveTarget, setSaveTarget] = useState<ChatMessage | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!sessionId) {
@@ -763,16 +772,9 @@ function WorkbenchChat({
     };
   }, [sessionId, onToast]);
 
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    list.scrollTop = list.scrollHeight;
-  }, [messages, streaming]);
-
-  const send = async (raw?: string) => {
-    const text = (raw ?? input).trim();
+  const send = async (rawText: string, references?: ChatEntityRef[]) => {
+    const text = rawText.trim();
     if (!text || streaming || !sessionId) return;
-    setInput("");
     setStreaming(true);
     const assistantId = localMessageId();
     const userMessage: ChatMessage = {
@@ -780,6 +782,7 @@ function WorkbenchChat({
       sessionId,
       role: "user",
       text,
+      references,
       createdAt: new Date().toISOString(),
     };
     const assistantMessage: ChatMessage = {
@@ -826,6 +829,25 @@ function WorkbenchChat({
               return { ...message, tools };
             });
           },
+          onProbe: (question) => {
+            setMessages((current) => {
+              if (current.some((message) => message.probe?.id === question.id)) return current;
+              const index = current.findIndex((message) => message.id === assistantId);
+              if (index >= 0) {
+                const next = [...current];
+                next[index] = { ...next[index]!, probe: question };
+                return next;
+              }
+              for (let i = current.length - 1; i >= 0; i -= 1) {
+                if (current[i]!.role === "assistant") {
+                  const next = [...current];
+                  next[i] = { ...next[i]!, probe: question };
+                  return next;
+                }
+              }
+              return current;
+            });
+          },
           onDone: () => {
             setStreaming(false);
             refreshFromServer();
@@ -837,7 +859,10 @@ function WorkbenchChat({
           },
         },
         sessionId,
-        workbench.id,
+        {
+          workbenchId: workbench.id,
+          references,
+        },
       );
     } catch (cause) {
       updateAssistant((message) => ({
@@ -849,127 +874,80 @@ function WorkbenchChat({
     }
   };
 
-  const submitFromComposer = () => {
-    if (!input.trim() || streaming) return;
-    void send();
-  };
+  const activeSkills = workbench.skillIds
+    .map((id) => catalog?.skills.find((skill) => skill.id === id))
+    .filter((skill): skill is WorkbenchSkill => Boolean(skill));
 
   return (
     <div className="wb-chat">
-      <div className="wb-chat-head">
-        <div>
-          <h3>专属对话</h3>
-          <p>{scenario.tagline} · 这段对话只属于「{workbench.name}」</p>
-        </div>
-        <span className={`wb-chat-status ${streaming ? "busy" : ""}`}>{streaming ? "Heron 正在回复" : "会话已保存"}</span>
-      </div>
-
-      <div className="wb-chat-starters">
-        <span className="wb-label">快速开始</span>
-        {entryPoints.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            className="wb-entry-chip"
-            onClick={() => {
-              setInput(entry.prompt);
-              window.setTimeout(() => inputRef.current?.focus(), 30);
-            }}
-          >
-            {entry.name}
-          </button>
-        ))}
-      </div>
-
-      <div className="wb-chat-list" ref={listRef}>
-        {loading && <div className="wb-preview-loading">正在加载这段工作台对话…</div>}
-        {!loading && messages.length === 0 && (
+      <ConversationSurface
+        messages={messages}
+        streaming={streaming}
+        loading={loading}
+        sessionId={sessionId}
+        placeholder={`向「${workbench.name}」描述你要完成的专业交付物…`}
+        workspaceDir={workbench.workspaceDir || defaultWorkspace}
+        defaultWorkspace={defaultWorkspace}
+        recentWorkspaces={recentWorkspaces}
+        onWorkspaceChange={onWorkspaceChanged}
+        mentions={mentions}
+        customSkills={customSkills}
+        externalDraft={draft}
+        onSend={(text, refs) => void send(text, refs)}
+        headerSlot={
+          <>
+            <div className="wb-chat-head">
+              <div>
+                <h3>专属专家工作台会话</h3>
+                <p>{scenario.tagline} · 独立记忆与交付规范仅作用于「{workbench.name}」</p>
+              </div>
+              <span className={`wb-chat-status ${streaming ? "busy" : ""}`}>
+                {streaming ? "Heron 正在生成" : "会话已同步"}
+              </span>
+            </div>
+            <div className="wb-chat-starters">
+              <span className="wb-label">快速开始</span>
+              {entryPoints.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="wb-entry-chip"
+                  onClick={() => setDraft({ text: entry.prompt, nonce: Date.now() })}
+                >
+                  {entry.name}
+                </button>
+              ))}
+            </div>
+          </>
+        }
+        emptySlot={
           <div className="wb-chat-empty">
             <span className="wb-chat-empty-icon">{scenario.icon}</span>
-            <h3>开始「{workbench.name}」的对话</h3>
+            <h3>开始「{workbench.name}」的专业工作</h3>
             <p>{scenario.description}</p>
-            <p className="wb-muted">这不是首页的普通对话：岗位、技能和交付要求只在这个工作台内生效。</p>
           </div>
-        )}
-        {messages
-          .filter((message) => message.role !== "system")
-          .map((message) => {
-            if (message.role === "user") {
-              return (
-                <div key={message.id} className="wb-msg wb-msg-user">
-                  <div className="wb-bubble">{message.text}</div>
-                </div>
-              );
-            }
-            const empty = !message.text.trim();
-            return (
-              <div key={message.id} className="wb-msg wb-msg-assistant">
-                <div className="wb-msg-avatar" aria-hidden>H</div>
-                <div className="wb-msg-content">
-                  {message.tools && message.tools.length > 0 && (
-                    <div className="wb-chat-tools">
-                      {message.tools.map((tool) => (
-                        <span key={tool.id} className={`wb-chat-tool ${tool.status}`}>
-                          {tool.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {empty && streaming ? (
-                    <div className="wb-typing" aria-label="正在生成">
-                      <span /><span /><span />
-                    </div>
-                  ) : (
-                    <Markdown text={message.text} />
-                  )}
-                  {!streaming && message.text.trim() && (
-                    <div className="wb-msg-actions">
-                      <button type="button" className="text-btn" onClick={() => setSaveTarget(message)}>
-                        保存为产物
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-      </div>
-
-      <div className="wb-chat-composer">
-        <textarea
-          ref={inputRef}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          rows={3}
-          maxLength={8_000}
-          placeholder={`向「${workbench.name}」描述你要完成的工作…`}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submitFromComposer();
-            }
-          }}
-        />
-        <div className="wb-chat-composer-foot">
-          <span className="wb-chat-skills">
-            {workbench.skillIds
-              .map((id) => catalog?.skills.find((skill) => skill.id === id))
-              .filter((skill): skill is WorkbenchSkill => Boolean(skill))
-              .map((skill) => (
-                <span key={skill.id} className="wb-chat-skill">{skill.icon} {skill.name}</span>
+        }
+        composerFooterLeft={
+          activeSkills.length > 0 ? (
+            <span className="wb-chat-skills">
+              {activeSkills.map((skill) => (
+                <span key={skill.id} className="wb-chat-skill">
+                  {skill.icon} {skill.name}
+                </span>
               ))}
-          </span>
-          <span className="wb-chat-count">{input.length}/8000</span>
-          <button
-            type="button"
-            className="primary-btn small"
-            disabled={streaming || !input.trim() || !sessionId}
-            onClick={submitFromComposer}
-          >
-            {streaming ? "回复中…" : "发送"}
-          </button>
-        </div>
-      </div>
+            </span>
+          ) : undefined
+        }
+        renderMessageActions={(message) =>
+          message.text.trim() ? (
+            <div className="wb-msg-actions">
+              <button type="button" className="text-btn" onClick={() => setSaveTarget(message)}>
+                🗂️ 保存为右侧交付产物
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
       {saveTarget && (
         <SaveMarkdownModal
@@ -986,13 +964,24 @@ function WorkbenchChat({
 
 export function WorkbenchWorkspace({
   activeWorkbenchId,
+  defaultWorkspace = "",
+  recentWorkspaces = [],
+  mentions = [],
+  customSkills = [],
   onOpenWorkbench,
   onOpenCatalog,
+  onOpenLife,
   onWorkbenchesChanged,
 }: {
   activeWorkbenchId?: string;
+  defaultWorkspace?: string;
+  recentWorkspaces?: string[];
+  mentions?: ChatEntityRef[];
+  customSkills?: CustomSkill[];
   onOpenWorkbench: (id: string) => void;
   onOpenCatalog: () => void;
+  /** 生活订阅 lives inside the workbench now — it is not a rail destination. */
+  onOpenLife?: () => void;
   onWorkbenchesChanged: () => void;
 }) {
   const [catalog, setCatalog] = useState<WorkbenchCatalog | null>(null);
@@ -1002,6 +991,9 @@ export function WorkbenchWorkspace({
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
+  const [frontierBusy, setFrontierBusy] = useState<string | null>(null);
+  const [wechatName, setWechatName] = useState("");
+  const [wechatFeedUrl, setWechatFeedUrl] = useState("");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("全部");
   const [configWorkbench, setConfigWorkbench] = useState<Workbench | undefined>(undefined);
@@ -1129,7 +1121,10 @@ export function WorkbenchWorkspace({
       });
       workbenchId = configWorkbench.id;
     } else {
-      const created = await createWorkbench(input);
+      const created = await createWorkbench({
+        ...input,
+        workspaceDir: defaultWorkspace || undefined,
+      });
       workbenchId = created.id;
     }
     setConfigWorkbench(undefined);
@@ -1282,6 +1277,9 @@ export function WorkbenchWorkspace({
                 <strong>{catalog?.artifactKinds.length ?? 6}</strong>
                 <span>交付格式</span>
               </div>
+              <button type="button" className="secondary-btn" onClick={() => onOpenLife?.()}>
+                生活订阅
+              </button>
               <button type="button" className="primary-btn" onClick={() => { setConfigWorkbench(undefined); setCreateScenario(undefined); setCreateOpen(true); }}>
                 ＋ 创建专属工作台
               </button>
@@ -1437,6 +1435,112 @@ export function WorkbenchWorkspace({
             </div>
           </div>
 
+          {detail.workbench.scenarioId === "ai-frontier" && (
+            <div className="ai-frontier-bar">
+              <div className="ai-frontier-bar-head">
+                <div>
+                  <strong>🚀 按需 AI 前沿信息源组合包（未点不轮询，零后台消耗）</strong>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                    覆盖七大实验室一手博客 + 头部中文 AI 媒体，点击后随任务按需激活；也可粘贴 WeWe-RSS / RSSHub 链接订阅任意微信公众号（如新智源、PaperWeekly）。
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    disabled={frontierBusy !== null}
+                    onClick={async () => {
+                      setFrontierBusy("labs");
+                      try {
+                        await applyTemplate("ai-frontier-labs");
+                        showToast("已按需启用七大实验室官方博客追踪任务！");
+                      } catch (e) {
+                        showToast(e instanceof Error ? e.message : "启用失败");
+                      } finally {
+                        setFrontierBusy(null);
+                      }
+                    }}
+                  >
+                    {frontierBusy === "labs" ? "启用中…" : "⚡ 一键启用 7 大实验室追踪"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn small"
+                    disabled={frontierBusy !== null}
+                    onClick={async () => {
+                      setFrontierBusy("wechat");
+                      try {
+                        await applyTemplate("ai-wechat-media");
+                        showToast("已按需启用机器之心 + 量子位追踪任务！");
+                      } catch (e) {
+                        showToast(e instanceof Error ? e.message : "启用失败");
+                      } finally {
+                        setFrontierBusy(null);
+                      }
+                    }}
+                  >
+                    {frontierBusy === "wechat" ? "启用中…" : "📰 启用机器之心 / 量子位"}
+                  </button>
+                </div>
+              </div>
+              <div className="ai-frontier-chips">
+                {[
+                  "Anthropic News",
+                  "OpenAI News",
+                  "Google DeepMind",
+                  "DeepSeek Updates",
+                  "Qwen Blog",
+                  "ByteDance Seed",
+                  "Hugging Face",
+                  "机器之心",
+                  "量子位",
+                ].map((label) => (
+                  <span key={label} className="ai-frontier-chip">{label}</span>
+                ))}
+              </div>
+              <form
+                className="ai-wechat-input-row"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const u = wechatFeedUrl.trim();
+                  if (!u) return;
+                  setFrontierBusy("custom-wechat");
+                  try {
+                    await addRssSource(wechatName.trim() || "微信公众号订阅", u);
+                    setWechatName("");
+                    setWechatFeedUrl("");
+                    showToast("已新增微信公众号 RSS 信息源，可在任务栏关联追踪！");
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "添加信息源失败");
+                  } finally {
+                    setFrontierBusy(null);
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  value={wechatName}
+                  onChange={(e) => setWechatName(e.target.value)}
+                  placeholder="公众号名称（如：新智源 / PaperWeekly）"
+                  style={{ maxWidth: 230 }}
+                />
+                <input
+                  type="url"
+                  value={wechatFeedUrl}
+                  onChange={(e) => setWechatFeedUrl(e.target.value)}
+                  placeholder="粘贴 WeWe-RSS / RSSHub 订阅地址（https://...）"
+                />
+                <button
+                  type="submit"
+                  className="secondary-btn small"
+                  disabled={frontierBusy !== null || !wechatFeedUrl.trim()}
+                >
+                  ＋ 接入公众号源
+                </button>
+              </form>
+            </div>
+          )}
+
           <div className="wb-work-layout">
             <section className="wb-conversation-panel">
               <WorkbenchChat
@@ -1445,6 +1549,16 @@ export function WorkbenchWorkspace({
                 scenario={detail.scenario}
                 entryPoints={detail.scenario.entryPoints}
                 catalog={catalog}
+                defaultWorkspace={defaultWorkspace}
+                recentWorkspaces={recentWorkspaces}
+                mentions={mentions}
+                customSkills={customSkills}
+                onWorkspaceChanged={async (nextDir) => {
+                  await updateWorkbench(detail.workbench.id, { workspaceDir: nextDir });
+                  await refreshDetail();
+                  await refreshAll();
+                  showToast("已切换该工作台的工作区目录");
+                }}
                 onSaveArtifact={saveMessageArtifact}
                 onToast={showToast}
               />

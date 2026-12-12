@@ -22,13 +22,14 @@ import { nowIso, uid } from "./clock.js";
 import {
   PROFILE_DIMENSIONS,
   appendProfileEntryDetailed,
+  parseProfileEntries,
   readProfile,
   renderProfileForPrompt,
 } from "./memory.js";
 import { recordMemoryItem } from "./memory-rsi.js";
 import type { AppConfig, ProfileProbeQuestion, ProfileProbeStatus } from "./types.js";
 
-export const PROFILE_PROBE_DEFAULTS: { enabled: boolean; everyK: number } = { enabled: true, everyK: 5 };
+export const PROFILE_PROBE_DEFAULTS: { enabled: boolean; everyK: number } = { enabled: true, everyK: 8 };
 
 const EVERY_K_MIN = 2;
 const EVERY_K_MAX = 50;
@@ -193,7 +194,14 @@ export function shouldAskProbe(store: Store, sessionId: string): boolean {
   if (!config.enabled) return false;
   if (!store.hasApiKey(store.getSettings().provider)) return false;
   const turns = countUserTurns(store, sessionId);
-  return turns > 0 && turns % config.everyK === 0;
+  if (turns <= 0) return false;
+  // Adaptive cadence: once USER.md already holds >= 16 entries and the user kept default cadence,
+  // ask half as often so long-term profiles stay crisp instead of accumulating micro-answers.
+  const explicitEveryK = store.config.profileProbe?.everyK;
+  const entryCount = parseProfileEntries(readProfile(store)).length;
+  const effectiveEveryK =
+    explicitEveryK === undefined && entryCount >= 16 ? Math.min(EVERY_K_MAX, config.everyK * 2) : config.everyK;
+  return turns % effectiveEveryK === 0;
 }
 
 // ---------------------------------------------------------------- answer registry
@@ -503,10 +511,11 @@ export function probeFallbackQuestion(index: number): ProbeQuestionDraft {
 
 const SYSTEM = [
   "你在为长期助手维护用户的画像（USER.md）。",
-  "根据最近的对话和已有画像，设计一个只需一次点击就能回答的选择题，用来补一条长期稳定的事实。",
+  "根据最近的对话和已有画像，设计一个只需一次点击就能回答的选择题，用来补一条尚未记录的长期稳定事实。",
   "规则：",
-  "- 只问长期稳定的事实：身份、长期目标、关注领域、输出偏好、边界；不要问当前任务的细节（字数、某篇文章、某个截止时间）。",
-  "- 问题要短、口语化，不超过 30 个字，并且和用户此刻正在做的事有关。",
+  "- 只问跨月稳定的事实：身份、长期目标、关注领域、输出偏好、边界；严禁问单次或当前任务的细节（严禁出现「这次」「这半程」「本轮」「这篇」等临时词）。",
+  "- 先对照已有画像：凡是画像里已经明确写过的规则（如三段式结构、字数偏好、技术栈），绝不重复发问或用笼统选项覆盖。",
+  "- 问题要短、口语化，不超过 30 个字。",
   "- 恰好 3 个选项，每个不超过 14 个字，互斥且覆盖常见情况；「跳过」由界面提供，不要写进选项。",
   "- dimension 只能是 identity、goals、interests、output、boundaries 之一。",
   "只输出 JSON，不要解释：",

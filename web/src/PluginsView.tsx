@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { addPluginSource, getPlugins, testPlugin, updatePlugin } from "./api";
+import {
+  addPluginSource,
+  deleteSource,
+  getPlugins,
+  listSources,
+  pollSource,
+  reloadDynamicPlugins,
+  revealWebhookEndpoint,
+  testPlugin,
+  updatePlugin,
+  updateSource,
+} from "./api";
 import type {
   PluginCategory,
   PluginField,
   PluginSourceView,
   PluginToolRisk,
   PluginView,
+  Source,
 } from "./types";
 
 const CATEGORY_ORDER: PluginCategory[] = ["source", "channel", "capability", "always-on"];
@@ -277,11 +289,13 @@ function PluginFieldInput({
 
 function PluginCard({
   plugin,
+  sources,
   onChanged,
   reload,
   refresh,
 }: {
   plugin: PluginView;
+  sources: Source[];
   onChanged: (plugin: PluginView) => void;
   reload: () => Promise<void>;
   refresh: () => void;
@@ -296,6 +310,11 @@ function PluginCard({
   const [sourceName, setSourceName] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [copied, setCopied] = useState(false);
+  const [editingSource, setEditingSource] = useState<{ id: string; name: string; target: string } | null>(null);
+  const pluginSources = useMemo(
+    () => (plugin.source ? sources.filter((s) => plugin.source!.types.includes(s.type)) : []),
+    [plugin.source, sources],
+  );
 
   const { patch, dirty } = useMemo(() => buildConfigPatch(plugin, draft), [plugin, draft]);
   const fieldsSignature = useMemo(
@@ -433,6 +452,7 @@ function PluginCard({
           <div className="plugin-name-row">
             <h3>{plugin.name}</h3>
             <span className={`plugin-status ${plugin.status}`}>{STATUS_LABEL[plugin.status]}</span>
+            {plugin.dynamic && <span className="prov-chip">🧩 动态热加载</span>}
             <span className="plugin-version">v{plugin.version}</span>
           </div>
           <p className="plugin-desc">{plugin.description}</p>
@@ -529,6 +549,126 @@ function PluginCard({
       )}
 
       {plugin.source && <p className="plugin-source-meta">{sourceLabel}</p>}
+
+      {pluginSources.length > 0 && (
+        <div className="plugin-source-instances">
+          {pluginSources.map((src) => {
+            const isEditing = editingSource?.id === src.id;
+            const currentTarget = src.config.url || src.config.query || src.config.path || "";
+            return isEditing ? (
+              <div key={src.id} className="plugin-source-edit-row">
+                <input
+                  value={editingSource.name}
+                  onChange={(e) => setEditingSource({ ...editingSource, name: e.target.value })}
+                  placeholder="来源名称"
+                />
+                <input
+                  value={editingSource.target}
+                  onChange={(e) => setEditingSource({ ...editingSource, target: e.target.value })}
+                  placeholder="URL / 检索词 / 路径"
+                />
+                <button
+                  type="button"
+                  className="primary-btn small"
+                  disabled={busy !== ""}
+                  onClick={() =>
+                    void run("source", async () => {
+                      const patchBody: Record<string, unknown> = { name: editingSource.name.trim() };
+                      if (src.config.url !== undefined) patchBody.url = editingSource.target.trim();
+                      else if (src.config.query !== undefined) patchBody.query = editingSource.target.trim();
+                      else if (src.config.path !== undefined) patchBody.path = editingSource.target.trim();
+                      await updateSource(src.id, patchBody);
+                      setEditingSource(null);
+                      await reload();
+                      refresh();
+                      flash(true, "信息源配置已更新");
+                    })
+                  }
+                >
+                  保存
+                </button>
+                <button type="button" className="text-btn" onClick={() => setEditingSource(null)}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <div key={src.id} className="plugin-source-instance-row">
+                <span className={`rail-dot ${src.lastError ? "" : "on"}`} title={src.lastError || "运行正常"} />
+                <div className="plugin-source-instance-copy">
+                  <strong>{src.name}</strong>
+                  {currentTarget && <small>{currentTarget}</small>}
+                  {src.lastError && <small className="danger-text">异常：{src.lastError}</small>}
+                </div>
+                <div className="plugin-source-instance-ops">
+                  {src.endpoint && (
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={() =>
+                        void (async () => {
+                          try {
+                            // List/bootstrap responses mask the token; reveal it
+                            // only for an explicit copy action.
+                            const full = await revealWebhookEndpoint(src.id);
+                            const ok = await copyToClipboard(full);
+                            flash(ok, ok ? `已复制「${src.name}」的 Webhook 回调地址` : "复制失败，请手动查看");
+                          } catch {
+                            flash(false, "读取回调地址失败，请稍后重试");
+                          }
+                        })()
+                      }
+                    >
+                      复制回调
+                    </button>
+                  )}
+                  {plugin.source?.observe === "poll" && (
+                    <button
+                      type="button"
+                      className="text-btn"
+                      disabled={busy !== ""}
+                      onClick={() =>
+                        void run("source", async () => {
+                          const r = await pollSource(src.id);
+                          await reload();
+                          refresh();
+                          flash(true, `已拉取「${src.name}」：抓取 ${r.fetched ?? 0} 条，新增事件 ${r.newEvents ?? 0} 条`);
+                        })
+                      }
+                    >
+                      拉取
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() =>
+                      setEditingSource({ id: src.id, name: src.name, target: currentTarget })
+                    }
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="text-btn danger"
+                    disabled={busy !== ""}
+                    onClick={() => {
+                      if (!window.confirm(`确认删除信息源「${src.name}」？`)) return;
+                      void run("source", async () => {
+                        await deleteSource(src.id);
+                        await reload();
+                        refresh();
+                        flash(true, `已删除信息源「${src.name}」`);
+                      });
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {plugin.source && sourceOpen && (
         <div className="plugin-source-form">
@@ -643,6 +783,7 @@ function groupPlugins(plugins: PluginView[]): Array<{ category: PluginCategory; 
  */
 export function PluginsView({ refresh }: { refresh: () => void }) {
   const [plugins, setPlugins] = useState<PluginView[] | null>(null);
+  const [sources, setSources] = useState<Source[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -652,8 +793,12 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const next = await getPlugins();
+      const [next, nextSources] = await Promise.all([
+        getPlugins(),
+        listSources().catch(() => [] as Source[]),
+      ]);
       setPlugins(next);
+      setSources(nextSources);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -707,6 +852,18 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
           </p>
         </div>
         <div className="view-actions">
+          <button
+            className="ghost-btn small"
+            disabled={loading}
+            onClick={() =>
+              void reloadDynamicPlugins().then((r) => {
+                setPlugins(r.plugins);
+                refresh();
+              })
+            }
+          >
+            ↻ 热重载动态插件
+          </button>
           <button className="secondary-btn" disabled={loading} onClick={() => void load()}>
             {loading ? "刷新中…" : "刷新"}
           </button>
@@ -782,6 +939,7 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
               <PluginCard
                 key={plugin.id}
                 plugin={plugin}
+                sources={sources}
                 onChanged={update}
                 reload={load}
                 refresh={refresh}

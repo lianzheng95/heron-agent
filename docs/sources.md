@@ -7,7 +7,7 @@
 
 Heron 的每一个能力都是一个**插件**：一个来源、一个通道、一组工具，或一个常驻循环。插件在左侧「插件」页开关和配置，热插拔、不需要重启；**每个 worker 只拿到自己那条任务所属插件的工具和提示词片段**，不会看到其它插件的系统指令。
 
-## 1. 统计（当前共 46 个插件、47 种来源类型、95 个插件工具）
+## 1. 统计（当前共 59 个插件、56 种来源类型、218 个插件工具）
 
 | # | 插件 | 分类 | 默认 | 提供的来源类型 | 工具 | 说明 |
 |---|---|---|---|---|---|---|
@@ -57,13 +57,24 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 | 44 | 网页抓取与搜索 `web` | capability | 开 | — | `web_fetch` `web_search` | 抓正文、Tavily/Brave 搜索（需 key） |
 | 45 | 引用与代码检索 `research` | capability | 开 | — | `citations_lookup` `github_search_code` | Semantic Scholar + GitHub（需 `GITHUB_TOKEN`） |
 | 46 | 自进化（RSI）`evolution` | always-on | 开 | — | —（内部循环） | 调研 training-free RSI 方法，隔离 git 实验，产出待确认提案 |
+| 47 | 铁路 12306 `rail12306` | source | 开 | `rail12306` | `rail_train_search` | 12306 公开余票查询与按席别订阅；购票跳官方 |
+| 48 | 机票/酒店 `travel` | source | 开 | `flight_hotel` | `travel_search_links` `travel_price_feed_status` | 每日查价提醒 + 携程/Trip.com/美团直达；可选自建价格接口 |
+| 49 | 美团外卖 `meituan` | source | 开 | `meituan` | `meituan_search_links` | 餐次提醒 + 美团外卖/搜索直达；不代下单 |
+| 50 | 大众点评 `dianping` | source | 开 | `dianping` | `dianping_search_links` | 探店提醒 + 点评/美团搜索直达；不抓取点评 |
+| 51 | 京东 `jd` | source | 开 | `jd` | `jd_search` `jd_purchase_handoff` | 京东联盟商品搜索/降价；无凭据时官方接力 |
+| 52 | 淘宝 `taobao` | source | 开 | `taobao` | `taobao_search` `taobao_purchase_handoff` | 淘宝客商品搜索/券后价；无凭据时官方接力 |
+| 53 | BOSS直聘 `boss` | source | 开 | `boss` | `boss_search` `boss_apply_handoff` | 职位搜索接力；可选会话 API；不自动投递 |
+| 54 | 脉脉 `maimai` | source | 开 | `maimai` | `maimai_search` `maimai_outreach_handoff` | 搜索接力；可选自建接口；不自动沟通 |
+| 55 | 公开职位源 `jobs_feed` | source | 开 | `jobs_feed` | `jobs_public_search` `jobs_resume_match` | Remotive/Arbeitnow 免 Key 职位订阅与简历匹配 |
+
+> 生活服务的 API 可行性、凭据与边界见 [`integrations.md`](./integrations.md)。
 
 另有两个 **worker 内置**能力不计入插件：`finish_task`（交付/取消，必需）与任务预算护栏。
 系统内部还有三种**合成来源**，用户不能直接创建：`digest`（每日摘要）、`manual`（一次性/定时任务）、`demo`（演示模式）。
 
 来源观测方式：
 
-- **轮询（poll）**：`arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`youtube`、`reddit`、`notion`、`mail_archive`、`weather`、`v2ex`、`todoist`、`finance_fx`、`amap`、`imap_mail`、`ticktick`、`yuque`、`linear`、`raindrop`、`readwise`、`caldav`、`npm_pypi`、`uptime`、`gitlab`、`sentry`、`jira`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`wecom_app`、`telegram`、`slack_app`。由 `timers` 表按固定间隔 + 抖动调度；插件被停用后立即停止观测，数据与已收条目保留。
+- **轮询（poll）**：`arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`youtube`、`reddit`、`notion`、`mail_archive`、`weather`、`v2ex`、`todoist`、`finance_fx`、`amap`、`imap_mail`、`ticktick`、`yuque`、`linear`、`raindrop`、`readwise`、`caldav`、`npm_pypi`、`uptime`、`gitlab`、`sentry`、`jira`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`wecom_app`、`telegram`、`slack_app`、`rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。由 `timers` 表按固定间隔 + 抖动调度；生活服务来源有 10–60 分钟的礼貌下限，避免对 12306/公开职位源高频请求。插件被停用后立即停止观测，数据与已收条目保留。
 - **推送（push）**：`webhook`、`slack`、`email`、`wecom`、`dingtalk`、`ruliu`、`feishu`。每个来源实例有独立本地回调地址与 token，写入同一个收件箱。
 
 ## 2. 按场景看

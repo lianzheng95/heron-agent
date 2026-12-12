@@ -1,0 +1,4084 @@
+/*
+ * 在线演示样式。
+ *
+ * 全部颜色取自 Heron 设计 token（--surface / --line / --ink / --accent 等），
+ * 因此 light / dark 主题自动适配。演示画布区刻意使用深色中性底（与飞书演示
+ * 一致），四周面板保持浅色/深色 token 表面，突出「内容」本身。
+ */
+
+/* ------------------------------------------------------------------ 列表页 */
+
+.slides-home-toolbar {
+  align-items: center;
+}
+
+.slides-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-view-tabs .office-chip {
+  cursor: pointer;
+  height: 28px;
+}
+
+.slides-chip-count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.slides-folder-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-list .slides-row {
+  cursor: pointer;
+}
+
+.slides-list-icon {
+  background: color-mix(in srgb, #f5733a 14%, var(--surface-2));
+}
+
+.slides-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.slides-row-meta .office-chip {
+  height: 22px;
+  font-size: 11px;
+}
+
+.slides-row-meta .office-star {
+  font-size: 13px;
+}
+
+/* --------------------------------------------------------------- 新建弹窗 */
+
+.slides-create-modal {
+  width: min(720px, 100%);
+}
+
+.slides-template-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+
+.slides-template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.slides-template-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.slides-template-card.active {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.slides-template-card strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.slides-template-card span {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.slides-template-icon {
+  font-size: 18px !important;
+}
+
+/* --------------------------------------------------------------- 编辑器骨架 */
+
+.slides-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.slides-editor-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+
+.slides-title-input {
+  width: min(300px, 26vw);
+  min-width: 120px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 13.5px;
+  font-weight: 600;
+  outline: none;
+}
+
+.slides-title-input:hover {
+  background: var(--surface-2);
+}
+
+.slides-title-input:focus {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.office-save-state.error {
+  color: var(--danger);
+}
+
+.office-save-state.dirty {
+  color: var(--warning);
+}
+
+.slides-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.slides-head-spacer {
+  flex: 1 1 auto;
+}
+
+.slides-head-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.slides-head-field .office-select {
+  height: 30px;
+}
+
+/* 画布比例 / 自定义尺寸 */
+.slides-size-select {
+  width: 104px;
+}
+
+.slides-size-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slides-size-input {
+  width: 66px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-size-custom .office-btn {
+  height: 30px;
+  padding: 0 9px;
+}
+
+.slides-group-hint {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.office-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+}
+
+/* --------------------------------------------------------------- 主体三栏 */
+
+.slides-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+/* 缩略图 */
+.slides-rail {
+  flex: 0 0 196px;
+  width: 196px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 72%, var(--canvas));
+}
+
+.slides-rail-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.slides-rail-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.slides-rail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slide-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.slide-thumb-frame {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: #111418;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.slide-thumb:hover .slide-thumb-frame {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+}
+
+.slide-thumb.active .slide-thumb-frame {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.slide-thumb-scale {
+  display: block;
+  pointer-events: none;
+}
+
+.slide-thumb-index {
+  position: absolute;
+  left: 5px;
+  top: 3px;
+  z-index: 2;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(8, 10, 14, 0.66);
+  color: #e8edf3;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-rail-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.slides-rail-row {
+  display: flex;
+  gap: 4px;
+}
+
+.slides-rail-row .office-btn {
+  flex: 1 1 0;
+  padding: 0 6px;
+  height: 28px;
+  font-size: 11.5px;
+}
+
+/* ------------------------------------------------- 幻灯片分节（Batch 4） */
+
+.slides-rail-head {
+  gap: 8px;
+}
+
+.slides-section-add {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.slides-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 3px 2px 6px;
+  border-radius: 8px;
+  border: 1px dashed transparent;
+}
+
+.slides-section.drop-target {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.slides-section-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.slides-section-collapse {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 10px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.slides-section-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.slides-section-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+.slides-section-count {
+  flex: 0 0 auto;
+  min-width: 14px;
+  text-align: right;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-section-delete {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3, var(--ink-2));
+  font-size: 10px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.slides-section-delete:hover {
+  background: color-mix(in srgb, #e5484d 16%, transparent);
+  color: #e5484d;
+}
+
+.slides-section-slides {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 8px;
+}
+
+.slides-section-empty {
+  display: block;
+  padding: 8px 6px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+.slides-section-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+}
+
+/* 画布区 */
+.slides-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(900px 420px at 50% -10%, rgba(255, 255, 255, 0.06), transparent 70%),
+    #23272e;
+}
+
+.slides-insert-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(235, 240, 246, 0.72);
+  flex-wrap: wrap;
+}
+
+.slides-insert-bar .office-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(240, 244, 249, 0.9);
+}
+
+.slides-insert-bar .office-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.slides-insert-bar .office-hint {
+  color: rgba(220, 228, 238, 0.6);
+}
+
+.slides-insert-spacer {
+  flex: 1 1 auto;
+}
+
+.slides-stage-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: hidden;
+}
+
+.slides-status {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px 10px;
+  color: rgba(220, 228, 238, 0.58);
+}
+
+.slides-status .office-hint {
+  color: rgba(220, 228, 238, 0.58);
+}
+
+/* 画布与元素 */
+.slides-canvas-frame {
+  position: relative;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  box-shadow: 0 18px 48px -18px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.slides-canvas {
+  position: relative;
+  width: 960px;
+  height: 540px;
+  overflow: hidden;
+  border-radius: 4px;
+  user-select: none;
+  touch-action: none;
+}
+
+.slides-canvas.show-grid {
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px;
+}
+
+.slide-surface {
+  position: relative;
+  width: 960px;
+  height: 540px;
+  overflow: hidden;
+}
+
+.slide-element {
+  cursor: move;
+}
+
+.slide-element.is-selected {
+  outline: 1.5px solid color-mix(in srgb, var(--accent) 90%, #ffffff);
+  outline-offset: 1px;
+}
+
+.slide-element.is-editing {
+  cursor: text;
+}
+
+.slide-edit-text-inner {
+  cursor: text;
+}
+
+/* -------------------------------------------------- 元素入场动画（Round 4）
+   放映/编辑器预览共用同一组 keyframes：动画作用在元素内层，外层负责定位与旋转，
+   因此旋转过的元素播放滑入/飞入时不会丢掉自身旋转角。 */
+@keyframes slide-anim-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-anim-zoom {
+  from { opacity: 0; transform: scale(0.82); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes slide-anim-slide-x {
+  from { opacity: 0; transform: translateX(var(--anim-x, 0px)); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes slide-anim-slide-y {
+  from { opacity: 0; transform: translateY(var(--anim-y, 0px)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slide-anim-fly-x {
+  from { opacity: 0; transform: translateX(var(--anim-x, 0px)) scale(0.96); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes slide-anim-fly-y {
+  from { opacity: 0; transform: translateY(var(--anim-y, 0px)) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.slide-anim {
+  animation-timing-function: cubic-bezier(0.22, 0.7, 0.3, 1);
+  animation-fill-mode: both;
+}
+
+.slide-anim-fade {
+  animation-name: slide-anim-fade;
+}
+
+.slide-anim-zoom {
+  animation-name: slide-anim-zoom;
+}
+
+.slide-anim-slide-in.slide-anim-from-left {
+  --anim-x: -72px;
+  animation-name: slide-anim-slide-x;
+}
+.slide-anim-slide-in.slide-anim-from-right {
+  --anim-x: 72px;
+  animation-name: slide-anim-slide-x;
+}
+.slide-anim-slide-in.slide-anim-from-up {
+  --anim-y: -72px;
+  animation-name: slide-anim-slide-y;
+}
+.slide-anim-slide-in.slide-anim-from-down {
+  --anim-y: 72px;
+  animation-name: slide-anim-slide-y;
+}
+
+.slide-anim-fly-in.slide-anim-from-left {
+  --anim-x: -320px;
+  animation-name: slide-anim-fly-x;
+}
+.slide-anim-fly-in.slide-anim-from-right {
+  --anim-x: 320px;
+  animation-name: slide-anim-fly-x;
+}
+.slide-anim-fly-in.slide-anim-from-up {
+  --anim-y: -260px;
+  animation-name: slide-anim-fly-y;
+}
+.slide-anim-fly-in.slide-anim-from-down {
+  --anim-y: 260px;
+  animation-name: slide-anim-fly-y;
+}
+
+/* ---------------------------------------------- 强调 / 退出动画（Round 6）
+   强调动画元素始终可见；退出动画播放结束后保持隐藏（animation-fill-mode: both）。 */
+@keyframes slide-anim-emphasis-pulse {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+
+@keyframes slide-anim-emphasis-grow {
+  from { transform: scale(1); }
+  to { transform: scale(1.18); }
+}
+
+@keyframes slide-anim-emphasis-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes slide-anim-emphasis-color {
+  0% { filter: none; }
+  50% { filter: hue-rotate(150deg) saturate(1.6); }
+  100% { filter: none; }
+}
+
+@keyframes slide-anim-exit-fade {
+  from { opacity: 1; }
+  to { opacity: 0; visibility: hidden; }
+}
+
+@keyframes slide-anim-exit-zoom {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.55); visibility: hidden; }
+}
+
+@keyframes slide-anim-exit-slide-x {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(var(--anim-x, 340px)); visibility: hidden; }
+}
+
+@keyframes slide-anim-exit-slide-y {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(var(--anim-y, 340px)); visibility: hidden; }
+}
+
+.slide-anim-emphasis-pulse {
+  animation-name: slide-anim-emphasis-pulse;
+}
+.slide-anim-emphasis-grow {
+  animation-name: slide-anim-emphasis-grow;
+}
+.slide-anim-emphasis-turn {
+  animation-name: slide-anim-emphasis-turn;
+}
+.slide-anim-emphasis-color {
+  animation-name: slide-anim-emphasis-color;
+}
+.slide-anim-exit-fade {
+  animation-name: slide-anim-exit-fade;
+}
+.slide-anim-exit-zoom {
+  animation-name: slide-anim-exit-zoom;
+}
+.slide-anim-exit-slide.slide-anim-exit-left {
+  --anim-x: -340px;
+  animation-name: slide-anim-exit-slide-x;
+}
+.slide-anim-exit-slide.slide-anim-exit-right {
+  --anim-x: 340px;
+  animation-name: slide-anim-exit-slide-x;
+}
+.slide-anim-exit-slide.slide-anim-exit-up {
+  --anim-y: -340px;
+  animation-name: slide-anim-exit-slide-y;
+}
+.slide-anim-exit-slide.slide-anim-exit-down {
+  --anim-y: 340px;
+  animation-name: slide-anim-exit-slide-y;
+}
+
+/* 画布上的动画徽标：⚡ + 播放顺序（1 起），不拦截指针事件。 */
+.slide-animation-badge {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 85%, #ffffff);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+/* Batch 10：画布上的元素链接角标（🔗），不拦截指针事件。 */
+.slide-link-badge {
+  position: absolute;
+  top: -10px;
+  left: -10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+/* Batch 10：布局面板的占位符位置编辑块。 */
+.slides-layout-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.slides-layout-placeholder .slides-field-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slides-animation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.slides-presenter-animation {
+  margin-left: 8px;
+  color: rgba(214, 224, 236, 0.6);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.slide-selection {
+  pointer-events: none;
+}
+
+.slide-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 2px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 80%, #ffffff);
+  background: #ffffff;
+  pointer-events: auto;
+  cursor: nwse-resize;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.handle-n,
+.handle-s {
+  cursor: ns-resize;
+}
+.handle-e,
+.handle-w {
+  cursor: ew-resize;
+}
+.handle-nw,
+.handle-se {
+  cursor: nwse-resize;
+}
+.handle-ne,
+.handle-sw {
+  cursor: nesw-resize;
+}
+
+.handle-nw { left: 0; top: 0; }
+.handle-n { left: 50%; top: 0; }
+.handle-ne { left: 100%; top: 0; }
+.handle-e { left: 100%; top: 50%; }
+.handle-se { left: 100%; top: 100%; }
+.handle-s { left: 50%; top: 100%; }
+.handle-sw { left: 0; top: 100%; }
+.handle-w { left: 0; top: 50%; }
+
+.slide-rotate-stem {
+  position: absolute;
+  left: 50%;
+  top: -26px;
+  width: 1px;
+  height: 26px;
+  background: color-mix(in srgb, var(--accent) 80%, #ffffff);
+  pointer-events: none;
+}
+
+.slide-rotate-handle {
+  position: absolute;
+  left: 50%;
+  top: -32px;
+  width: 13px;
+  height: 13px;
+  margin-left: -6.5px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 80%, #ffffff);
+  background: #ffffff;
+  pointer-events: auto;
+  cursor: grab;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.slides-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 900;
+}
+
+.slide-guide {
+  position: absolute;
+  background: #ff3b81;
+}
+
+.slide-guide-v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.slide-guide-h {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.slide-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, currentColor 55%, transparent);
+  font-size: 18px;
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------- 属性面板 */
+
+.slides-inspector {
+  flex: 0 0 300px;
+  width: 300px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.slides-inspector-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-inspector-head strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.slides-inspector-head .office-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.slides-inspector-head .office-btn.icon {
+  width: 26px;
+  height: 26px;
+}
+
+.slides-inspector-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 12px 22px;
+}
+
+.slides-inspector-section {
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-inspector-section:last-child {
+  border-bottom: none;
+}
+
+.slides-inspector-section h3 {
+  margin: 0 0 9px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.slides-inspector-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slides-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.slides-field.compact {
+  flex: 1 1 0;
+}
+
+.slides-field-label {
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.slides-field-row {
+  display: flex;
+  gap: 6px;
+}
+
+.slides-input {
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+}
+
+.slides-textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 7px 9px;
+  height: auto;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.slides-color-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-color-row input[type="color"] {
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.slides-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.slides-btn-row .office-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.slides-inspector-actions {
+  display: flex;
+  gap: 6px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-inspector-actions .office-btn {
+  flex: 1 1 0;
+}
+
+.slides-inspector select.office-select {
+  width: 100%;
+  height: 30px;
+}
+
+/* ------------------------------------------------------------------ 放映 */
+
+.slides-presenter {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #06080b;
+}
+
+.slides-presenter-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 30px 48px 6px;
+}
+
+.slides-presenter-scale {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 30px 90px -30px rgba(0, 0, 0, 0.9);
+}
+
+.slides-presenter-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(100%, 960px);
+  padding: 4px 6px;
+}
+
+.slides-presenter-progress,
+.slides-presenter-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-presenter .office-btn {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(240, 244, 249, 0.92);
+}
+
+.slides-presenter .office-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.slides-presenter-count {
+  min-width: 64px;
+  color: rgba(230, 236, 244, 0.72);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.slides-presenter-hint {
+  margin: 0 0 12px;
+  color: rgba(214, 224, 236, 0.45);
+  font-size: 11.5px;
+}
+
+.slides-presenter-notes {
+  position: fixed;
+  left: 24px;
+  bottom: 64px;
+  width: min(420px, 42vw);
+  max-height: 26vh;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(15, 19, 25, 0.92);
+  color: rgba(226, 233, 241, 0.86);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.slides-presenter-notes strong {
+  display: block;
+  margin-bottom: 4px;
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.slides-presenter-notes p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* ------------------------------------------------ 演讲者视图（Round 6）
+   独立观众窗口里只有幻灯片（.slides-audience）；主窗口渲染控制台。
+   弹窗被拦截时退化为「幻灯片 + 控制台」同窗口并排布局。 */
+.slides-presenter-console-window {
+  justify-content: flex-start;
+  align-items: stretch;
+  padding: 26px 22px;
+  overflow-y: auto;
+}
+
+.slides-presenter-inline {
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 14px;
+}
+
+.slides-presenter-inline .slides-presenter-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px;
+}
+
+.slides-presenter-inline .slides-presenter-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  margin: 0;
+  white-space: nowrap;
+}
+
+.slides-presenter-console {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(420px, 36vw);
+  min-width: 320px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(15, 19, 25, 0.94);
+  color: rgba(226, 233, 241, 0.9);
+  overflow-y: auto;
+}
+
+.slides-presenter-console-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.slides-presenter-console-head strong {
+  color: #f4f7fa;
+  font-size: 15px;
+}
+
+.slides-presenter-mode {
+  color: rgba(214, 224, 236, 0.5) !important;
+  font-size: 11px;
+}
+
+.slides-presenter-timer-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.slides-presenter-timer {
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: #f7b955;
+}
+
+.slides-presenter-timer-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.slides-presenter-timer-actions .office-btn {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.slides-presenter-notes-panel h4,
+.slides-presenter-next-panel h4 {
+  margin: 0 0 6px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.slides-presenter-notes-panel p {
+  margin: 0;
+  max-height: 22vh;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.slides-presenter-next-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slides-presenter-next-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0b0d10;
+}
+
+.slides-presenter-console-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.slides-presenter-console-actions .office-btn {
+  flex: 1 1 0;
+}
+
+.slides-audience {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+
+.slides-audience-scale {
+  position: relative;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* ------------------------------------------------- 母版 / 布局编辑（Round 6） */
+
+.slides-layout-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 11, 15, 0.5);
+  backdrop-filter: blur(3px);
+}
+
+.slides-layout-editor {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: min(88vh, 860px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 30px 90px -30px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.slides-layout-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-layout-head strong {
+  font-size: 14px;
+}
+
+.slides-layout-head .office-hint {
+  flex: 1 1 auto;
+}
+
+.slides-layout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.slides-layout-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-layout-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.slides-layout-section h4 {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ------------------------------------------------------------ 深色主题微调 */
+
+:root[data-theme="dark"] .slide-thumb-frame {
+  background: #0d1014;
+}
+
+:root[data-theme="dark"] .slides-stage {
+  background:
+    radial-gradient(900px 420px at 50% -10%, rgba(255, 255, 255, 0.04), transparent 70%),
+    #14181d;
+}
+
+:root[data-theme="dark"] .slides-rail {
+  background: color-mix(in srgb, var(--surface) 80%, var(--canvas));
+}
+
+/* ------------------------------------------------------------ PPTX 导入 / 打印 */
+
+.slides-import-input {
+  display: none;
+}
+
+.slides-import-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.slides-import-modal {
+  width: min(620px, 100%);
+}
+
+.slides-import-warning-intro {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+
+/* Batch 7：导入统计（切换 / 动画 / 分节还原数量） */
+.slides-import-stats {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.slides-import-warning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  margin: 0;
+  padding-left: 18px;
+  overflow-y: auto;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.slides-import-warning-list li::marker {
+  color: #f5733a;
+}
+
+.slides-print-notes-field {
+  gap: 5px;
+  cursor: pointer;
+}
+
+.slides-print-notes-toggle {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* 打印层默认不存在于屏幕；点击「打印」时通过 Portal 渲染到 body，再由 @media print 显示。 */
+.slides-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 打印时隐藏整个应用外壳，只显示 Portal 里的讲义层。 */
+  #root {
+    display: none !important;
+  }
+
+  .slides-print-root {
+    display: block !important;
+    width: 100%;
+    color: #111111;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  }
+
+  .slides-print-page {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2mm;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .slides-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .slides-print-canvas {
+    position: relative;
+    flex: 0 0 auto;
+    overflow: hidden;
+  }
+
+  .slides-print-scale {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: top left;
+  }
+
+  .slides-print-notes {
+    width: 100%;
+    max-height: 90px;
+    padding-top: 6px;
+    overflow: hidden;
+    box-sizing: border-box;
+    border-top: 1px dashed #b6bfc9;
+    color: #333333;
+    font-size: 9pt;
+    line-height: 1.45;
+    white-space: pre-wrap;
+  }
+
+  .slides-print-notes-label {
+    display: block;
+    margin-bottom: 1mm;
+    color: #777777;
+    font-size: 7.5pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .slides-print-notes p {
+    margin: 0;
+  }
+
+  .slides-print-page-number {
+    position: absolute;
+    top: 0;
+    right: 0;
+    color: #999999;
+    font-size: 7.5pt;
+  }
+
+  /* Batch 4：讲义每页 1 / 2 / 4 / 6 张的网格（打印时按纸张可打印区域等分）。 */
+  .slides-print-handout-page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4mm 4mm;
+    align-content: start;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .slides-print-handout-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .slides-print-handout-per-1 {
+    grid-template-columns: 1fr;
+  }
+
+  .slides-print-handout-per-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .slides-print-handout-per-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, auto);
+  }
+
+  .slides-print-handout-per-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, auto);
+  }
+
+  .slides-print-handout-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5mm;
+    overflow: hidden;
+  }
+
+  .slides-print-handout-notes {
+    width: 100%;
+    max-height: 12mm;
+    overflow: hidden;
+    padding-top: 1mm;
+    box-sizing: border-box;
+    border-top: 1px dashed #b6bfc9;
+    color: #333333;
+    font-size: 7.5pt;
+    line-height: 1.35;
+    white-space: pre-wrap;
+  }
+
+  .slides-print-handout-notes .slides-print-notes-label {
+    margin-bottom: 0.4mm;
+    font-size: 6.5pt;
+  }
+
+  .slides-print-handout-notes p {
+    margin: 0;
+  }
+
+  /* Batch 4：备注页——上方幻灯片缩略图、下方备注全文（尽量占满剩余纸面）。 */
+  .slides-print-notes-page {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3mm;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .slides-print-notes-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .slides-print-notes-page-notes {
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 40mm;
+    padding-top: 3mm;
+    box-sizing: border-box;
+    border-top: 1px solid #d9dee5;
+    color: #222222;
+    font-size: 10.5pt;
+    line-height: 1.6;
+    white-space: pre-wrap;
+  }
+
+  .slides-print-notes-page-notes p {
+    margin: 0;
+  }
+}
+
+/* ------------------------------------------------------------- 小屏适配 */
+
+@media (max-width: 1180px) {
+  .slides-inspector {
+    flex-basis: 260px;
+    width: 260px;
+  }
+  .slides-rail {
+    flex-basis: 168px;
+    width: 168px;
+  }
+}
+
+@media (max-width: 980px) {
+  .slides-inspector {
+    display: none;
+  }
+  .slides-rail {
+    flex-basis: 150px;
+    width: 150px;
+  }
+  .slides-template-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ------------------------------------------------- 形状选择器（Batch 2） */
+
+.slides-insert-bar {
+  position: relative;
+}
+
+.slides-shape-picker {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: min(720px, calc(100vw - 48px));
+  max-height: min(560px, calc(100vh - 220px));
+  overflow: auto;
+  border: 1px solid rgba(127, 145, 165, 0.32);
+  border-radius: 14px;
+  background: var(--office-surface, #ffffff);
+  box-shadow: 0 24px 60px -24px rgba(15, 25, 40, 0.45);
+  padding: 12px 14px 14px;
+}
+
+.slides-shape-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.slides-shape-picker-head strong {
+  font-size: 13.5px;
+}
+
+.slides-shape-picker-head .office-hint {
+  flex: 1 1 auto;
+}
+
+.slides-shape-group h4 {
+  margin: 10px 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--office-text-muted, #64748b);
+}
+
+.slides-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 6px;
+}
+
+.slides-shape-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.slides-shape-item:hover,
+.slides-shape-item:focus-visible {
+  border-color: rgba(47, 124, 246, 0.42);
+  background: rgba(47, 124, 246, 0.1);
+  outline: none;
+}
+
+.slides-shape-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+}
+
+.slides-shape-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* ------------------------------------------------- 表格编辑器（Batch 2） */
+
+.slides-table-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 16, 24, 0.52);
+  backdrop-filter: blur(2px);
+}
+
+.slides-table-editor {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, calc(100vw - 48px));
+  max-height: min(680px, calc(100vh - 64px));
+  border-radius: 16px;
+  border: 1px solid rgba(127, 145, 165, 0.3);
+  background: var(--office-surface, #ffffff);
+  box-shadow: 0 30px 80px -28px rgba(8, 15, 26, 0.6);
+  overflow: hidden;
+}
+
+.slides-table-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(127, 145, 165, 0.22);
+}
+
+.slides-table-editor-head strong {
+  font-size: 14px;
+}
+
+.slides-table-editor-head .office-hint {
+  flex: 1 1 auto;
+}
+
+.slides-table-editor-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(127, 145, 165, 0.18);
+}
+
+.slides-table-header-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.slides-table-editor-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 16px;
+}
+
+.slides-table-editor-grid {
+  border-collapse: collapse;
+}
+
+.slides-table-cell {
+  min-height: 30px;
+  box-sizing: border-box;
+  cursor: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.slides-table-cell:focus {
+  outline: 2px solid rgba(47, 124, 246, 0.65);
+  outline-offset: -2px;
+}
+
+.slides-table-editor-hint {
+  margin: 0;
+  padding: 10px 16px 14px;
+  border-top: 1px solid rgba(127, 145, 165, 0.16);
+}
+
+/* ================================================ Batch 3：模板分类（新建弹窗） */
+
+.slides-template-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: min(48vh, 440px);
+  overflow: auto;
+  padding-right: 4px;
+  margin: 4px 0 8px;
+}
+
+.slides-template-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slides-template-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.slides-template-group-head strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.slides-template-group .slides-template-grid {
+  margin: 0;
+}
+
+/* ================================================ Batch 3：动画时间轴 */
+
+.slides-timeline-panel {
+  position: fixed;
+  top: 58px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 70;
+  width: min(460px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 30px 90px -30px rgba(8, 15, 26, 0.6);
+  overflow: hidden;
+}
+
+.slides-timeline-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-timeline-head strong {
+  font-size: 14px;
+}
+
+.slides-timeline-head .office-hint {
+  flex: 1 1 auto;
+}
+
+.slides-timeline-hint {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.5;
+}
+
+.slides-timeline-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slides-timeline-empty {
+  padding: 22px 12px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.slide-timeline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.slide-timeline-index {
+  flex: 0 0 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.slide-timeline-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slide-timeline-label {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slide-timeline-label:hover {
+  text-decoration: underline;
+}
+
+.slide-timeline-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.slide-timeline-group.enter {
+  color: #1d4ed8;
+}
+.slide-timeline-group.emphasis {
+  color: #b45309;
+}
+.slide-timeline-group.exit {
+  color: #9d174d;
+}
+
+.slide-timeline-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.slide-timeline-input {
+  width: 62px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.slide-timeline-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.slides-timeline-batch {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slides-timeline-batch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-timeline-batch-head strong {
+  font-size: 12.5px;
+}
+
+.slides-timeline-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-height: 96px;
+  overflow: auto;
+}
+
+.slide-timeline-candidate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.slides-timeline-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.slides-timeline-batch-actions .office-select {
+  flex: 1 1 150px;
+}
+
+.slides-timeline-foot {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* ================================================ Batch 3：智能参考线颜色 */
+
+.slides-guides {
+  /* 参考线要盖在任意层级元素之上（元素 z 最大 10000）；pointer-events 仍为 none。 */
+  z-index: 10020;
+}
+
+.slide-guide.slide-guide-blue {
+  background: #2f7cf6;
+  box-shadow: 0 0 4px rgba(47, 124, 246, 0.75);
+}
+
+.slide-guide.slide-guide-red {
+  background: #ff3b4a;
+  box-shadow: 0 0 4px rgba(255, 59, 74, 0.75);
+}
+
+/* ================================================ Batch 3：放映控制（黑屏/激光笔/计时） */
+
+.slides-presenter-stage {
+  position: relative;
+}
+
+.slides-black-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 10050;
+  background: #000;
+  cursor: pointer;
+}
+
+.slides-laser-pointer {
+  position: absolute;
+  inset: 0;
+  z-index: 10040;
+  pointer-events: none;
+}
+
+.slides-laser-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, #ff2d2d 42%, rgba(255, 45, 45, 0) 74%);
+  box-shadow: 0 0 12px rgba(255, 45, 45, 0.85);
+}
+
+.slides-present-hud {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10060;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(8, 15, 26, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(6px);
+}
+
+.slides-present-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: #f3f6fb;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+.slides-present-hud .office-btn {
+  color: #e8effa;
+}
+
+.slides-present-hud .office-btn.active {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.slides-presenter-presentation {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.slides-presenter-presentation header {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slides-presenter-presentation h4 {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.slides-presenter-presentation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slides-presenter-present-clock {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.slides-audience .slides-black-screen,
+.slides-audience-scale .slides-black-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 10050;
+  background: #000;
+}
+
+@media (max-width: 720px) {
+  .slides-timeline-panel {
+    top: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+  }
+  .slide-timeline-field {
+    display: none;
+  }
+}
+
+
+
+/* ============================================================ Batch 5：演示录制 */
+/* 提示条通过 Portal 渲染到 body，z-index 要盖过放映层（10060）与打印层（10020）。 */
+.slides-record-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 10070;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(920px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(17, 24, 39, 0.92);
+  color: #f8fafc;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.38);
+  backdrop-filter: blur(8px);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.slides-record-banner-error,
+.slides-record-banner-unsupported {
+  border-color: rgba(248, 113, 113, 0.55);
+  border-radius: 14px;
+  flex-wrap: wrap;
+}
+
+.slides-record-banner-notice {
+  color: rgba(226, 232, 240, 0.78);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-record-banner-error {
+  color: #fecaca;
+  max-width: 620px;
+  white-space: normal;
+}
+
+.slides-record-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-record-banner-hint {
+  color: rgba(203, 213, 225, 0.7);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.slides-record-banner .office-btn {
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 12.5px;
+}
+
+.slides-record-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.18);
+  animation: slides-record-pulse 1.4s ease-in-out infinite;
+}
+
+.slides-record-banner-paused .slides-record-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.18);
+  animation: none;
+}
+
+.slides-record-banner-idle .slides-record-dot {
+  background: #22c55e;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.18);
+  animation: none;
+}
+
+.slides-record-banner-requesting .slides-record-dot,
+.slides-record-banner-saving .slides-record-dot {
+  background: #38bdf8;
+  animation: slides-record-pulse 1s ease-in-out infinite;
+}
+
+.slides-record-banner-text {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.slides-record-timer {
+  font-variant-numeric: tabular-nums;
+  color: #fca5a5;
+}
+
+.slides-record-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slides-record-hud .office-btn {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 12.5px;
+}
+
+.slides-record-hud .office-btn.active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fecaca;
+}
+
+@keyframes slides-record-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 720px) {
+  .slides-record-banner {
+    bottom: 12px;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .slides-record-banner-hint,
+  .slides-record-banner-notice {
+    display: none;
+  }
+}
+
+/* ================================================ Batch 6：幻灯片 / 元素评论 */
+
+/* 缩略图右上角未解决评论角标 */
+.slide-thumb-comments {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 8.5px;
+  background: color-mix(in srgb, var(--accent) 92%, #ffffff);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+/* 画布元素上的评论标记（未解决 = 强调色；全部解决 = 灰色） */
+.slide-comment-marker {
+  position: absolute;
+  right: -8px;
+  bottom: -10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 88%, #ffffff);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.slide-comment-marker.resolved {
+  background: color-mix(in srgb, var(--ink-3) 82%, #ffffff);
+  color: #f2f5f8;
+  opacity: 0.85;
+}
+
+/* 评论抽屉：右侧浮层，层级低于放映层/录制提示条 */
+.slides-comments-panel {
+  position: fixed;
+  top: 58px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 72;
+  width: min(440px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 30px 90px -30px rgba(8, 15, 26, 0.6);
+  overflow: hidden;
+}
+
+.slides-comments-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slides-comments-head strong {
+  font-size: 14px;
+}
+
+.slides-comments-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-comment-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.slides-comment-composer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slides-comment-composer-head .office-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-comment-input {
+  width: 100%;
+  min-height: 52px;
+  max-height: 180px;
+  padding: 7px 9px;
+  resize: vertical;
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.slides-comment-composer .office-btn {
+  align-self: flex-end;
+}
+
+.slides-comments-error {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.slides-comments-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slides-comments-empty {
+  padding: 22px 12px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.slides-comment-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.slides-comment-group.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.slides-comment-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-comment-group-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.slides-comment-group-title:hover {
+  text-decoration: underline;
+}
+
+.slide-comment-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.slide-comment-thread.resolved {
+  opacity: 0.82;
+}
+
+.slide-comment-thread-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slide-comment-author {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.slide-comment-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.slide-comment-state {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.slide-comment-jump {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.slide-comment-jump:hover .slide-comment-body {
+  text-decoration: underline;
+}
+
+.slide-comment-location {
+  font-size: 11px;
+}
+
+.slide-comment-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.slide-comment-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.slide-comment-reply {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.slide-comment-reply .slide-comment-body {
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slide-comment-delete {
+  padding: 0 4px;
+  min-height: 20px;
+  font-size: 11px;
+}
+
+.slide-comment-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slide-comment-actions .office-btn {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+.slide-comment-actions .slide-comment-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.slide-comment-reply-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slide-comment-reply-box .office-btn {
+  align-self: flex-end;
+}
+
+.slides-comments-foot {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  line-height: 1.45;
+}
+
+:root[data-theme="dark"] .slides-comment-group,
+:root[data-theme="dark"] .slides-comment-composer {
+  background: color-mix(in srgb, var(--surface-2) 70%, #000000);
+}
+
+@media (max-width: 900px) {
+  .slides-comments-panel {
+    top: 52px;
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+  }
+}
+
+/* ================================================ Batch 8：摄像头画中画 */
+/* 录制入口旁的摄像头开关；开启且未录制时展开位置（四角）与大小（三档）按钮。 */
+.slides-record-camera {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.slides-record-camera-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10030;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface, #ffffff);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+
+.slides-record-camera-group {
+  display: flex;
+  gap: 4px;
+}
+
+.slides-record-camera-option {
+  min-width: 34px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.slides-record-camera-option.active {
+  border-color: var(--accent, #2f7cf6);
+  color: var(--accent, #2f7cf6);
+}
+
+.slides-record-banner-camera {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.slides-record-hud .slides-record-camera-option {
+  display: none;
+}
+
+/* ================================================ Batch 8：演示 AI 助手 */
+.slides-ai-panel {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  bottom: auto;
+  z-index: 74;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 380px;
+  max-height: calc(100vh - 88px);
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface, #ffffff);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+}
+
+.slides-ai-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-ai-title {
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.slides-ai-deck {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-ai-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.slides-ai-action {
+  justify-content: flex-start;
+}
+
+.slides-ai-action.active {
+  border-color: var(--accent, #2f7cf6);
+  color: var(--accent, #2f7cf6);
+}
+
+.slides-ai-hint,
+.slides-ai-context,
+.slides-ai-empty {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.slides-ai-run-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-ai-loading,
+.slides-ai-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+
+.slides-ai-loading {
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 10%, transparent);
+}
+
+.slides-ai-error {
+  background: color-mix(in srgb, #d93025 12%, transparent);
+  color: #b3261e;
+}
+
+.slides-ai-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2, #f5f7fb) 70%, transparent);
+}
+
+.slides-ai-result-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted, #667085);
+}
+
+.slides-ai-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slides-ai-outline-page {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line);
+}
+
+.slides-ai-outline-title {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.slides-ai-outline-page ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+
+.slides-ai-outline-page li {
+  margin: 2px 0;
+}
+
+.slides-ai-preview {
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.slides-ai-preview > *:first-child {
+  margin-top: 0;
+}
+
+.slides-ai-preview > *:last-child {
+  margin-bottom: 0;
+}
+
+.slides-ai-preview p {
+  margin: 0 0 6px;
+}
+
+.slides-ai-preview ul,
+.slides-ai-preview ol {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+
+.slides-ai-preview blockquote {
+  margin: 0 0 6px;
+  padding: 2px 10px;
+  border-left: 3px solid var(--line);
+  color: var(--muted, #667085);
+}
+
+.slides-ai-preview pre {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.slides-ai-preview code {
+  font-family: ui-monospace, SFMono-Regular, menlo, monospace;
+  font-size: 12px;
+}
+
+.slides-ai-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-ai-spacer {
+  flex: 1 1 auto;
+}
+
+:root[data-theme="dark"] .slides-ai-panel,
+:root[data-theme="dark"] .slides-record-camera-options {
+  background: var(--surface-2, #1f2937);
+}
+
+:root[data-theme="dark"] .slides-ai-result {
+  background: color-mix(in srgb, var(--surface-2, #1f2937) 80%, #000000);
+}
+
+@media (max-width: 900px) {
+  .slides-ai-panel {
+    top: 52px;
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+    max-height: none;
+  }
+}
+
+/* ------------------------------------------------ Batch 9：拖拽排序视觉反馈 */
+
+/* 缩略图拖拽：拖拽中的页半透明，落点用上下两条高亮指示线（before/after）。 */
+.slide-thumb[draggable="true"] {
+  cursor: grab;
+}
+
+.slide-thumb.dragging {
+  cursor: grabbing;
+  opacity: 0.45;
+}
+
+.slide-thumb[data-drop-position] .slide-thumb-frame {
+  border-color: var(--accent);
+}
+
+.slide-thumb[data-drop-position="before"]::before,
+.slide-thumb[data-drop-position="after"]::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.slide-thumb[data-drop-position="before"]::before {
+  top: -5px;
+}
+
+.slide-thumb[data-drop-position="after"]::after {
+  bottom: -5px;
+}
+
+/* 分节标题 / 空白区域可接收跨节拖拽。 */
+.slides-section-head {
+  border-radius: 6px;
+}
+
+.slides-section.drop-target .slides-section-head {
+  background: var(--accent-soft);
+}
+
+.slides-section-slides.drop-target,
+.slides-section.drop-target {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* 动画时间轴行拖拽：同组合法落点用上下指示线，跨组落点标红禁止。 */
+.slide-timeline-row[draggable="true"] {
+  cursor: grab;
+}
+
+.slide-timeline-row.dragging {
+  cursor: grabbing;
+  opacity: 0.45;
+}
+
+.slide-timeline-row.drop-target {
+  border-color: var(--accent);
+}
+
+.slide-timeline-row.drop-before {
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+.slide-timeline-row.drop-after {
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+
+.slide-timeline-row.drop-blocked {
+  cursor: no-drop;
+  border-color: #d14343;
+  background: rgba(209, 67, 67, 0.08);
+}
+
+.slide-timeline-row.drop-blocked.drop-before {
+  box-shadow: inset 0 3px 0 #d14343;
+}
+
+.slide-timeline-row.drop-blocked.drop-after {
+  box-shadow: inset 0 -3px 0 #d14343;
+}
+
+/* 演讲者控制台的「观众窗口屏幕」区（多屏检测 / 全屏 / 移到下一屏）。 */
+.slides-presenter-audience-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.slides-presenter-audience-screen > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.slides-presenter-audience-screen h4 {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(226, 233, 241, 0.82);
+}
+
+.slides-presenter-audience-status {
+  font-size: 12px;
+  color: #f7b955;
+}
+
+.slides-presenter-audience-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.slides-presenter-audience-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: rgba(226, 233, 241, 0.8);
+}
+
+.slides-presenter-audience-field .office-select {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.slides-presenter-audience-hint {
+  margin: 0;
+  font-size: 11px;
+  color: rgba(214, 224, 236, 0.5) !important;
+}
+
+/* ------------------------------------- Batch 11：隐藏幻灯片 + 分节拖拽 + 母版页脚 */
+
+/* 缩略图容器：缩略图按钮 + 右上角眼睛按钮（按钮不能嵌套，所以包一层）。 */
+.slide-thumb-wrap {
+  position: relative;
+  display: block;
+}
+
+.slide-thumb-eye {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  background: rgba(8, 10, 14, 0.66);
+  color: #dfe6ee;
+  font-size: 10.5px;
+  line-height: 18px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.slide-thumb-wrap:hover .slide-thumb-eye,
+.slide-thumb-eye.is-hidden,
+.slide-thumb-eye:focus-visible {
+  opacity: 1;
+}
+
+.slide-thumb-eye:hover {
+  background: rgba(245, 165, 36, 0.32);
+  border-color: rgba(245, 165, 36, 0.6);
+}
+
+/* 隐藏页：斜纹遮罩 + 下方「🚫 隐藏」角标；缩略图整体变灰。 */
+.slide-thumb-wrap[data-hidden="1"] .slide-thumb-scale {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.slide-thumb-hidden {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 2px 0;
+  border-radius: 0 0 6px 6px;
+  background:
+    repeating-linear-gradient(135deg, rgba(15, 18, 23, 0.82) 0 8px, rgba(245, 165, 36, 0.3) 8px 16px);
+  color: #ffe7bd;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+/* 多选缩略图（Ctrl / Shift + 点击）用强调色细边标识。 */
+.slide-thumb-wrap.multi-selected .slide-thumb-frame,
+.slide-thumb.multi-selected .slide-thumb-frame {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 批量隐藏 / 显示区的排版。 */
+.slides-hidden-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+}
+
+/* 分节拖拽手柄与落点高亮。 */
+.slides-section-drag {
+  flex: 0 0 auto;
+  width: 14px;
+  color: var(--ink-3, var(--ink-2));
+  font-size: 10px;
+  line-height: 18px;
+  letter-spacing: -2px;
+  cursor: grab;
+  opacity: 0.65;
+  user-select: none;
+}
+
+.slides-section-drag:hover {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.slides-section.section-dragging {
+  opacity: 0.45;
+}
+
+.slides-section.section-drop-target {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.slides-section.section-drop-target .slides-section-head {
+  background: var(--accent-soft);
+  outline: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+/* 编辑器状态栏：当前页被隐藏时的高亮提示。 */
+.slides-hidden-active {
+  color: #f5a524 !important;
+  font-weight: 600;
+}
+
+/* 打印层：隐藏页提示只在屏幕上显示。 */
+.slides-print-hidden-hint {
+  margin: 0 0 6mm;
+  font-size: 12px;
+  color: #8a94a0;
+}
+
+@media print {
+  .slides-print-hidden-hint {
+    display: none !important;
+  }
+}
+
+/* ------------------------------------------------ Batch 12：幻灯片编号
+   放映 / 打印 / 编辑器画布共用右下角页码；data-testid="slide-number"。
+   页面元素都是绝对定位，页码放最后并抬高 z-index，避免被元素盖住。 */
+.slide-number {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  z-index: 990;
+  font-size: 12px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: currentColor;
+  opacity: 0.55;
+  pointer-events: none;
+  user-select: none;
+}
+
+.slides-canvas > .slide-number {
+  z-index: 900;
+}
+
+/* ------------------------------------------------ Batch 12：自动放映
+   HUD 里的每页停留秒数 / 循环 / 进度条；演讲者控制台同步显示同一状态。 */
+.slides-present-autoplay {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e8effa;
+  font-size: 12px;
+}
+
+.slides-present-autoplay.paused {
+  background: rgba(245, 165, 36, 0.2);
+  color: #ffe2b0;
+}
+
+.slides-present-autoplay.finished {
+  background: rgba(16, 185, 129, 0.22);
+  color: #c7f7e4;
+}
+
+.slides-present-autoplay-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slides-present-hud .slides-present-autoplay-select {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.slides-present-hud .slides-present-autoplay-input {
+  width: 58px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.slides-present-autoplay-text {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-autoplay-progress {
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.slides-autoplay-progress-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #4f8cff, #7cc4ff);
+  transition: width 0.1s linear;
+}
+
+.slides-presenter-autoplay {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.slides-presenter-autoplay .slides-autoplay-progress {
+  background: rgba(15, 39, 64, 0.14);
+}
+
+.slides-presenter-autoplay.paused {
+  color: #b45309;
+}
+
+.slides-presenter-autoplay.finished {
+  color: #047857;
+}
+
+/* ======================================================== Batch 13（v0.28.0） */
+
+/* 画布上的元素锁定角标（🔒，不拦截指针事件；左上角，与链接角标错开）。 */
+.slide-lock-badge {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #b45309, #d97706);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+/* 锁定元素：光标提示不可拖动；选中框仍是虚线琥珀色、无缩放手柄。 */
+.slide-element.is-locked {
+  cursor: default;
+}
+
+.slide-selection.is-locked {
+  outline: 2px dashed #d97706;
+  outline-offset: 0;
+  border-radius: 2px;
+}
+
+.slide-selection-lock-hint {
+  position: absolute;
+  left: 0;
+  top: -22px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #b45309;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 属性面板：锁定后元素编辑区整体禁用（只保留「锁定」区的解锁按钮）。 */
+.slides-inspector-element-fields {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.slides-inspector-element-fields:disabled {
+  opacity: 0.62;
+}
+
+.slides-lock-state {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.slides-lock-hint {
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* 评论输入区的图片附件：缩略图条 + 虚线「图片」按钮。 */
+.slide-comment-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 0;
+}
+
+.slide-comment-attach-item {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-3);
+}
+
+.slide-comment-attach-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.slide-comment-attach-remove {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(14, 17, 22, 0.72);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.slide-comment-attach-remove:hover {
+  background: rgba(14, 17, 22, 0.9);
+}
+
+.slide-comment-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.slide-comment-attach-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.slide-comment-attach-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.slide-comment-attach-status {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* 评论列表里的附件缩略图（点击打开大图预览）。 */
+.slide-comment-attachments-view {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+
+.slide-comment-attachment {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-3);
+  cursor: zoom-in;
+}
+
+.slide-comment-attachment img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.slide-comment-attachment:hover,
+.slide-comment-attachment:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* 大图预览层：Esc / 点击遮罩 / 右上角关闭；盖过评论抽屉（z-index 72）。 */
+.slide-comment-image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(8, 10, 14, 0.78);
+}
+
+.slide-comment-image-viewer-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: min(920px, 92vw);
+  max-height: 86vh;
+  margin: 0;
+}
+
+.slide-comment-image-viewer-inner img {
+  max-width: 100%;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+}
+
+.slide-comment-image-viewer-inner figcaption {
+  color: #fff;
+  font-size: 12px;
+  opacity: 0.86;
+}
+
+.slide-comment-image-viewer-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.slide-comment-image-viewer-close:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ================================================ Batch 14（v0.29.0）：动画「之后 / 同时」+ 录制剪辑 */
+
+/* 时间轴每行的「之后 / 同时」切换（分组首项禁用）。 */
+.slide-timeline-start-mode {
+  min-width: 44px;
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 124, 246, 0.36);
+  color: var(--office-text, #1f2937);
+  background: rgba(47, 124, 246, 0.06);
+}
+
+.slide-timeline-start-mode.active {
+  border-color: rgba(47, 124, 246, 0.7);
+  background: rgba(47, 124, 246, 0.18);
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.slide-timeline-start-mode:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* 录制剪辑面板：Portal 到 body，z-index 盖过放映层与录制提示条。 */
+.slides-record-trim {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 10080;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--office-surface, #ffffff);
+  color: var(--office-text, #1f2937);
+  box-shadow: 0 24px 64px rgba(8, 12, 24, 0.32);
+  border: 1px solid rgba(127, 127, 127, 0.2);
+}
+
+.slides-record-trim-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.slides-record-trim-head strong {
+  font-size: 15px;
+}
+
+.slides-record-trim-preview {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 10px;
+  background: #000;
+  object-fit: contain;
+}
+
+.slides-record-trim-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.slides-record-trim-progress {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.22);
+  overflow: hidden;
+}
+
+.slides-record-trim-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2f7cf6, #7c3aed);
+  transition: width 0.1s linear;
+}
+
+.slides-record-trim-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.slides-record-trim-field input[type="range"] {
+  width: 100%;
+  accent-color: #2f7cf6;
+}
+
+.slides-record-trim-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.slides-record-trim-hint {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .slides-record-trim {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    width: auto;
+  }
+}
+
+/* ================================================== Batch 15：自定义版式 + 备注视图增强 */
+
+/* 布局面板：自定义版式列表 / 新建 / 删除二次确认。 */
+.slides-custom-layout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.slides-custom-layout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(15, 39, 64, 0.03));
+  flex-wrap: wrap;
+}
+
+.slides-custom-layout-row.confirming {
+  border-color: #d9534f;
+  background: rgba(217, 83, 79, 0.08);
+}
+
+.slides-custom-layout-name {
+  font-weight: 600;
+  min-width: 80px;
+}
+
+.slides-custom-layout-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.slides-custom-layout-create {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.slides-custom-layout-create .slides-input {
+  flex: 1 1 auto;
+}
+
+.slides-custom-layout-error {
+  color: #d9534f;
+}
+
+.slides-layout-editor .office-input:disabled,
+.slides-layout-editor .office-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 演讲者控制台：计时器状态 / 备注字号（小 / 中 / 大）/ 折叠 / 滚动区。 */
+.slides-presenter-timer-state {
+  flex: 1 1 auto;
+  text-align: center;
+  color: rgba(214, 224, 236, 0.65) !important;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-presenter-notes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.slides-presenter-notes-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.slides-presenter-notes-head h4 {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.slides-presenter-notes-font-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slides-presenter-notes-font-field .office-select {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.slides-presenter-notes-head .office-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.slides-presenter-notes-body {
+  overflow-y: auto;
+  max-height: 22vh;
+}
+
+.slides-presenter-notes-body p {
+  margin: 0;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.slides-notes-font-small {
+  font-size: 12px;
+}
+
+.slides-notes-font-medium {
+  font-size: 15px;
+}
+
+.slides-notes-font-large {
+  font-size: 19px;
+}
+
+.slides-presenter-notes-panel.collapsed .slides-presenter-notes-body {
+  display: none;
+}
+
+/* 打印备注字号（小 / 中 / 大）。 */
+@media print {
+  .slides-print-notes-font-small {
+    font-size: 8pt;
+  }
+
+  .slides-print-notes-font-medium {
+    font-size: 9.5pt;
+  }
+
+  .slides-print-notes-font-large {
+    font-size: 11.5pt;
+  }
+
+  .slides-print-notes-font-large p {
+    line-height: 1.5;
+  }
+}
+
+/* ============================================================ Batch 16
+   打印主题（彩色 / 灰度 / 深色）与放映 / 演讲者视图无障碍样式。 */
+
+/* 屏幕上隐藏、但保留在无障碍树里的屏幕阅读器 live region。
+   放映 HUD / 演讲者控制台的「第 X / N 页 + 自动放映状态」播报使用它。 */
+.slides-sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 键盘焦点可见：放映 HUD、演讲者控制台、放映底栏、快捷键弹层与画布元素。
+   只在键盘导航（:focus-visible）时显示，不干扰鼠标点击。 */
+.slides-present-hud :is(button, select, input):focus-visible,
+.slides-presenter-console :is(button, select, input, [tabindex]):focus-visible,
+.slides-presenter-bar :is(button):focus-visible,
+.slides-presenter-toggle:focus-visible {
+  outline: 3px solid #7cc4ff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(124, 196, 255, 0.28);
+}
+
+.slide-element:focus {
+  outline: none;
+}
+
+.slide-element:focus-visible {
+  outline: 3px solid #4f8cff;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* 快捷键总览弹层（?）：编辑器与放映共用；Tab 焦点陷阱由组件用 focusTrapIndex 实现。 */
+.slides-shortcuts-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10090;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(6, 10, 18, 0.74);
+  backdrop-filter: blur(4px);
+}
+
+.slides-shortcuts-overlay {
+  width: min(880px, calc(100vw - 32px));
+  max-height: min(84vh, 920px);
+  overflow-y: auto;
+  padding: 18px 20px 20px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 14px;
+  background: #111827;
+  color: #e5e7eb;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  outline: none;
+}
+
+.slides-shortcuts-overlay:focus-visible {
+  outline: 3px solid rgba(124, 196, 255, 0.8);
+  outline-offset: 3px;
+}
+
+.slides-shortcuts-overlay :is(button):focus-visible {
+  outline: 3px solid #7cc4ff;
+  outline-offset: 2px;
+}
+
+.slides-shortcuts-head {
+  position: sticky;
+  top: -18px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  background: #111827;
+}
+
+.slides-shortcuts-head h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.slides-shortcuts-head .office-btn {
+  color: #e5e7eb;
+}
+
+.slides-shortcuts-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 22px;
+}
+
+.slides-shortcuts-group h3 {
+  margin: 0 0 6px;
+  color: #93c5fd;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.slides-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.slides-shortcuts-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.slides-shortcuts-key {
+  display: inline-block;
+  min-width: 58px;
+  padding: 1px 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.slides-shortcuts-row dd {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 760px) {
+  .slides-shortcuts-groups {
+    grid-template-columns: 1fr;
+  }
+
+  .slides-shortcuts-overlay {
+    max-height: 88vh;
+  }
+}
+
+/* 打印主题：只作用于打印层（屏幕上 .slides-print-root 不显示）。
+   - gray：灰度 + 白底，去掉背景色强调（省墨 / 黑白打印机）；
+   - dark：深色纸面 + 高对比文字；幻灯片画布**不加滤镜 / 不反相**，
+     元素自身的颜色保持可读。 */
+@media print {
+  .slides-shortcuts-backdrop {
+    display: none !important;
+  }
+
+  .slides-print-root.slides-print-theme-gray .slide-surface {
+    filter: grayscale(1) contrast(1.06);
+  }
+
+  .slides-print-root.slides-print-theme-gray .slides-print-canvas {
+    background: #ffffff;
+  }
+
+  .slides-print-root.slides-print-theme-gray .slides-print-page,
+  .slides-print-root.slides-print-theme-gray .slides-print-handout-page,
+  .slides-print-root.slides-print-theme-gray .slides-print-notes-page {
+    background: #ffffff;
+  }
+
+  .slides-print-root.slides-print-theme-gray .slides-print-notes,
+  .slides-print-root.slides-print-theme-gray .slides-print-handout-notes,
+  .slides-print-root.slides-print-theme-gray .slides-print-notes-page-notes {
+    color: #111827;
+    border-top-color: #9ca3af;
+  }
+
+  .slides-print-root.slides-print-theme-dark {
+    color: #e5e7eb;
+  }
+
+  .slides-print-root.slides-print-theme-dark .slides-print-canvas {
+    background: #0b0f14;
+  }
+
+  .slides-print-root.slides-print-theme-dark .slides-print-page,
+  .slides-print-root.slides-print-theme-dark .slides-print-handout-page,
+  .slides-print-root.slides-print-theme-dark .slides-print-notes-page {
+    background: #0f141a;
+  }
+
+  .slides-print-root.slides-print-theme-dark .slides-print-notes,
+  .slides-print-root.slides-print-theme-dark .slides-print-handout-notes,
+  .slides-print-root.slides-print-theme-dark .slides-print-notes-page-notes {
+    color: #e5e7eb;
+    border-top-color: #374151;
+  }
+
+  .slides-print-root.slides-print-theme-dark .slides-print-notes-label,
+  .slides-print-root.slides-print-theme-dark .slides-print-page-number {
+    color: #9ca3af;
+  }
+}
+
+
+
+

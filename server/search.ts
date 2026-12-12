@@ -1,5 +1,6 @@
 import type { EventRecord, EventStatus, Task } from "./types.js";
 import type { Store } from "./store.js";
+import type { OfficeAppId } from "./apps/types.js";
 
 export interface SearchMessage {
   id: string;
@@ -10,11 +11,73 @@ export interface SearchMessage {
   createdAt: string;
 }
 
+/**
+ * One online document / sheet / deck surfaced by the global search box.
+ *
+ * The row is deliberately a lean projection of the suite's `OfficeSearchHit`:
+ * the top-bar search only needs enough to render a result and route to the
+ * editor (`app` + `id`), not the full office item (revision, meta, folder…).
+ * `trashed` is pinned to `false` because every app search hook only returns
+ * live content; the field makes that contract explicit for clients.
+ */
+export interface SearchOfficeHit {
+  app: OfficeAppId;
+  id: string;
+  title: string;
+  icon: string;
+  preview?: string;
+  snippet?: string;
+  updatedAt: string;
+  starred: boolean;
+  trashed: false;
+}
+
 export interface SearchResults {
   query: string;
   tasks: Task[];
   events: EventRecord[];
   messages: SearchMessage[];
+  /**
+   * Office-suite hits. Optional for backward compatibility: a caller that does
+   * not inject an office searcher keeps the pre-v0.27 response shape, while
+   * `/api/search` always fills it (possibly with an empty array).
+   */
+  office?: SearchOfficeHit[];
+}
+
+/** Bound on the office block in the global search response. */
+export const DEFAULT_OFFICE_SEARCH_LIMIT = 8;
+
+/**
+ * A lookup injected by the HTTP layer. `search.ts` deliberately does not import
+ * the office suite (or its SQLite database): the route owns that wiring, so the
+ * control-plane search stays free of office side effects when it is called
+ * directly from tests or other modules.
+ */
+export type SearchOfficeSource = (query: string, limit: number) => SearchOfficeHit[];
+
+export interface SearchAllOptions {
+  /** Injected office-suite lookup; when omitted `office` is not present in the result. */
+  office?: SearchOfficeSource;
+  /** Max office hits (clamped to 1..20, default 8). */
+  officeLimit?: number;
+}
+
+function clampOfficeLimit(limit: number | undefined): number {
+  return Number.isFinite(limit) && typeof limit === "number" && limit > 0
+    ? Math.min(20, Math.max(1, Math.floor(limit)))
+    : DEFAULT_OFFICE_SEARCH_LIMIT;
+}
+
+/** Run the injected office lookup; a broken office layer must never fail search. */
+function safeOfficeHits(options: SearchAllOptions, query: string, limit: number): SearchOfficeHit[] {
+  if (!options.office) return [];
+  try {
+    const hits = options.office(query, limit);
+    return Array.isArray(hits) ? hits : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -47,10 +110,23 @@ interface SearchEventRow {
  * skip reason) and the inbox (title/abstract). Bounded and side-effect free.
  * All three queries escape LIKE metacharacters: searching `%` used to return
  * every row in every store.
+ *
+ * `options.office` optionally adds the office-suite block (v0.27.0); without it
+ * the returned shape is byte-for-byte the legacy one (existing callers and
+ * tests depend on that).
  */
-export function searchAll(store: Store, rawQuery: string, limit = 15): SearchResults {
+export function searchAll(
+  store: Store,
+  rawQuery: string,
+  limit = 15,
+  options: SearchAllOptions = {},
+): SearchResults {
   const query = rawQuery.trim().slice(0, 100);
-  if (!query) return { query: "", tasks: [], events: [], messages: [] };
+  if (!query) {
+    return options.office
+      ? { query: "", tasks: [], events: [], messages: [], office: [] }
+      : { query: "", tasks: [], events: [], messages: [] };
+  }
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(100, Math.max(1, Math.floor(limit))) : 15;
   const pattern = likePattern(query);
   const messages = store.db.all<SearchMessage>(
@@ -100,7 +176,7 @@ export function searchAll(store: Store, rawQuery: string, limit = 15): SearchRes
     pattern,
     safeLimit,
   );
-  return {
+  const results: SearchResults = {
     query,
     tasks: taskRows.map((row) => store.getTask(row.id)).filter((task): task is Task => Boolean(task)),
     events: eventRows.map((row) => ({
@@ -117,4 +193,6 @@ export function searchAll(store: Store, rawQuery: string, limit = 15): SearchRes
     })),
     messages,
   };
+  if (options.office) results.office = safeOfficeHits(options, query, clampOfficeLimit(options.officeLimit));
+  return results;
 }

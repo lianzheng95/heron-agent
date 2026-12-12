@@ -1,6 +1,7 @@
 import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
+import { activityKindLabel, listActivities, type ActivityEntry } from "./activity-journal.js";
 
 export interface WeeklyItem {
   id: string;
@@ -58,6 +59,8 @@ export interface WeeklyReport {
   cancelled: number;
   bookmarked: number;
   monitorCount: number;
+  activityCount: number;
+  activities: ActivityEntry[];
   costUsd: number;
   groups: WeeklyMonitorGroup[];
   /** Done/cancelled split by source kind (arXiv / RSS / alerts…). */
@@ -113,6 +116,15 @@ export function sourceLabel(type: string, name: string): string {
   if (type === "webpage_diff") return "网页变更";
   if (type === "wechat") return "微信归档";
   if (type === "alipay") return "支付宝账单";
+  if (type === "rail12306") return "铁路 12306";
+  if (type === "flight_hotel") return "机票 / 酒店";
+  if (type === "meituan") return "美团外卖";
+  if (type === "dianping") return "大众点评";
+  if (type === "jd") return "京东";
+  if (type === "taobao") return "淘宝";
+  if (type === "boss") return "BOSS直聘";
+  if (type === "maimai") return "脉脉";
+  if (type === "jobs_feed") return "公开职位源";
   if (type === "digest") return "摘要";
   if (["webhook", "feishu", "slack", "email", "wecom", "dingtalk", "ruliu"].includes(type)) return "告警 / 推送";
   return name;
@@ -370,12 +382,18 @@ export function buildWeeklyReport(
     },
   );
 
+  const activities = listActivities(store, {
+    startIso: start.toISOString(),
+    endIso: end.toISOString(),
+    limit: 120,
+  });
+
   const startDay = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
   const endDay = new Date(end.getTime() - 86_400_000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
   const lines = [
     `# 周报 · ${startDay} – ${endDay}`,
     "",
-    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 关注任务 ${ordered.length} 个${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`,
+    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 关注任务 ${ordered.length} 个 · 个人工作足迹 ${activities.length} 条${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`,
     "",
     `> 趋势：${trend}`,
     "",
@@ -383,7 +401,15 @@ export function buildWeeklyReport(
       ? [`**按来源**：${sources.map((source) => `${source.label} 完成 ${source.done}${source.cancelled ? ` · 跳过 ${source.cancelled}` : ""}`).join(" ｜ ")}`, ""]
       : []),
   ];
-  if (!rows.length) lines.push("这一周没有结果。", "");
+  if (!rows.length && !activities.length) lines.push("这一周没有结果或工作足迹。", "");
+  if (activities.length > 0) {
+    lines.push(`## 本周个人工作足迹（${activities.length} 条）`, "");
+    for (const act of activities.slice(0, 25)) {
+      const dayTag = localDay(act.occurredAt);
+      lines.push(`- \`${dayTag}\` [${activityKindLabel(act.kind)} · ${act.source}] **${act.title}**${act.summary ? ` — ${act.summary.slice(0, 100)}` : ""}`);
+    }
+    lines.push("");
+  }
   for (const group of ordered) {
     lines.push(`## ${group.name}（完成 ${group.done} · 跳过 ${group.cancelled}）`, "");
     for (const item of group.items.slice(0, 5)) {
@@ -401,6 +427,8 @@ export function buildWeeklyReport(
     cancelled,
     bookmarked,
     monitorCount: ordered.length,
+    activityCount: activities.length,
+    activities,
     costUsd: Number(costUsd.toFixed(6)),
     groups: ordered,
     sources,

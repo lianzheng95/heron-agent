@@ -1,20 +1,76 @@
 import type { Monitor, MonitorOutput, Source, SourceType, VolumePolicy } from "./types.js";
 import type { Store } from "./store.js";
 
+export interface TemplateSourceSpec {
+  type: SourceType;
+  name: string;
+  query?: string;
+  url?: string;
+}
+
 export interface MonitorTemplate {
   id: string;
   title: string;
   description: string;
   tags: string[];
   intent: string;
-  source: { type: SourceType; name: string; query?: string; url?: string };
+  source: TemplateSourceSpec;
+  /** Optional multi-source bundle (e.g. 7 AI Labs pack), created strictly on demand when applied. */
+  sources?: TemplateSourceSpec[];
   volume: VolumePolicy;
   output: MonitorOutput;
   tools?: string[];
 }
 
-/** Curated starting points: "one click, it starts watching". */
+/** Curated starting points: "one click, it starts watching" — strictly on-demand, zero background polling until activated. */
 export const TEMPLATES: MonitorTemplate[] = [
+  {
+    id: "ai-frontier-labs",
+    title: "AI 七大实验室前沿追踪",
+    description:
+      "按需一键订阅 Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed 与 Hugging Face 官方博客，提炼硬核技术发布与实测影响。",
+    tags: ["AI前沿", "七大实验室", "官方博客"],
+    intent:
+      "聚焦七大 AI 实验室（Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed、Hugging Face）的一手模型发布、工程博客、研究论文与 API 重大更新；每条用中文给出「发布了什么 / 核心技术突破 / 对开发者的实操影响 / 原文链接」，纯招聘或活动预告直接跳过。",
+    source: {
+      type: "rss",
+      name: "OpenAI 官方博客",
+      url: "https://openai.com/news/rss.xml",
+    },
+    sources: [
+      { type: "rss", name: "OpenAI 官方博客", url: "https://openai.com/news/rss.xml" },
+      { type: "rss", name: "Google DeepMind 博客", url: "https://deepmind.google/discover/blog/rss.xml" },
+      { type: "rss", name: "Hugging Face 官方博客", url: "https://huggingface.co/blog/feed.xml" },
+      { type: "rss", name: "Qwen 通义千问官方博客", url: "https://qwenlm.github.io/blog/index.xml" },
+      { type: "webpage_diff", name: "Anthropic News & Engineering", url: "https://www.anthropic.com/news" },
+      { type: "webpage_diff", name: "DeepSeek 官方更新日志", url: "https://api-docs.deepseek.com/updates" },
+      { type: "webpage_diff", name: "ByteDance Seed 研究博客", url: "https://seed.bytedance.com/en/blog" },
+    ],
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 6, maxTasksPerDay: 24 },
+    output: { channel: "local", notify: "always" },
+    tools: ["web_fetch", "citations_lookup", "github_search_code"],
+  },
+  {
+    id: "ai-wechat-media",
+    title: "中文 AI 核心媒体与公众号精选",
+    description:
+      "聚合机器之心、量子位等头部中文 AI 媒体更新，并支持在工作台随时追加 WeWe-RSS / RSSHub 微信公众号订阅源（如新智源、PaperWeekly）。",
+    tags: ["公众号", "机器之心", "量子位", "中文AI"],
+    intent:
+      "筛选机器之心、量子位等中文 AI 媒体及用户订阅的微信公众号中真正有信息增量的重磅技术解读、开源项目、大厂发布与深度评测；去除软文、标题党和重复转载，用中文给出 3 条核心看点与原始出处。",
+    source: {
+      type: "rss",
+      name: "机器之心",
+      url: "https://www.jiqizhixin.com/rss",
+    },
+    sources: [
+      { type: "rss", name: "机器之心", url: "https://www.jiqizhixin.com/rss" },
+      { type: "rss", name: "量子位 QbitAI", url: "https://www.qbitai.com/feed" },
+    ],
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
+    output: { channel: "local", notify: "always" },
+    tools: ["web_fetch"],
+  },
   {
     id: "agent-papers",
     title: "Agent 论文速读",
@@ -64,7 +120,7 @@ export const TEMPLATES: MonitorTemplate[] = [
     description: "关注 OpenAI 博客更新，产品与研究发布都会读，写 200 字中文要点。",
     tags: ["RSS", "博客", "模型"],
     intent: "OpenAI 博客有新文章时，用中文说明发布了什么、对开发者有什么影响；纯招聘或活动通知可跳过。",
-    source: { type: "rss", name: "OpenAI Blog", url: "https://openai.com/blog/rss.xml" },
+    source: { type: "rss", name: "OpenAI Blog", url: "https://openai.com/news/rss.xml" },
     volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 10 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
@@ -105,28 +161,40 @@ export function templateById(id: string): MonitorTemplate | undefined {
  * Create the template's source (reusing an identical one) and its monitor.
  * No model call is involved: templates are plain data.
  */
-export function applyTemplate(store: Store, id: string): { monitor: Monitor; source: Source } {
+export function applyTemplate(store: Store, id: string): { monitor: Monitor; source: Source; sources: Source[] } {
   const template = templateById(id);
   if (!template) throw new Error("模板不存在");
 
-  const existing = store
-    .listSources()
-    .find((source) => source.type === template.source.type && source.name === template.source.name);
-  const source =
-    existing ??
-    store.addSource({
-      name: template.source.name,
-      type: template.source.type,
-      config: {
-        ...(template.source.query ? { query: template.source.query } : {}),
-        ...(template.source.url ? { url: template.source.url } : {}),
-      },
-    });
+  const specs = template.sources?.length ? template.sources : [template.source];
+  const existingSources = store.listSources();
+  const createdOrReused: Source[] = [];
+
+  for (const spec of specs) {
+    const existing = existingSources.find(
+      (s) =>
+        s.type === spec.type &&
+        (s.name === spec.name || (spec.url && String(s.config?.url ?? "") === spec.url)),
+    );
+    if (existing) {
+      createdOrReused.push(existing);
+    } else {
+      const added = store.addSource({
+        name: spec.name,
+        type: spec.type,
+        config: {
+          ...(spec.query ? { query: spec.query } : {}),
+          ...(spec.url ? { url: spec.url } : {}),
+        },
+      });
+      existingSources.push(added);
+      createdOrReused.push(added);
+    }
+  }
 
   const monitor = store.addMonitor({
     name: template.title,
     intent: template.intent,
-    sourceIds: [source.id],
+    sourceIds: createdOrReused.map((s) => s.id),
     volume: template.volume,
     output: template.output,
     tools: template.tools,
@@ -134,5 +202,5 @@ export function applyTemplate(store: Store, id: string): { monitor: Monitor; sou
     intentSource: "template",
     provenanceTags: [`template:${template.id}`],
   });
-  return { monitor, source };
+  return { monitor, source: createdOrReused[0], sources: createdOrReused };
 }

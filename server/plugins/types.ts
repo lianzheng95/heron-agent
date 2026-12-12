@@ -120,6 +120,8 @@ export interface PluginManifest {
   defaultEnabled: boolean;
   /** Core plugins cannot be disabled — the agent would stop working. */
   locked?: boolean;
+  /** True when loaded dynamically from `<DATA_DIR>/custom-plugins/`. */
+  dynamic?: boolean;
   /** Why the user might want this plugin. One sentence. */
   value?: string;
   /** What must be configured before it can run. */
@@ -142,6 +144,11 @@ export interface PluginManifest {
   chatHint?: string;
   /** Optional connection test shown in the plugin card. */
   test?: (context: PluginToolContext) => Promise<PluginTestResult>;
+  /** Optional outbound delivery adapter when this plugin is chosen as an Automation output channel. */
+  deliver?: (
+    context: PluginToolContext,
+    message: { target?: string; title: string; body: string; replyTo?: string },
+  ) => Promise<void>;
   /**
    * Always-on hook, called once per scheduler tick when the plugin is enabled.
    * The plugin decides its own cadence and returns quickly.
@@ -178,6 +185,7 @@ export interface PluginView {
   setupHint?: string;
   defaultEnabled: boolean;
   locked: boolean;
+  dynamic?: boolean;
   enabled: boolean;
   /** True when every required field has a value. */
   configured: boolean;

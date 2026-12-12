@@ -1,6 +1,7 @@
 import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
+import { activityKindLabel, journalFileForDate, listActivities, type ActivityEntry } from "./activity-journal.js";
 
 export interface DigestItem {
   id: string;
@@ -28,7 +29,10 @@ export interface Digest {
   cancelled: number;
   bookmarked: number;
   monitorCount: number;
+  activityCount: number;
+  journalPath: string;
   items: DigestItem[];
+  activities: ActivityEntry[];
   markdown: string;
 }
 
@@ -134,15 +138,27 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
     byMonitor.set(key, bucket);
   }
 
-  const dayLabel = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" });
+  const activities = listActivities(store, { date, limit: 60 });
+  const journalPath = journalFileForDate(store, date);
+
+  const dayLabel = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: longWeekday() });
   const lines = [
     `# 今日摘要 · ${dayLabel}`,
     "",
-    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 涉及 ${byMonitor.size} 个关注任务${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}`,
+    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 涉及 ${byMonitor.size} 个关注任务 · 个人工作足迹 ${activities.length} 条${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}`,
     "",
   ];
-  if (!items.length) {
-    lines.push("今天还没有结果。任务在后台跑着，有新内容会出现在这里。", "");
+  if (!items.length && !activities.length) {
+    lines.push("今天还没有结果或工作足迹。任务与动态感知在后台运行中，有新内容会自动出现在这里。", "");
+  }
+  if (activities.length > 0) {
+    lines.push("## 个人工作足迹（飞书文档 / 协同 / 工作区）", "");
+    for (const act of activities) {
+      const time = new Date(act.occurredAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+      const tail = act.summary ? ` — ${firstSentence(act.summary, 110)}` : "";
+      lines.push(`- \`${time}\` [${activityKindLabel(act.kind)} · ${act.source}] **${act.title}**${tail}`);
+    }
+    lines.push("");
   }
   for (const [monitor, bucket] of byMonitor) {
     lines.push(`## ${monitor}`, "");
@@ -161,7 +177,14 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
     cancelled,
     bookmarked,
     monitorCount: byMonitor.size,
+    activityCount: activities.length,
+    journalPath,
     items,
+    activities,
     markdown: `${lines.join("\n").trimEnd()}\n`,
   };
+}
+
+function longWeekday(): "long" {
+  return "long";
 }

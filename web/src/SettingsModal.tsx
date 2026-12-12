@@ -1,727 +1,116 @@
 import { useEffect, useRef, useState } from "react";
-import type { Bootstrap, MemoryDoc, MemoryEntry, ProfileProbeStatus } from "./types";
 import {
-  cancelFeishuVerification,
-  deleteMemoryEntry,
-  diagnoseFeishu,
+  activateApiConnection,
+  deleteApiConnection,
+  discoverOllamaModels,
   exportIdentity,
-  getFeishuChats,
-  getMemory,
   importIdentity,
-  pollFeishu,
-  saveFeishuConfig,
+  runBackup,
+  saveApiConnection,
   saveOwner,
   saveSettings,
-  startFeishuVerification,
-  testFeishu,
-  unbindOwnerIdentity,
-  updateMemoryEntry,
+  updateControls,
   updateProfileProbeConfig,
 } from "./api";
+import { relativeTime } from "./shared/format";
+import type { ApiConnectionView, Bootstrap, CustomProviderConfig, ProfileProbeStatus } from "./types";
+import { WorkspacePickerBar } from "./WorkspacePickerBar";
+import { PetAvatarStudio } from "./PetAvatarStudio";
 
-function relativeTime(iso?: string): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const diff = Date.now() - date.getTime();
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-}
-
-function CloseIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  );
-}
-/**
- * "我的资料": everything the agent believes about its owner, editable.
- *
- * The interview records as it goes; this is the review surface. It reads the
- * same USER.md the prompts use, so editing here changes behaviour on the next
- * turn — and each change is versioned by the memory layer.
- */
-function ProfileEditor({ refresh, reloadKey = 0 }: { refresh: () => void; reloadKey?: number }) {
-  const [memory, setMemory] = useState<MemoryDoc | null>(null);
-  const [editing, setEditing] = useState<{ dimension: string; line: number; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const load = async () => {
-    try {
-      setMemory(await getMemory());
-      setError("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  useEffect(() => {
-    void load();
-  }, [reloadKey]);
-
-  const save = async () => {
-    if (!editing || !editing.text.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      await updateMemoryEntry(editing.dimension, editing.line, editing.text.trim());
-      setEditing(null);
-      await load();
-      refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (entry: MemoryEntry) => {
-    setBusy(true);
-    setError("");
-    try {
-      await deleteMemoryEntry(entry.dimension, entry.line);
-      await load();
-      refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="settings-block" id="profile-settings">
-      <div className="settings-block-head">
-        <strong>我的资料</strong>
-        <small>Heron 记下的、关于你的事。改完下一条消息就生效；也可以在对话里说「记一下……」。</small>
-      </div>
-      {!memory && <div className="settings-note">读取中…</div>}
-      {memory?.entries.length === 0 && <div className="settings-note">还没有任何记录。</div>}
-      {memory?.dimensions.map((dimension) => {
-        const entries = (memory.entries ?? []).filter((entry) => entry.dimension === dimension.id);
-        if (!entries.length) return null;
-        return (
-          <div key={dimension.id} className="settings-subblock">
-            <div className="settings-block-head">
-              <strong>{dimension.title}</strong>
-            </div>
-            {entries.map((entry) => {
-              const isEditing = editing?.dimension === entry.dimension && editing.line === entry.line;
-              return isEditing ? (
-                <div key={`${entry.dimension}:${entry.line}`} className="settings-entry">
-                  <input
-                    value={editing.text}
-                    onChange={(event) => setEditing({ ...editing, text: event.target.value })}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void save();
-                      if (event.key === "Escape") setEditing(null);
-                    }}
-                    autoFocus
-                  />
-                  <div className="settings-actions">
-                    <button className="text-btn" disabled={busy || !editing.text.trim()} onClick={() => void save()}>
-                      保存
-                    </button>
-                    <button className="text-btn" onClick={() => setEditing(null)}>
-                      取消
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div key={`${entry.dimension}:${entry.line}`} className="settings-entry">
-                  <p>{entry.text}</p>
-                  <div className="settings-actions">
-                    <button
-                      className="text-btn"
-                      onClick={() => setEditing({ dimension: entry.dimension, line: entry.line, text: entry.text })}
-                    >
-                      编辑
-                    </button>
-                    <button className="text-btn danger" disabled={busy} onClick={() => void remove(entry)}>
-                      删除
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        );
-      })}
-      {error && <div className="config-error" role="alert">{error}</div>}
-    </section>
-  );
-}
-
-/** The agent has to know who it works for; this is the one place that says so. */
-/**
- * Heron-level identity: what to call the owner and their timezone.
- *
- * App-specific names (what Feishu shows, how to prove that account is theirs)
- * live in that app's own block — this one deliberately says nothing about Feishu
- * so the two sections cannot restate each other.
- */
-function OwnerSettings({
-  bootstrap,
-  refresh,
-  onProfileChanged,
-}: {
-  bootstrap: Bootstrap;
-  refresh: () => void;
-  onProfileChanged?: () => void;
-}) {
-  const owner = bootstrap.settings.owner;
-  const account = bootstrap.settings.account;
-  const [name, setName] = useState(owner?.name ?? "");
-  const [timezone, setTimezone] = useState(owner?.timezone ?? "");
-  const [busy, setBusy] = useState<"" | "save" | "card" | "unbind">("");
-  const [note, setNote] = useState("");
-  const [error, setError] = useState("");
-
-  const save = async () => {
-    setBusy("save");
-    setError("");
-    try {
-      await saveOwner({ name: name.trim(), timezone: timezone.trim() });
-      setNote("已保存，之后的对话和任务都会按这个来。");
-      refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const exportCard = async () => {
-    setBusy("card");
-    setError("");
-    try {
-      const card = await exportIdentity();
-      const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
-      const href = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = href;
-      anchor.download = `heron-identity-${card.account.username}.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(href);
-      setNote("身份卡已导出（不含 API Key 与应用 Secret）。");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const importCard = async (file: File) => {
-    setBusy("card");
-    setError("");
-    try {
-      const card = JSON.parse(await file.text()) as unknown;
-      const imported = await importIdentity(card, true);
-      setName(imported.name ?? "");
-      setTimezone(imported.timezone ?? "");
-      setNote("身份卡已导入：称呼、时区、绑定与画像都已覆盖。");
-      onProfileChanged?.();
-      refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const removeBinding = async (kind: Parameters<typeof unbindOwnerIdentity>[0], id: string) => {
-    if (busy) return;
-    setBusy("unbind");
-    setError("");
-    try {
-      await unbindOwnerIdentity(kind, id);
-      setNote("已移除该外部身份绑定。");
-      refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const bindings = owner?.bindings ?? [];
-
-  return (
-    <section className="settings-block" id="owner-settings">
-      <div className="settings-block-head">
-        <strong>我是谁</strong>
-        <small>Heron 层面的身份。飞书里的名字和验证在下面「飞书 / Lark」里。</small>
-      </div>
-
-      <div className="settings-row">
-        <label htmlFor="owner-name">称呼</label>
-        <input id="owner-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 老王" autoComplete="off" />
-      </div>
-      <div className="settings-row">
-        <label htmlFor="owner-timezone">时区</label>
-        <input
-          id="owner-timezone"
-          value={timezone}
-          onChange={(event) => setTimezone(event.target.value)}
-          placeholder="Asia/Shanghai（可留空，按本机时区）"
-          autoComplete="off"
-        />
-      </div>
-      <div className="settings-row">
-        <label>本地账号</label>
-        <span className="settings-value">
-          {account ? `${account.username} · ${account.userId.slice(0, 12)}…` : "本地账号"}
-        </span>
-      </div>
-      <div className="settings-row">
-        <label>已绑定</label>
-        <div className="settings-chips">
-          {bindings.length === 0 && <span className="settings-note">还没有绑定外部身份</span>}
-          {bindings.map((binding) => (
-            <span key={`${binding.kind}:${binding.id}`} className="settings-chip">
-              {binding.kind === "feishu" ? "飞书" : binding.kind === "email" ? "邮箱" : binding.kind}·
-              {binding.displayName || binding.label || binding.id}
-              <em>{binding.verified ? "已验证" : "未验证"}</em>
-              <button
-                className="text-btn"
-                disabled={busy !== ""}
-                onClick={() => void removeBinding(binding.kind, binding.id)}
-              >
-                移除
-              </button>
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div className="settings-actions">
-        <button className="primary-btn" disabled={busy !== ""} onClick={() => void save()}>
-          {busy === "save" ? "保存中…" : "保存"}
-        </button>
-        <button className="secondary-btn" disabled={busy !== ""} onClick={() => void exportCard()}>
-          导出身份卡
-        </button>
-        <label className="secondary-btn settings-file">
-            导入身份卡
-          <input
-            type="file"
-            accept="application/json"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void importCard(file);
-              event.target.value = "";
-            }}
-          />
-        </label>
-      </div>
-      {note && <div className="settings-note">{note}</div>}
-      {error && <div className="config-error" role="alert">{error}</div>}
-    </section>
-  );
-}
-
-/** Feishu is configured once and then runs as a standing capability. */
-/**
- * Feishu connection + this person's Feishu identity, in one block.
- *
- * Credentials configure the app; the sub-block below binds the human behind it
- * (claim, then prove with a code) so Heron knows who "@me" is in a group.
- */
-function FeishuSettings({ bootstrap, refresh }: { bootstrap: Bootstrap; refresh: () => void }) {
-  const status = bootstrap.settings.feishu;
-  const owner = bootstrap.settings.owner;
-  const recent = bootstrap.settings.recentSender;
-  const pending = bootstrap.settings.pendingVerify;
-  const binding = owner?.bindings?.find((item) => item.kind === "feishu");
-
-  const [appId, setAppId] = useState(status?.appId ?? "");
-  const [secret, setSecret] = useState("");
-  const [chatId, setChatId] = useState(status?.defaultChatId ?? "");
-  const [mode, setMode] = useState<"auto" | "ws" | "poll">(status?.mode ?? "auto");
-  const [chats, setChats] = useState<Array<{ chatId: string; name: string }> | null>(null);
-  const [busy, setBusy] = useState<"save" | "test" | "chats" | "poll" | "diagnose" | "identity" | "">("");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  const run = async (kind: "save" | "test" | "chats" | "poll" | "diagnose" | "identity", work: () => Promise<string>) => {
-    setBusy(kind);
-    setError("");
-    try {
-      setMessage(await work());
-    } catch (err) {
-      setMessage("");
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const transport =
-    status?.transport === "ws"
-      ? status.connected
-        ? "长连接已连接"
-        : "长连接连接中"
-      : status?.transport === "poll"
-        ? `轮询中（${status.chats} 个会话）`
-         : "监听已关闭";
-
-  return (
-    <section className="settings-block" id="feishu-settings">
-      <div className="settings-block-head">
-        <strong>飞书 / Lark</strong>
-        <small>
-          {status?.configured ? `已配置 ${status.appId ?? ""} · ${transport}` : "未配置：填开放平台「凭证与基础信息」里的 App ID / App Secret"}
-        </small>
-      </div>
-
-      <div className="settings-row">
-        <label htmlFor="feishu-app-id">App ID</label>
-        <input id="feishu-app-id" value={appId} onChange={(event) => setAppId(event.target.value)} placeholder="cli_..." autoComplete="off" />
-      </div>
-      <div className="settings-row">
-        <label htmlFor="feishu-secret">App Secret</label>
-        <input
-          id="feishu-secret"
-          type="password"
-          value={secret}
-          onChange={(event) => setSecret(event.target.value)}
-          placeholder={status?.hasSecret ? "已保存；留空则不修改" : "App Secret"}
-          autoComplete="off"
-        />
-      </div>
-      <div className="settings-row">
-        <label htmlFor="feishu-chat">默认会话</label>
-        {chats && chats.length > 0 ? (
-          <select id="feishu-chat" value={chatId} onChange={(event) => setChatId(event.target.value)}>
-            <option value="">不设默认会话</option>
-            {chats.map((chat) => (
-              <option key={chat.chatId} value={chat.chatId}>
-                {chat.name || chat.chatId}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            id="feishu-chat"
-            value={chatId}
-            onChange={(event) => setChatId(event.target.value)}
-            placeholder="oc_...（留空则用第一个会话）"
-            autoComplete="off"
-          />
-        )}
-      </div>
-      <div className="settings-row">
-        <label htmlFor="feishu-mode">事件传输</label>
-        <select id="feishu-mode" value={mode} onChange={(event) => setMode(event.target.value as "auto" | "ws" | "poll")}>
-          <option value="auto">自动（优先长连接，失败回退轮询）</option>
-          <option value="ws">只用长连接</option>
-          <option value="poll">只用轮询</option>
-        </select>
-      </div>
-
-      <div className="settings-actions">
-        <button
-          className="primary-btn"
-          disabled={busy !== ""}
-          onClick={() =>
-            run("save", async () => {
-              const saved = await saveFeishuConfig({
-                appId: appId.trim(),
-                defaultChatId: chatId.trim(),
-                mode,
-                ...(secret.trim() ? { appSecret: secret.trim() } : {}),
-              });
-              setSecret("");
-              refresh();
-              return saved.configured ? "已保存，监听立即生效。" : "已保存；还需要 App ID 和 App Secret 才能连上。";
-            })
-          }
-        >
-          {busy === "save" ? "保存中…" : "保存配置"}
-        </button>
-        <button
-          className="secondary-btn"
-          disabled={busy !== ""}
-          onClick={() =>
-            run("test", async () => {
-              const result = await testFeishu();
-              return result.ok
-                 ? `连通：机器人「${result.bot ?? "?"}」，可见 ${result.chats ?? 0} 个会话。`
-                 : `连接失败：${result.error ?? "未知错误"}`;
-            })
-          }
-        >
-          {busy === "test" ? "测试中…" : "测试连接"}
-        </button>
-        <button
-          className="secondary-btn"
-          disabled={busy !== ""}
-          onClick={() =>
-            run("diagnose", async () => {
-              const diagnosis = await diagnoseFeishu();
-              return diagnosis.canReadMessages
-                 ? `权限正常：机器人「${diagnosis.bot ?? "?"}」可以读消息（${diagnosis.chats} 个会话）。`
-                 : `权限不足：${diagnosis.error ?? diagnosis.hint ?? "读不到消息"}`;
-            })
-          }
-        >
-          {busy === "diagnose" ? "检查中…" : "检查权限"}
-        </button>
-        <button
-          className="secondary-btn"
-          disabled={busy !== ""}
-          onClick={() =>
-            run("chats", async () => {
-              const list = await getFeishuChats();
-              setChats(list);
-              return list.length ? `读到 ${list.length} 个会话，选一个作为默认。` : "机器人还不在任何会话里。";
-            })
-          }
-        >
-          {busy === "chats" ? "读取中…" : "读取会话"}
-        </button>
-        <button
-          className="secondary-btn"
-          disabled={busy !== ""}
-          onClick={() =>
-            run("poll", async () => {
-              const result = await pollFeishu();
-              refresh();
-              return `已拉取 ${result.chats} 个会话，新增 ${result.newMessages} 条消息。`;
-            })
-          }
-        >
-          {busy === "poll" ? "拉取中…" : "立即拉取"}
-        </button>
-      </div>
-      {message && <div className="settings-note">{message}</div>}
-      {error && <div className="config-error" role="alert">{error}</div>}
-      {status?.lastError && <div className="settings-note">最近错误：{status.lastError}</div>}
-
-      <div className="settings-subblock">
-        <div className="settings-block-head">
-          <strong>我的飞书身份</strong>
-          <small>绑定后 Heron 才知道群里哪句话是你说的、谁在 @ 你。</small>
-        </div>
-        <div className="settings-row">
-          <label>当前绑定</label>
-          <span className="settings-value">
-            {binding
-              ? `${binding.displayName || binding.label || binding.id} · ${binding.verified ? "已验证" : "未验证（仅认领）"}`
-              : "未绑定"}
-          </span>
-        </div>
-        {pending ? (
-          <div className="settings-row">
-            <label>验证码</label>
-            <div className="settings-verify">
-              <span className="settings-code">{pending.code}</span>
-              <span className="settings-note">在飞书里私聊机器人，把这 6 位数字发过去（10 分钟内有效）</span>
-              <button
-                className="text-btn"
-                onClick={async () => {
-                  await cancelFeishuVerification();
-                  refresh();
-                }}
-              >
-                取消验证
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="settings-actions">
-            {recent?.openId && !binding && (
-              <button
-                className="secondary-btn"
-                disabled={busy !== ""}
-                onClick={() =>
-                  run("identity", async () => {
-                    await saveOwner({ feishuOpenId: recent.openId, displayName: recent.name });
-                    refresh();
-                    return `已认领「${recent.name ?? recent.openId}」，建议再点「验证飞书身份」确认是你本人。`;
-                  })
-                }
-              >
-                {busy === "identity" ? "认领中…" : `认领最近发言人（${recent.name ?? "未知"}）`}
-              </button>
-            )}
-            <button
-              className="secondary-btn"
-              disabled={busy !== ""}
-              onClick={() =>
-                run("identity", async () => {
-                  const created = await startFeishuVerification();
-                  refresh();
-                  return `验证码 ${created.code} 已生成，10 分钟内有效。`;
-                })
-              }
-            >
-              验证飞书身份
-            </button>
-          </div>
-        )}
-        {binding && (
-          <button
-            className="text-btn danger"
-            disabled={busy !== ""}
-            onClick={() =>
-              void run("identity", async () => {
-                await unbindOwnerIdentity("feishu", binding.id);
-                refresh();
-                return "已解除飞书身份绑定。";
-              })
-            }
-          >
-            解除飞书绑定
-          </button>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/**
- * "定时询问": every K user turns Heron asks one multiple-choice question about
- * the owner and folds the answer into 我的资料. The switch lives here so the
- * in-chat 关闭询问 button always has a documented way back.
- */
 function ProfileProbeSettings({ status, refresh }: { status?: ProfileProbeStatus; refresh: () => void }) {
-  const enabled = status?.enabled ?? true;
+  const enabled = status?.enabled !== false;
   const currentK = status?.everyK ?? 5;
   const [enabledDraft, setEnabledDraft] = useState(enabled);
   const [kDraft, setKDraft] = useState(String(currentK));
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
-  const [error, setError] = useState("");
 
   useEffect(() => {
     setEnabledDraft(enabled);
     setKDraft(String(currentK));
   }, [enabled, currentK]);
 
-  const save = async (patch: { enabled?: boolean; everyK?: number }, message: string) => {
+  const save = async (patch: { enabled?: boolean; everyK?: number }, msg: string) => {
     setBusy(true);
-    setError("");
-    setNote("");
     try {
       await updateProfileProbeConfig(patch);
-      setNote(message);
+      setNote(msg);
       refresh();
-    } catch (err) {
-      setEnabledDraft(enabled);
-      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const parsedK = Number(kDraft);
-  const kValid = Number.isInteger(parsedK) && parsedK >= 2 && parsedK <= 50;
-  const kDirty = kValid && parsedK !== currentK;
-
   return (
-    <section className="settings-block" id="profile-probe-settings">
+    <section className="settings-block">
       <div className="settings-block-head">
-        <strong>画像询问</strong>
-        <small>每隔 K 轮对话问一个关于你的选择题，用来完善用户画像。答案只写进「我的资料」，也可以随时关掉。</small>
+        <strong>对话渐进画像询问（Profile Probe）</strong>
+        <small>每隔 K 轮对话附带一个轻量三选一问题完善你的偏好；完整长期画像与四层记忆在「双引擎自进化 → 四层记忆与个人画像」中集中维护。</small>
       </div>
       <div className="settings-row">
-        <label>启用</label>
+        <label>启用询问</label>
         <div className="settings-actions">
           <button
             type="button"
             className={`toggle ${enabledDraft ? "on" : ""}`}
             aria-pressed={enabledDraft}
-            aria-label={enabledDraft ? "关闭画像询问" : "开启画像询问"}
             disabled={busy}
             onClick={() => {
               const next = !enabledDraft;
               setEnabledDraft(next);
-              void save({ enabled: next }, next ? "已开启画像询问。" : "已关闭画像询问，之后可随时重新开启。");
+              void save({ enabled: next }, next ? "已开启渐进询问" : "已关闭渐进询问");
             }}
           >
             <span />
           </button>
-          <span className="settings-value">
-            {enabledDraft ? "开启：合适的时候会问一个选择题" : "关闭：对话里不再出现询问"}
-          </span>
-          {!enabledDraft && (
-            <button
-              className="secondary-btn"
-              disabled={busy}
-              onClick={() => {
-                setEnabledDraft(true);
-                void save({ enabled: true }, "已重新开启画像询问。");
-              }}
-            >
-              重新开启
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="settings-row">
-        <label htmlFor="profile-probe-k">间隔 K</label>
-        <div className="settings-actions">
           <input
-            id="profile-probe-k"
             type="number"
             min={2}
             max={50}
             value={kDraft}
-            onChange={(event) => setKDraft(event.target.value)}
+            style={{ width: 80 }}
             disabled={busy || !enabledDraft}
-            style={{ width: 88 }}
+            onChange={(e) => setKDraft(e.target.value)}
           />
-          <span className="settings-note">每隔 K 轮对话问一个关于你的选择题，用来完善用户画像（2–50，默认 5）。</span>
-          {!kValid && kDraft.trim() !== "" && <span className="settings-note">K 需为 2–50 的整数。</span>}
-          {kDirty && (
+          <span className="settings-note">轮 / 次</span>
+          {Number(kDraft) !== currentK && Number(kDraft) >= 2 && (
             <button
-              className="secondary-btn"
-              disabled={busy}
-              onClick={() => void save({ everyK: parsedK }, `已改为每 ${parsedK} 轮询问一次。`)}
+              type="button"
+              className="secondary-btn small"
+              onClick={() => void save({ everyK: Number(kDraft) }, `已改为每 ${kDraft} 轮询问一次`)}
             >
               保存间隔
             </button>
           )}
         </div>
       </div>
-      {status && status.enabled && !status.askable && (
-        <div className="settings-note">
-          当前没有可用模型，暂时无法生成问题{status.disabledReason ? `（${status.disabledReason}）` : ""}。
-        </div>
-      )}
-      {status && !status.enabled && status.disabledReason && (
-        <div className="settings-note">关闭原因：{status.disabledReason}</div>
-      )}
       {status && (
         <div className="settings-note">
-          已回答 {status.answered} · 已跳过 {status.skipped} · 已关闭 {status.dismissed}
-          {status.lastAskedAt ? ` · 上次询问 ${relativeTime(status.lastAskedAt)}` : ""}
-        </div>
-      )}
-      {note && <div className="settings-note">{note}</div>}
-      {error && (
-        <div className="config-error" role="alert">
-          {error}
+          累计回答 {status.answered} · 跳过 {status.skipped}
+          {status.lastAskedAt ? ` · 最近询问 ${relativeTime(status.lastAskedAt)}` : ""}
+          {note ? ` · ${note}` : ""}
         </div>
       )}
     </section>
   );
 }
 
+/** Section index shown on the left of the embedded 「用户配置」 page. */
+const SETTINGS_SECTIONS = [
+  { id: "connections", icon: "🔌", label: "API 连接" },
+  { id: "settings-model", icon: "🧠", label: "模型与路由" },
+  { id: "settings-identity", icon: "🧭", label: "工作区与身份" },
+  { id: "settings-runtime", icon: "🛡️", label: "调度护栏与备份" },
+  { id: "settings-probe", icon: "💬", label: "渐进画像询问" },
+  { id: "settings-pet", icon: "🐦", label: "桌宠形象" },
+] as const;
+
 export function SettingsModal({
   bootstrap,
   username,
   onClose,
-  onLogout,
-  onSwitchAccount,
+  onOpenEvolutionMemory,
+  onOpenWelcomeWizard,
   refresh,
   embedded = false,
   focus,
@@ -729,70 +118,391 @@ export function SettingsModal({
   bootstrap: Bootstrap;
   username: string;
   onClose: () => void;
-  onLogout: () => void;
-  onSwitchAccount: () => void;
+  onLogout?: () => void;
+  onSwitchAccount?: () => void;
+  onOpenEvolutionMemory?: () => void;
+  onOpenWelcomeWizard?: () => void;
   refresh: () => void;
   embedded?: boolean;
-  focus?: "feishu";
+  focus?: string;
 }) {
-  useEffect(() => {
-    if (focus !== "feishu") return;
-    const target = document.getElementById("feishu-settings");
-    target?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [focus]);
-  const [apiKey, setApiKey] = useState("");
-  const [provider, setProvider] = useState(bootstrap.settings.provider);
-  const [model, setModel] = useState(bootstrap.settings.model);
-  const [busy, setBusy] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const [profileVersion, setProfileVersion] = useState(0);
-  const lastSettingsRef = useRef({ provider: bootstrap.settings.provider, model: bootstrap.settings.model });
-  useEffect(() => {
-    const prev = lastSettingsRef.current;
-    if (prev.provider === bootstrap.settings.provider && prev.model === bootstrap.settings.model) return;
-    lastSettingsRef.current = { provider: bootstrap.settings.provider, model: bootstrap.settings.model };
-    setProvider(bootstrap.settings.provider);
-    setModel(bootstrap.settings.model);
-  }, [bootstrap.settings.provider, bootstrap.settings.model]);
-  useEffect(() => {
-    if (embedded) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [embedded, onClose]);
-  const providerInfo =
-    bootstrap.settings.providers.find((item) => item.id === provider) ??
-    bootstrap.settings.providers[0];
-  const isCurrentProvider = provider === bootstrap.settings.provider;
-  const hasSavedKey = isCurrentProvider && bootstrap.settings.hasKey;
+  const [demoMode, setDemoMode] = useState(Boolean(bootstrap.settings.demoMode));
+  const [bgProvider, setBgProvider] = useState(bootstrap.settings.backgroundProvider ?? "");
+  const [bgModel, setBgModel] = useState(bootstrap.settings.backgroundModel ?? "");
+  const [ollamaUrl, setOllamaUrl] = useState(bootstrap.settings.ollamaBaseUrl || "http://127.0.0.1:11434");
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [customProviders, setCustomProviders] = useState<CustomProviderConfig[]>(
+    bootstrap.settings.customProviders ?? [],
+  );
+  const [newCpOpen, setNewCpOpen] = useState(false);
+  const [cpDraft, setCpDraft] = useState({ id: "", label: "", baseUrl: "", apiKey: "", modelsText: "" });
 
-  const save = async () => {
+  // Multi-API registry. Active switches write settings only: the next chat turn
+  // re-reads them, so an in-flight reply is never interrupted.
+  const connections = bootstrap.settings.apiConnections ?? [];
+  const activeConnection =
+    connections.find((item) => item.active) ??
+    connections.find((item) => item.id === bootstrap.settings.activeConnectionId);
+  const [connFormOpen, setConnFormOpen] = useState(false);
+  const [connEditId, setConnEditId] = useState<string | undefined>(undefined);
+  const [connName, setConnName] = useState("");
+  const [connProvider, setConnProvider] = useState("");
+  const [connModel, setConnModel] = useState("");
+  const [connApiKey, setConnApiKey] = useState("");
+  /** "form" | "activate:<id>" | "delete:<id>" | "key:<id>" | "endpoint" */
+  const [connBusy, setConnBusy] = useState<string | null>(null);
+  const [connError, setConnError] = useState("");
+
+  const [defaultWorkspace, setDefaultWorkspace] = useState(bootstrap.settings.defaultWorkspace ?? "");
+  const [ownerName, setOwnerName] = useState(bootstrap.settings.owner?.name ?? "");
+  const [timezone, setTimezone] = useState(bootstrap.settings.owner?.timezone ?? "");
+
+  const [paused, setPaused] = useState(Boolean(bootstrap.settings.paused));
+  const [quietStart, setQuietStart] = useState(bootstrap.settings.quietStart ?? "");
+  const [quietEnd, setQuietEnd] = useState(bootstrap.settings.quietEnd ?? "");
+  const [dailyCostCapUsd, setDailyCostCapUsd] = useState(String(bootstrap.settings.dailyCostCapUsd ?? 0));
+
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [activeSection, setActiveSection] = useState<string>(SETTINGS_SECTIONS[0].id);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const navLockRef = useRef(0);
+
+  // Highlight the section currently at the top of the scrolling body.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!embedded || !body) return;
+    const onScroll = () => {
+      if (Date.now() < navLockRef.current) return;
+      const top = body.getBoundingClientRect().top;
+      let current: string = SETTINGS_SECTIONS[0].id;
+      for (const section of SETTINGS_SECTIONS) {
+        const el = document.getElementById(section.id);
+        if (el && el.getBoundingClientRect().top - top <= 96) current = section.id;
+        else break;
+      }
+      setActiveSection(current);
+    };
+    body.addEventListener("scroll", onScroll, { passive: true });
+    return () => body.removeEventListener("scroll", onScroll);
+  }, [embedded]);
+
+  const jumpToSection = (id: string) => {
+    navLockRef.current = Date.now() + 700;
+    setActiveSection(id);
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const jumpToConnections = () => jumpToSection("connections");
+
+  // Deep-link support: the shell may pass a section id (e.g. the chat API
+  // switcher's "manage connections" entry); scroll there after first render.
+  useEffect(() => {
+    if (!focus) return;
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(focus);
+      if (!target) return;
+      target.scrollIntoView({ block: "start" });
+      if (SETTINGS_SECTIONS.some((section) => section.id === focus)) setActiveSection(focus);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [focus]);
+
+  // bootstrap is the single source of truth after refresh(); keep the local
+  // custom-endpoint list in sync with the server snapshot.
+  useEffect(() => {
+    setCustomProviders(bootstrap.settings.customProviders ?? []);
+  }, [bootstrap.settings.customProviders]);
+
+  const flash = (text: string, error = false) => {
+    setNotice({ text, error });
+    window.setTimeout(() => setNotice(null), 4000);
+  };
+
+  const connProviders = bootstrap.settings.providers;
+  const connProviderInfo = connProviders.find((item) => item.id === connProvider);
+  const connModelOptions =
+    connProvider === "ollama" && ollamaModels.length > 0 ? ollamaModels : connProviderInfo?.models ?? [];
+  const connEditConnection = connEditId ? connections.find((item) => item.id === connEditId) : undefined;
+  const bgProviderInfo = bootstrap.settings.providers.find((item) => item.id === bgProvider);
+
+  const handleProbeOllama = async () => {
     setBusy(true);
-    setSaveError("");
     try {
-      await saveSettings({ apiKey: apiKey.trim() || undefined, provider, model });
-      onClose();
-      refresh();
+      const res = await discoverOllamaModels(ollamaUrl);
+      if (!res.reachable) {
+        flash(`无法连接本地 Ollama（${res.baseUrl}）`, true);
+      } else {
+        setOllamaModels(res.models);
+        flash(`已嗅探到 ${res.models.length} 个本地 Ollama 模型，可在「API 连接」里作为模型候选`);
+      }
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      flash(err instanceof Error ? err.message : "嗅探失败", true);
     } finally {
       setBusy(false);
     }
   };
 
-  const clearSavedKey = async () => {
-    if (busy) return;
-    setBusy(true);
-    setSaveError("");
+  // ----------------------------------------------------- custom endpoints
+
+  const handleAddCustomProvider = async () => {
+    const slug = cpDraft.id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+    const models = cpDraft.modelsText
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!slug || !cpDraft.baseUrl.trim() || models.length === 0) {
+      flash("请填写端点 ID、Base URL 与至少一个模型名称", true);
+      return;
+    }
+    const providerId = slug.startsWith("custom-") ? slug : `custom-${slug}`;
+    const label = cpDraft.label.trim() || slug;
+    // Keys belong to the connection credential store; they are never written
+    // into customProviders (bootstrap exposes that list back to the browser).
+    const next: CustomProviderConfig = {
+      id: providerId,
+      label,
+      baseUrl: cpDraft.baseUrl.trim(),
+      models,
+    };
+    const nextList = [...customProviders.filter((p) => p.id !== providerId), next];
+    const apiKey = cpDraft.apiKey.trim();
+    setConnBusy("endpoint");
+    setConnError("");
     try {
-      await saveSettings({ clearKey: true, provider });
-      setApiKey("");
+      await saveSettings({ customProviders: nextList });
+      setCustomProviders(nextList);
+      await saveApiConnection({
+        name: label,
+        provider: providerId,
+        model: models[0],
+        ...(apiKey ? { apiKey } : {}),
+        makeActive: true,
+      });
+      setCpDraft({ id: "", label: "", baseUrl: "", apiKey: "", modelsText: "" });
+      setNewCpOpen(false);
       refresh();
-      onClose();
+      flash(`已添加自定义端点「${label}」并注册为 API 连接，将在下一轮对话生效`);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : "添加自定义端点失败";
+      setConnError(message);
+      flash(message, true);
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  const handleRemoveCustomProvider = async (cp: CustomProviderConfig) => {
+    const related = connections.filter((connection) => connection.provider === cp.id);
+    const extra = related.length > 0 ? `\n同时会删除使用该端点的 ${related.length} 个 API 连接。` : "";
+    if (!window.confirm(`确定移除自定义端点「${cp.label}」吗？${extra}`)) return;
+    setConnBusy("endpoint");
+    setConnError("");
+    try {
+      const nextList = customProviders.filter((p) => p.id !== cp.id);
+      await saveSettings({ customProviders: nextList });
+      setCustomProviders(nextList);
+      for (const connection of related) {
+        try {
+          await deleteApiConnection(connection.id);
+        } catch {
+          // The endpoint is already gone; a stale connection row is harmless.
+        }
+      }
+      if (connEditId && related.some((connection) => connection.id === connEditId)) closeConnectionForm();
+      refresh();
+      flash(`已移除自定义端点「${cp.label}」`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "移除自定义端点失败";
+      setConnError(message);
+      flash(message, true);
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  // ------------------------------------------------------- API connections
+
+  const openNewConnection = () => {
+    const fallbackProvider =
+      activeConnection && connProviders.some((item) => item.id === activeConnection.provider)
+        ? activeConnection.provider
+        : connProviders[0]?.id ?? bootstrap.settings.provider;
+    const info = connProviders.find((item) => item.id === fallbackProvider);
+    const options = fallbackProvider === "ollama" && ollamaModels.length > 0 ? ollamaModels : info?.models ?? [];
+    setConnEditId(undefined);
+    setConnName("");
+    setConnProvider(fallbackProvider);
+    setConnModel(activeConnection?.provider === fallbackProvider ? activeConnection.model : options[0] ?? "");
+    setConnApiKey("");
+    setConnError("");
+    setConnFormOpen(true);
+  };
+
+  const openEditConnection = (conn: ApiConnectionView) => {
+    setConnEditId(conn.id);
+    setConnName(conn.name);
+    setConnProvider(conn.provider);
+    setConnModel(conn.model);
+    setConnApiKey("");
+    setConnError("");
+    setConnFormOpen(true);
+  };
+
+  const closeConnectionForm = () => {
+    setConnFormOpen(false);
+    setConnEditId(undefined);
+    setConnName("");
+    setConnModel("");
+    setConnApiKey("");
+  };
+
+  const handleConnectionProviderChange = (nextId: string) => {
+    setConnProvider(nextId);
+    const info = connProviders.find((item) => item.id === nextId);
+    const options = nextId === "ollama" && ollamaModels.length > 0 ? ollamaModels : info?.models ?? [];
+    setConnModel(options[0] ?? "");
+  };
+
+  const handleSaveConnection = async () => {
+    const info = connProviders.find((item) => item.id === connProvider);
+    if (!info) {
+      setConnError("请选择服务商");
+      return;
+    }
+    const model = connModel.trim() || info.models[0] || bootstrap.settings.model;
+    if (!model) {
+      setConnError("请填写模型 ID");
+      return;
+    }
+    const apiKey = connApiKey.trim();
+    setConnBusy("form");
+    setConnError("");
+    try {
+      // The Ollama address is a setting, so persist it before the connection
+      // snapshot is built from it.
+      if (
+        connProvider === "ollama" &&
+        ollamaUrl.trim() &&
+        ollamaUrl.trim() !== (bootstrap.settings.ollamaBaseUrl ?? "")
+      ) {
+        await saveSettings({ ollamaBaseUrl: ollamaUrl.trim() });
+      }
+      await saveApiConnection({
+        ...(connEditId ? { id: connEditId } : {}),
+        name: connName.trim() || info.label,
+        provider: info.id,
+        model,
+        ...(apiKey ? { apiKey } : {}),
+        makeActive: true,
+      });
+      closeConnectionForm();
+      refresh();
+      flash("已保存，将在下一轮对话生效");
+    } catch (err) {
+      setConnError(err instanceof Error ? err.message : "保存 API 连接失败");
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  const handleActivateConnection = async (conn: ApiConnectionView) => {
+    if (conn.active || connBusy) return;
+    setConnBusy(`activate:${conn.id}`);
+    setConnError("");
+    try {
+      await activateApiConnection(conn.id);
+      refresh();
+      flash(`已切换，将在下一轮对话生效（当前：${conn.name}）`);
+    } catch (err) {
+      setConnError(err instanceof Error ? err.message : "切换 API 连接失败");
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  const handleDeleteConnection = async (conn: ApiConnectionView) => {
+    const activeNote = conn.active ? "当前连接会顺延到列表中的下一个连接。" : "";
+    if (!window.confirm(`确定删除 API 连接「${conn.name}」吗？删除后需要重新注册才能使用该服务商。${activeNote}`)) return;
+    setConnBusy(`delete:${conn.id}`);
+    setConnError("");
+    try {
+      await deleteApiConnection(conn.id);
+      if (connEditId === conn.id) closeConnectionForm();
+      refresh();
+      flash(`已删除 API 连接「${conn.name}」`);
+    } catch (err) {
+      setConnError(err instanceof Error ? err.message : "删除 API 连接失败");
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  const handleClearConnectionKey = async (conn: ApiConnectionView) => {
+    if (!window.confirm(`确定清除「${conn.name}」已保存的 API Key 吗？`)) return;
+    setConnBusy(`key:${conn.id}`);
+    setConnError("");
+    try {
+      await saveApiConnection({
+        id: conn.id,
+        name: conn.name,
+        provider: conn.provider,
+        model: conn.model,
+        clearKey: true,
+        makeActive: false,
+      });
+      refresh();
+      flash("已清除该连接保存的 API Key");
+    } catch (err) {
+      setConnError(err instanceof Error ? err.message : "清除 API Key 失败");
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  /** Jump to the connection editor for a custom endpoint (creating one if none). */
+  const handleEditCustomEndpoint = (cp: CustomProviderConfig) => {
+    const existing = connections.find((connection) => connection.provider === cp.id);
+    if (existing) {
+      openEditConnection(existing);
+    } else {
+      setConnEditId(undefined);
+      setConnName(cp.label);
+      setConnProvider(cp.id);
+      setConnModel(cp.models[0] ?? "");
+      setConnApiKey("");
+      setConnError("");
+      setConnFormOpen(true);
+    }
+    jumpToConnections();
+  };
+
+  // ------------------------------------------------------------ main save
+
+  const handleSaveMain = async () => {
+    setBusy(true);
+    try {
+      // Provider/model/apiKey now live in the API-connections registry above.
+      await saveSettings({
+        demoMode,
+        backgroundProvider: bgProvider || "",
+        backgroundModel: bgModel || "",
+        ollamaBaseUrl: ollamaUrl,
+        customProviders,
+        defaultWorkspace: defaultWorkspace || undefined,
+      });
+      await saveOwner({ name: ownerName.trim(), timezone: timezone.trim() });
+      await updateControls({
+        paused,
+        quietStart,
+        quietEnd,
+        dailyCostCapUsd: Math.max(0, Number(dailyCostCapUsd) || 0),
+      });
+      refresh();
+      flash("✓ 设置已保存并立即生效！");
+      if (!embedded) onClose();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "保存失败", true);
     } finally {
       setBusy(false);
     }
@@ -806,107 +516,610 @@ export function SettingsModal({
       <div className={embedded ? "settings-shell" : "modal settings-modal"}>
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">Settings</div>
-            <h2>模型与运行</h2>
+            <div className="modal-kicker">USER CONFIGURATION</div>
+            <h2>用户配置</h2>
+            <p className="modal-sub">
+              当前用户 <strong>{username}</strong>（全部数据保存在 `workspace/{username}/`）。API 连接、工作区、桌宠与运行护栏统一在此配置；连接切换只写入设置，下一轮对话调用模型时生效。
+            </p>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="关闭">
-            <CloseIcon />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {onOpenWelcomeWizard && (
+              <button type="button" className="secondary-btn small" onClick={onOpenWelcomeWizard}>
+                ✨ 重看欢迎引导
+              </button>
+            )}
+            {!embedded && (
+              <button className="icon-btn" onClick={onClose} aria-label="关闭">
+                ✕
+              </button>
+            )}
+          </div>
         </div>
-        <div className="modal-body form-grid">
-          <section className="settings-block">
-            <div className="settings-block-head">
-              <strong>当前用户</strong>
-              <small>数据保存在本地 data/users/{username}/ 目录；退出后回到登录页。</small>
-            </div>
-            <div className="settings-row">
-              <label>账号</label>
-              <div className="settings-actions">
-                <strong>{username}</strong>
-                <button className="text-btn" onClick={onSwitchAccount}>
-                  切换账号
+
+        {notice && (
+          <div className={`banner ${notice.error ? "error" : ""}`} style={{ margin: "0 24px 12px" }}>
+            {notice.text}
+          </div>
+        )}
+
+        <div className="modal-body form-grid settings-body" ref={bodyRef}>
+          {embedded && (
+            <nav className="settings-nav" aria-label="用户配置目录">
+              <div className="settings-nav-title">配置目录</div>
+              {SETTINGS_SECTIONS.map((section) => (
+                <button
+                  key={section.id}
+                  type="button"
+                  className={`settings-nav-item ${activeSection === section.id ? "active" : ""}`}
+                  onClick={() => jumpToSection(section.id)}
+                >
+                  <span aria-hidden>{section.icon}</span>
+                  <span>{section.label}</span>
                 </button>
-                <button className="text-btn danger" onClick={onLogout}>
-                  退出登录
+              ))}
+              <div className="settings-nav-user">
+                <span className="settings-nav-avatar">{(username || "?").slice(0, 1).toUpperCase()}</span>
+                <div>
+                  <strong>{username}</strong>
+                  <small>{bootstrap.settings.demoMode ? "演示模式" : `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`}</small>
+                </div>
+              </div>
+            </nav>
+          )}
+          <div className="settings-cards">
+          {/* 1. Multi-API connections: register / switch / edit the active model API */}
+          <section className="settings-block settings-wide" id="connections">
+            <div className="settings-block-head">
+              <div className="api-conn-head">
+                <strong>API 连接</strong>
+                <span className={`api-conn-count ${activeConnection ? "active" : ""}`}>
+                  {connections.length > 0 ? `共 ${connections.length} 个连接` : "未注册连接"}
+                  {activeConnection ? ` · 当前使用「${activeConnection.name}」` : ""}
+                </span>
+              </div>
+              <small>
+                注册多个模型 API 入口（内置服务商、本地 Ollama、自定义 OpenAI 兼容端点），随时一键切换。
+                切换只把设置写入本地，下一轮对话调用模型时生效，不会打断正在生成的回复。
+              </small>
+            </div>
+
+            {connError && <div className="api-conn-error">{connError}</div>}
+
+            {connections.length === 0 ? (
+              <div className="api-conn-empty">
+                <span>
+                  还没有注册任何 API 连接。
+                  {bootstrap.settings.demoMode
+                    ? "当前处于离线演示模式，不需要真实 API。"
+                    : `当前对话沿用旧配置：${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}。`}
+                </span>
+              </div>
+            ) : (
+              <div className="api-conn-list">
+                {connections.map((conn) => (
+                  <div key={conn.id} className={`api-conn-card ${conn.active ? "active" : ""}`}>
+                    <div className="api-conn-main">
+                      <div className="api-conn-title">
+                        <strong>{conn.name}</strong>
+                        {conn.active && <span className="api-conn-badge">当前</span>}
+                        <span className={`api-conn-key ${conn.hasKey ? "ok" : "warn"}`}>
+                          {conn.hasKey ? "Key 已保存" : "无 Key"}
+                        </span>
+                      </div>
+                      <div className="api-conn-meta">
+                        <span>{conn.providerLabel}</span>
+                        <span aria-hidden>·</span>
+                        <code>{conn.model}</code>
+                      </div>
+                      {!conn.hasKey && (
+                        <div className="api-conn-warn">
+                          该连接尚未保存 API Key，激活后调用模型可能失败；点「编辑」即可补填。
+                        </div>
+                      )}
+                    </div>
+                    <div className="api-conn-actions">
+                      <button
+                        type="button"
+                        className="secondary-btn small"
+                        disabled={conn.active || connBusy !== null}
+                        onClick={() => void handleActivateConnection(conn)}
+                      >
+                        {conn.active ? "使用中" : connBusy === `activate:${conn.id}` ? "切换中…" : "设为当前"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-btn small"
+                        disabled={connBusy !== null}
+                        onClick={() => openEditConnection(conn)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="text-btn danger"
+                        disabled={connBusy !== null}
+                        onClick={() => void handleDeleteConnection(conn)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!connFormOpen ? (
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="primary-btn small"
+                  disabled={connBusy !== null}
+                  onClick={openNewConnection}
+                >
+                  ＋ 注册新 API 连接
+                </button>
+                <span className="settings-note">Key 只保存在本机凭据中，不会进入浏览器可读的设置快照。</span>
+              </div>
+            ) : (
+              <div className="api-conn-form">
+                <div className="api-conn-form-head">
+                  <strong>{connEditId ? "编辑 API 连接" : "注册新 API 连接"}</strong>
+                  <small>保存后自动设为当前连接，将在下一轮对话生效。</small>
+                </div>
+                <div className="auto-form-grid">
+                  <label className="field">
+                    <span>连接名称</span>
+                    <input
+                      value={connName}
+                      onChange={(e) => setConnName(e.target.value)}
+                      placeholder={connProviderInfo?.label ?? "例如：主力 DeepSeek"}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>服务商</span>
+                    <select value={connProvider} onChange={(e) => handleConnectionProviderChange(e.target.value)}>
+                      {connProviders.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                          {item.keyless ? "（免 Key）" : item.isCustom ? "（自定义端点）" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="auto-form-grid">
+                  <label className="field">
+                    <span>模型 ID</span>
+                    <input
+                      list="api-conn-model-options"
+                      value={connModel}
+                      onChange={(e) => setConnModel(e.target.value)}
+                      placeholder="输入或选择模型 ID…"
+                    />
+                    <datalist id="api-conn-model-options">
+                      {connModelOptions.map((id) => (
+                        <option key={id} value={id} />
+                      ))}
+                    </datalist>
+                    <small>
+                      {connProviderInfo?.allowCustomModel
+                        ? "该服务商支持任意模型 ID，可直接输入最新模型。"
+                        : "请从推荐模型中选择。"}
+                    </small>
+                  </label>
+                  <label className="field">
+                    <span>API Key</span>
+                    <input
+                      type="password"
+                      value={connApiKey}
+                      autoComplete="off"
+                      onChange={(e) => setConnApiKey(e.target.value)}
+                      placeholder={
+                        connEditConnection?.hasKey
+                          ? "留空保持已保存的 Key"
+                          : connProviderInfo?.keyless
+                            ? "本地免 Key 服务可留空"
+                            : "输入该服务商的 API Key…"
+                      }
+                    />
+                  </label>
+                </div>
+                {connEditConnection?.hasKey && (
+                  <div className="api-conn-keyhint">
+                    <span className="settings-note">已保存 Key：填写新 Key 将覆盖，留空保持不变。</span>
+                    <button
+                      type="button"
+                      className="text-btn danger"
+                      disabled={connBusy !== null}
+                      onClick={() => void handleClearConnectionKey(connEditConnection)}
+                    >
+                      清除已保存的 Key
+                    </button>
+                  </div>
+                )}
+                <div className="settings-actions">
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    disabled={connBusy !== null}
+                    onClick={() => void handleSaveConnection()}
+                  >
+                    {connBusy === "form" ? "保存中…" : "保存并启用"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn small"
+                    disabled={connBusy === "form"}
+                    onClick={closeConnectionForm}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 2. Primary & Background Model Routing */}
+          <section className="settings-block settings-wide" id="settings-model">
+            <div className="settings-block-head">
+              <strong>多模型路由（当前 API 连接 + 后台轻量模型槽位）</strong>
+              <small>
+                主力对话使用上方「API 连接」中激活的入口；此处只读展示，避免两套激活入口互相覆盖。后台轻量模型、Ollama
+                地址与自定义端点仍在此维护。
+              </small>
+            </div>
+
+            <div className="settings-split">
+            <div className="settings-col">
+            <div className="settings-row">
+              <label>离线演示模式</label>
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className={`toggle ${demoMode ? "on" : ""}`}
+                  aria-pressed={demoMode}
+                  onClick={() => setDemoMode((v) => !v)}
+                >
+                  <span />
+                </button>
+                <span className="settings-note">
+                  {demoMode ? "已开启：无需消耗 API Token，使用内置演示回复" : "关闭：使用真实大模型推理"}
+                </span>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <label>当前 API 连接</label>
+              <div className="settings-actions api-conn-current">
+                <span className="api-conn-current-text">
+                  {activeConnection ? (
+                    <>
+                      <strong>{activeConnection.name}</strong>
+                      <span>
+                        {activeConnection.providerLabel} · {activeConnection.model}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <strong>尚未注册</strong>
+                      <span>
+                        沿用旧配置：{bootstrap.settings.providerLabel} · {bootstrap.settings.model}
+                      </span>
+                    </>
+                  )}
+                </span>
+                <button type="button" className="secondary-btn small" onClick={jumpToConnections}>
+                  管理 API 连接 →
                 </button>
               </div>
             </div>
+
+            <div className="settings-row">
+              <label>Ollama 地址</label>
+              <div className="ws-browser-path-row" style={{ flex: 1 }}>
+                <input
+                  value={ollamaUrl}
+                  onChange={(e) => setOllamaUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:11434"
+                />
+                <button
+                  type="button"
+                  className="secondary-btn small"
+                  disabled={busy}
+                  onClick={() => void handleProbeOllama()}
+                >
+                  嗅探本地模型
+                </button>
+              </div>
+            </div>
+            <div className="settings-note" style={{ marginTop: -4 }}>
+              该地址供「API 连接」中选择 Ollama 服务商时使用；在连接表单里保存 Ollama 连接会一并保存此处地址。
+            </div>
+
+            </div>
+
+            <div className="settings-col">
+            <div className="settings-row">
+              <label>后台轻量模型</label>
+              <div className="auto-form-grid" style={{ flex: 1 }}>
+                <select
+                  value={bgProvider}
+                  onChange={(e) => {
+                    const nextBg = e.target.value;
+                    setBgProvider(nextBg);
+                    const info = bootstrap.settings.providers.find((p) => p.id === nextBg);
+                    setBgModel(info?.models[0] ?? "");
+                  }}
+                >
+                  <option value="">跟随主力模型（默认）</option>
+                  {bootstrap.settings.providers.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                {bgProvider && (
+                  <>
+                    <input
+                      list="settings-bg-models"
+                      value={bgModel}
+                      onChange={(e) => setBgModel(e.target.value)}
+                      placeholder="输入或选择后台模型 ID…"
+                    />
+                    <datalist id="settings-bg-models">
+                      {(bgProviderInfo?.models ?? []).map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Custom OpenAI-Compatible Endpoints */}
+            <div style={{ marginTop: 10 }}>
+              <div className="auto-field-head">
+                <span className="settings-note">
+                  自定义 OpenAI 兼容端点（vLLM / LM Studio / SiliconFlow / 企业网关）· 保存后自动注册为 API 连接
+                </span>
+                <button type="button" className="text-btn" onClick={() => setNewCpOpen((v) => !v)}>
+                  {newCpOpen ? "收起" : "＋ 添加自定义端点"}
+                </button>
+              </div>
+              {customProviders.length > 0 && (
+                <div className="evo-commit-list" style={{ marginTop: 8 }}>
+                  {customProviders.map((cp) => {
+                    const endpointHasKey = bootstrap.settings.providers.find((p) => p.id === cp.id)?.hasKey ?? false;
+                    return (
+                      <div key={cp.id} className="evo-commit-row">
+                        <div>
+                          <strong>{cp.label}</strong> <code>{cp.baseUrl}</code>
+                          <small className="view-muted">
+                            {" "}
+                            · 模型：{cp.models.join(", ")} · Key：{endpointHasKey ? "已保存" : "未保存"}
+                          </small>
+                        </div>
+                        <div className="api-conn-inline-actions">
+                          <button
+                            type="button"
+                            className="text-btn"
+                            disabled={connBusy !== null}
+                            onClick={() => handleEditCustomEndpoint(cp)}
+                          >
+                            编辑 Key
+                          </button>
+                          <button
+                            type="button"
+                            className="text-btn danger"
+                            disabled={connBusy !== null}
+                            onClick={() => void handleRemoveCustomProvider(cp)}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {newCpOpen && (
+                <div className="evo-inline-editor" style={{ marginTop: 8 }}>
+                  <div className="auto-form-grid">
+                    <input
+                      value={cpDraft.id}
+                      onChange={(e) => setCpDraft({ ...cpDraft, id: e.target.value })}
+                      placeholder="英文标识（如 siliconflow）"
+                    />
+                    <input
+                      value={cpDraft.label}
+                      onChange={(e) => setCpDraft({ ...cpDraft, label: e.target.value })}
+                      placeholder="显示名称（如 硅基流动）"
+                    />
+                  </div>
+                  <div className="auto-form-grid">
+                    <input
+                      value={cpDraft.baseUrl}
+                      onChange={(e) => setCpDraft({ ...cpDraft, baseUrl: e.target.value })}
+                      placeholder="Base URL (如 https://api.siliconflow.cn/v1)"
+                    />
+                    <input
+                      type="password"
+                      value={cpDraft.apiKey}
+                      onChange={(e) => setCpDraft({ ...cpDraft, apiKey: e.target.value })}
+                      placeholder="API Key（本地服务可留空）"
+                    />
+                  </div>
+                  <input
+                    value={cpDraft.modelsText}
+                    onChange={(e) => setCpDraft({ ...cpDraft, modelsText: e.target.value })}
+                    placeholder="支持的模型列表，用英文逗号分隔（如 Qwen/Qwen2.5-72B-Instruct）"
+                  />
+                  <div className="settings-actions">
+                    <button
+                      type="button"
+                      className="secondary-btn small"
+                      disabled={connBusy !== null}
+                      onClick={() => void handleAddCustomProvider()}
+                    >
+                      {connBusy === "endpoint" ? "保存中…" : "保存端点并注册连接"}
+                    </button>
+                    <span className="settings-note">会先保存端点，再以第一个模型创建并启用 API 连接。</span>
+                  </div>
+                </div>
+              )}
+            </div>
+            </div>
+            </div>
           </section>
-          <section className="settings-block">
+
+          {/* 3. Default Workspace & Owner Identity */}
+          <section className="settings-block" id="settings-identity">
             <div className="settings-block-head">
-              <strong>模型</strong>
-              <small>对话和后台任务都用它。Key 存在本地 data/config.json（已 gitignore），后续改用 OS Keychain。</small>
+              <strong>默认工作区与主人身份</strong>
+              <small>普通新建对话默认挂载此固定目录；在指定自动化任务下新建对话会自动继承任务目录。</small>
             </div>
-            <div className="settings-row">
-              <label htmlFor="settings-provider">Provider</label>
-              <select
-                id="settings-provider"
-                value={provider}
-                onChange={(event) => {
-                  const next = bootstrap.settings.providers.find((item) => item.id === event.target.value);
-                  setProvider(event.target.value);
-                  if (next) setModel(next.models[0]);
-                }}
-              >
-                {bootstrap.settings.providers.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="settings-row">
-              <label htmlFor="settings-key">{providerInfo?.label ?? provider} Key</label>
-              <input
-                id="settings-key"
-                type="password"
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                placeholder={hasSavedKey ? "已配置；留空则不修改" : provider === "deepseek" ? "sk-..." : "sk-ant-..."}
-                autoComplete="off"
+            <div className="field">
+              <span>默认会话工作区目录</span>
+              <WorkspacePickerBar
+                value={defaultWorkspace}
+                defaultWorkspace={bootstrap.settings.defaultWorkspace ?? ""}
+                recentWorkspaces={bootstrap.settings.recentWorkspaces}
+                compact
+                onChange={setDefaultWorkspace}
               />
             </div>
-            <div className="settings-row">
-              <label htmlFor="settings-model">模型</label>
-              <select id="settings-model" value={model} onChange={(event) => setModel(event.target.value)}>
-                {(providerInfo?.models ?? bootstrap.settings.models).map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
+            <div className="auto-form-grid" style={{ marginTop: 10 }}>
+              <label className="field">
+                <span>主人称呼</span>
+                <input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="例如：Alex" />
+              </label>
+              <label className="field">
+                <span>时区</span>
+                <input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Shanghai" />
+              </label>
+            </div>
+            <div className="settings-actions" style={{ marginTop: 10 }}>
+              {onOpenEvolutionMemory && (
+                <button type="button" className="secondary-btn small" onClick={onOpenEvolutionMemory}>
+                  前往维护 USER.md 画像与四层记忆 →
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost-btn small"
+                onClick={async () => {
+                  const card = await exportIdentity();
+                  const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
+                  const href = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = href;
+                  a.download = `heron-identity-${username}.json`;
+                  a.click();
+                  URL.revokeObjectURL(href);
+                  flash("已导出身份与画像备份卡（不含密钥）");
+                }}
+              >
+                导出身份画像卡
+              </button>
+              <label className="ghost-btn small" style={{ cursor: "pointer" }}>
+                导入身份画像卡
+                <input
+                  type="file"
+                  accept="application/json"
+                  style={{ display: "none" }}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const parsed = JSON.parse(await file.text());
+                    await importIdentity(parsed, true);
+                    refresh();
+                    flash("已导入身份与画像备份卡");
+                  }}
+                />
+              </label>
             </div>
           </section>
-          <OwnerSettings
-            bootstrap={bootstrap}
-            refresh={refresh}
-            onProfileChanged={() => setProfileVersion((version) => version + 1)}
-          />
-          <ProfileEditor refresh={refresh} reloadKey={profileVersion} />
-          <ProfileProbeSettings status={bootstrap.settings.profileProbe} refresh={refresh} />
-          <FeishuSettings bootstrap={bootstrap} refresh={refresh} />
-          {saveError && <div className="config-error" role="alert">保存失败：{saveError}</div>}
-          <div className="modal-foot">
-            {hasSavedKey && (
+
+          {/* 4. Global Runtime Controls & Backup */}
+          <section className="settings-block" id="settings-runtime">
+            <div className="settings-block-head">
+              <strong>全局调度护栏与数据备份</strong>
+              <small>飞书等外部通道凭据已统一收敛至「插件与信息源」中心维护。</small>
+            </div>
+            <div className="settings-row">
+              <label>后台总开关</label>
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className={`toggle ${!paused ? "on" : ""}`}
+                  aria-pressed={!paused}
+                  onClick={() => setPaused((v) => !v)}
+                >
+                  <span />
+                </button>
+                <span className="settings-note">{paused ? "已全局暂停后台派发" : "后台常驻调度运行中"}</span>
+              </div>
+            </div>
+            <div className="auto-form-grid">
+              <label className="field">
+                <span>免打扰开始时间</span>
+                <input type="time" value={quietStart} onChange={(e) => setQuietStart(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>免打扰结束时间</span>
+                <input type="time" value={quietEnd} onChange={(e) => setQuietEnd(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>每日花费上限（USD，0 为不限）</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={dailyCostCapUsd}
+                  onChange={(e) => setDailyCostCapUsd(e.target.value)}
+                />
+              </label>
+            </div>
+            <div style={{ marginTop: 10 }}>
               <button
-                className="text-btn danger"
-                disabled={busy}
-                onClick={() => void clearSavedKey()}
+                type="button"
+                className="secondary-btn small"
+                onClick={async () => {
+                  const b = await runBackup();
+                  flash(`SQLite 在线备份完成：${b.path}`);
+                }}
               >
-                清除 Key
+                💾 立即备份本地 SQLite 数据库
               </button>
-            )}
-            <div className="spacer" />
-            <button className="secondary-btn" onClick={onClose}>
-              取消
-            </button>
-            <button className="primary-btn" onClick={save} disabled={busy}>
-              保存
-            </button>
+            </div>
+          </section>
+
+          <div className="settings-anchor" id="settings-probe">
+            <ProfileProbeSettings status={bootstrap.settings.profileProbe} refresh={refresh} />
           </div>
+
+          {/* 5. Companion Desktop Pet & Custom Avatar Studio */}
+          <section className="settings-block" id="settings-pet">
+            <PetAvatarStudio onSaved={() => flash("陪伴桌宠形象已更新并同步")} />
+          </section>
+          </div>
+        </div>
+
+        <div className="modal-foot settings-foot">
+          <span className="settings-note">
+            API 连接、自定义端点与画像/桌宠即时生效；工作区、身份、后台模型与调度护栏需点击下方保存。
+          </span>
+          <div className="spacer" />
+          {!embedded && (
+            <button className="secondary-btn" onClick={onClose}>
+              关闭
+            </button>
+          )}
+          <button className="primary-btn" onClick={() => void handleSaveMain()} disabled={busy}>
+            {busy ? "保存中…" : "保存工作区与运行设置"}
+          </button>
         </div>
       </div>
     </div>
   );
 }
-

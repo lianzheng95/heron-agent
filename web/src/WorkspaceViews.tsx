@@ -1,8 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
-import { cancelTask, downloadFile, reorderBookmarks, retryTask, setBookmark, updateMonitor } from "./api";
+import {
+  cancelTask,
+  downloadFile,
+  getBookmarks,
+  reorderBookmarks,
+  retryTask,
+  setBookmark,
+  setChatMessageBookmark,
+  updateMonitor,
+} from "./api";
 import { appendIntentNote, clusterTasks, filterTasks, savedClusters, savedTasks, sortSaved } from "./thread-model";
 import type { SavedSort } from "./thread-model";
-import type { ChatSession, Monitor, Schedule, SearchResults, Session, Task, TaskStatus, TaskTriggerKind } from "./types";
+import type {
+  BookmarkedChatMessage,
+  ChatSession,
+  Monitor,
+  Schedule,
+  SearchOfficeHit,
+  SearchResults,
+  Session,
+  Task,
+  TaskStatus,
+  TaskTriggerKind,
+} from "./types";
 import type { MonitorSubTab } from "./Sidebar";
 
 const TRIGGER_KIND_LABEL: Record<TaskTriggerKind, string> = {
@@ -231,6 +251,65 @@ export function ChatNote({ note, onPromote }: { note: string; onPromote?: () => 
   );
 }
 
+/** 办公套件三个应用在全局搜索分区里的短名 / 兜底图标。 */
+const SEARCH_OFFICE_APP_LABEL: Record<string, string> = { docs: "文档", sheets: "表格", slides: "演示" };
+const SEARCH_OFFICE_APP_ICON: Record<string, string> = { docs: "📄", sheets: "📊", slides: "🖼️" };
+
+/** 全局搜索「办公套件」分区的一行（渲染所需的最小数据）。 */
+export interface SearchOfficeRow {
+  /** 稳定 key：`<app>:<id>`（同时用于去重）。 */
+  key: string;
+  app: SearchOfficeHit["app"];
+  id: string;
+  title: string;
+  icon: string;
+  /** 应用短名，如「文档」。 */
+  appLabel: string;
+  /** 正文摘要（服务端 preview / snippet，压缩空白后截断）。 */
+  summary: string;
+  updatedAt: string;
+}
+
+/**
+ * 把 `/api/search` 的 `results.office` 整理成「办公套件」分区行：过滤坏数据、
+ * 按 `app:id` 去重、补默认图标与应用名。纯函数，便于单测。
+ */
+export function searchOfficeRows(results: SearchResults | null | undefined): SearchOfficeRow[] {
+  const hits = results?.office;
+  if (!Array.isArray(hits)) return [];
+  const rows: SearchOfficeRow[] = [];
+  const seen = new Set<string>();
+  for (const hit of hits) {
+    if (!hit || typeof hit.id !== "string" || !hit.id || typeof hit.title !== "string" || !hit.title.trim()) continue;
+    const key = `${hit.app}:${hit.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const summary = (hit.preview || hit.snippet || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    rows.push({
+      key,
+      app: hit.app,
+      id: hit.id,
+      title: hit.title,
+      icon: hit.icon || SEARCH_OFFICE_APP_ICON[hit.app] || "📄",
+      appLabel: SEARCH_OFFICE_APP_LABEL[hit.app] ?? String(hit.app),
+      summary,
+      updatedAt: typeof hit.updatedAt === "string" ? hit.updatedAt : "",
+    });
+  }
+  return rows;
+}
+
+/**
+ * 点击办公命中后的跳转目标：复用 App.tsx 既有的 office 状态
+ * （`officeApp` / `officeItemId`，由 hash 路由同步为 `#/office/<app>/<id>`）。
+ */
+export function officeSearchTarget(row: Pick<SearchOfficeRow, "app" | "id">): {
+  officeApp: SearchOfficeHit["app"];
+  officeItemId: string;
+} {
+  return { officeApp: row.app, officeItemId: row.id };
+}
+
 /** One search box over stored results and the inbox. */
 export function SearchWorkspace({
   results,
@@ -242,6 +321,8 @@ export function SearchWorkspace({
   onOpenInbox,
   onOpenChat,
   onOpenResults,
+  onSelectTask,
+  onOpenOffice,
 }: {
   results: SearchResults;
   monitors: Monitor[];
@@ -252,24 +333,65 @@ export function SearchWorkspace({
   onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onOpenChat: (id: string) => void;
   onOpenResults: (status?: TaskStatus | "all", monitorFilter?: string) => void;
+  onSelectTask?: (task: Task) => void;
+  /** 打开办公套件命中项（Batch 12）：写入 officeApp/officeItemId 并切到 office 视图。 */
+  onOpenOffice?: (row: SearchOfficeRow) => void;
 }) {
+  const officeRows = searchOfficeRows(results);
   return (
     <section className="workspace-view search-view">
       <header className="view-head">
         <div>
           <h1>搜索</h1>
           <p className="view-sub">
-            {results.query ? `“${results.query}” 的对话、结果和收件箱` : "在顶部搜索框输入关键词，同时搜索对话、结果和收件箱。"}
+            {results.query
+              ? `“${results.query}” 的对话、结果、收件箱和办公套件`
+              : "在顶部搜索框输入关键词，同时搜索对话、结果、收件箱和办公套件。"}
           </p>
         </div>
       </header>
 
       {loading && <p className="view-muted">搜索中…</p>}
-      {!loading && results.query && results.messages.length === 0 && results.tasks.length === 0 && results.events.length === 0 && (
-        <div className="thread-empty">
-          <p>没有匹配的内容。</p>
-          <p className="view-muted">换个关键词试试，或直接在关注任务里搜索。</p>
-        </div>
+      {!loading &&
+        results.query &&
+        results.messages.length === 0 &&
+        results.tasks.length === 0 &&
+        results.events.length === 0 &&
+        officeRows.length === 0 && (
+          <div className="thread-empty">
+            <p>没有匹配的内容。</p>
+            <p className="view-muted">换个关键词试试，或直接在关注任务里搜索。</p>
+          </div>
+        )}
+
+      {officeRows.length > 0 && (
+        <section className="search-section" data-testid="search-office-section" aria-label="办公套件搜索结果">
+          <h2>
+            办公套件<span>{officeRows.length}</span>
+          </h2>
+          {officeRows.map((row) => (
+            <button
+              key={row.key}
+              type="button"
+              className="search-row"
+              data-testid="search-office-row"
+              title={`打开${row.appLabel}「${row.title}」`}
+              onClick={() => onOpenOffice?.(row)}
+            >
+              <span className="search-kind" aria-hidden>
+                {row.icon}
+              </span>
+              <span className="result-main">
+                <span className="result-title">{row.title}</span>
+                <span className="result-sub">
+                  <span>{row.appLabel}</span>
+                  <span>{timeLabel(row.updatedAt)}</span>
+                  {row.summary && <span>{row.summary}</span>}
+                </span>
+              </span>
+            </button>
+          ))}
+        </section>
       )}
 
       {results.messages.length > 0 && (
@@ -297,7 +419,8 @@ export function SearchWorkspace({
               role="button"
               tabIndex={0}
               onClick={() => {
-                if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+                if (onSelectTask) onSelectTask(task);
+                else if (task.monitorId) onOpenMonitor(task.monitorId, "results");
                 else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
                 else onOpenResults("all", "__standalone__");
               }}
@@ -362,6 +485,7 @@ export function SavedWorkspace({
   onOpenInbox,
   onChanged,
   onDiscuss,
+  onSelectTask,
 }: {
   tasks: Task[];
   monitors: Monitor[];
@@ -375,15 +499,60 @@ export function SavedWorkspace({
   onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onChanged: () => void;
   onDiscuss: (task: Task) => void;
+  onSelectTask?: (task: Task) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [savedScope, setSavedScope] = useState<"all" | "messages" | "tasks">("all");
+  const [bookmarkedMessages, setBookmarkedMessages] = useState<BookmarkedChatMessage[]>([]);
   const [sortMode, setSortMode] = useState<SavedSort>(() => {
     const stored = localStorage.getItem("alwayson:saved:sort");
     return stored === "recent" || stored === "oldest" || stored === "monitor" ? stored : "manual";
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    void getBookmarks()
+      .then((res) => {
+        if (!cancelled) setBookmarkedMessages(res.messages ?? []);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tasks]);
+
   const saved = useMemo(() => savedTasks(tasks), [tasks]);
   const visible = useMemo(() => sortSaved(filterTasks(saved, query), sortMode), [saved, query, sortMode]);
+  const visibleMessages = useMemo(() => {
+    const cleanQ = query.trim().toLowerCase();
+    if (!cleanQ) return bookmarkedMessages;
+    return bookmarkedMessages.filter(
+      (msg) =>
+        msg.text.toLowerCase().includes(cleanQ) ||
+        msg.sessionTitle.toLowerCase().includes(cleanQ) ||
+        (msg.taskCard?.title ?? "").toLowerCase().includes(cleanQ),
+    );
+  }, [bookmarkedMessages, query]);
+  // Deduplicate tasks that are already represented as bookmarked chat task-result messages
+  const messageTaskIds = useMemo(
+    () => new Set(bookmarkedMessages.map((m) => m.taskCard?.taskId).filter(Boolean)),
+    [bookmarkedMessages],
+  );
+  const standaloneSavedTasks = useMemo(
+    () => visible.filter((t) => !messageTaskIds.has(t.id)),
+    [visible, messageTaskIds],
+  );
   const monitorName = (id?: string) => monitors.find((monitor) => monitor.id === id)?.name ?? "独立任务";
+
+  const unsaveMessage = async (msg: BookmarkedChatMessage) => {
+    try {
+      await setChatMessageBookmark(msg.id, false);
+      setBookmarkedMessages((prev) => prev.filter((item) => item.id !== msg.id));
+      onChanged();
+    } catch {
+      // ignore
+    }
+  };
 
   const changeSort = (mode: SavedSort) => {
     setSortMode(mode);
@@ -416,7 +585,8 @@ export function SavedWorkspace({
   const clusters = useMemo(() => savedClusters(visible), [visible]);
 
   const openSavedRow = (task: Task) => {
-    if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+    if (onSelectTask) onSelectTask(task);
+    else if (task.monitorId) onOpenMonitor(task.monitorId, "results");
     else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
     else onDiscuss(task);
   };
@@ -517,12 +687,21 @@ export function SavedWorkspace({
     </div>
   );
 
+  const totalCount =
+    savedScope === "messages"
+      ? visibleMessages.length
+      : savedScope === "tasks"
+        ? visible.length
+        : visibleMessages.length + standaloneSavedTasks.length;
+
   return (
     <section className="workspace-view saved-view">
       <header className="view-head">
         <div>
-          <h1>收藏夹</h1>
-          <p className="view-sub">你标了 ☆ 的高价值结果都在这里，点击任意来源标签可直接回溯上游任务或对话。</p>
+          <h1>收藏</h1>
+          <p className="view-sub">
+            你在对话中收藏的任意消息（包括任务推送到对话中的执行结果）都会汇集于此，点击即可直接跳回原对话上下文。
+          </p>
         </div>
         <div className="view-actions">
           <button
@@ -550,65 +729,169 @@ export function SavedWorkspace({
         </div>
       </header>
 
+      <div className="tasks-hub-tabs" role="tablist" aria-label="收藏分类">
+        <button
+          type="button"
+          className={`filter-chip ${savedScope === "all" ? "active" : ""}`}
+          onClick={() => setSavedScope("all")}
+        >
+          全部收藏 <span>{bookmarkedMessages.length + standaloneSavedTasks.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`filter-chip ${savedScope === "messages" ? "active" : ""}`}
+          onClick={() => setSavedScope("messages")}
+        >
+          💬 对话与任务消息 <span>{bookmarkedMessages.length}</span>
+        </button>
+        {saved.length > 0 && (
+          <button
+            type="button"
+            className={`filter-chip ${savedScope === "tasks" ? "active" : ""}`}
+            onClick={() => setSavedScope("tasks")}
+          >
+            ⚡ 任务结果卡片 <span>{saved.length}</span>
+          </button>
+        )}
+      </div>
+
       <div className="thread-toolbar">
         <input
           className="thread-search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索收藏的标题或摘要…"
+          placeholder="搜索收藏的对话消息、任务标题或摘要…"
           aria-label="搜索收藏"
         />
-        <select value={sortMode} onChange={(event) => changeSort(event.target.value as SavedSort)} aria-label="收藏排序">
-          <option value="manual">手动排序</option>
-          <option value="recent">最近收藏</option>
-          <option value="oldest">最早收藏</option>
-          <option value="monitor">按关注任务</option>
-        </select>
-        <button
-          className={`ghost-btn small ${clustered ? "is-active" : ""}`}
-          onClick={() => setClustered((value) => !value)}
-        >
-          {clustered ? "按列表" : "按主题合并"}
-        </button>
-        <span className="view-muted">{visible.length} 条</span>
+        {savedScope === "tasks" && (
+          <>
+            <select value={sortMode} onChange={(event) => changeSort(event.target.value as SavedSort)} aria-label="收藏排序">
+              <option value="manual">手动排序</option>
+              <option value="recent">最近收藏</option>
+              <option value="oldest">最早收藏</option>
+              <option value="monitor">按关注任务</option>
+            </select>
+            <button
+              className={`ghost-btn small ${clustered ? "is-active" : ""}`}
+              onClick={() => setClustered((value) => !value)}
+            >
+              {clustered ? "按列表" : "按主题合并"}
+            </button>
+          </>
+        )}
+        <span className="view-muted">{totalCount} 条</span>
       </div>
 
-      {saved.length === 0 && (
+      {bookmarkedMessages.length === 0 && saved.length === 0 && (
         <div className="thread-empty">
-          <p>还没有收藏。</p>
-          <p className="view-muted">在任务的处理结果或简报里点 ☆，收藏的结果会出现在这里。</p>
+          <p>还没有收藏内容。</p>
+          <p className="view-muted">在对话消息（包含任务推送到对话中的执行结果）下方点击「☆ 收藏」，即可沉淀到这里随时查阅。</p>
         </div>
       )}
-      {saved.length > 0 && visible.length === 0 && (
+
+      {(bookmarkedMessages.length > 0 || saved.length > 0) && totalCount === 0 && (
         <div className="thread-empty">
           <p>没有匹配「{query}」的收藏。</p>
           <button className="text-btn" onClick={() => setQuery("")}>清除搜索</button>
         </div>
       )}
 
-      {!clustered && (
+      {(savedScope === "all" || savedScope === "messages") && visibleMessages.length > 0 && (
         <div className="saved-list">
-          {visible.map((task, index) => renderRow(task, index, sortMode === "manual"))}
+          {visibleMessages.map((msg) => (
+            <div
+              key={msg.id}
+              className="result-row saved-row saved-message-row"
+              role="button"
+              tabIndex={0}
+              onClick={() => msg.sessionId && onOpenChat(msg.sessionId)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && msg.sessionId) onOpenChat(msg.sessionId);
+              }}
+            >
+              <span className={`thread-status ${msg.taskCard ? msg.taskCard.status : "done"}`}>
+                {msg.taskCard ? "任务结果" : msg.role === "user" ? "我" : "Heron"}
+              </span>
+              <span className="result-main">
+                <span className="result-title">
+                  {msg.taskCard ? msg.taskCard.title : msg.text.replace(/\s+/g, " ").slice(0, 72)}
+                </span>
+                <span className="result-sub">
+                  {msg.sessionId && (
+                    <button
+                      type="button"
+                      className="prov-chip prov-chat"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenChat(msg.sessionId!);
+                      }}
+                    >
+                      对话：{msg.sessionTitle}
+                    </button>
+                  )}
+                  {msg.taskCard?.sourceName && (
+                    <span className="prov-chip prov-source">来源：{msg.taskCard.sourceName}</span>
+                  )}
+                  <span>收藏于 {timeLabel(msg.bookmarkedAt ?? msg.createdAt)}</span>
+                </span>
+                <span className="result-summary">{msg.text.replace(/\s+/g, " ").slice(0, 220)}</span>
+              </span>
+              <button
+                type="button"
+                className="text-btn ask-btn"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (msg.sessionId) onOpenChat(msg.sessionId);
+                }}
+              >
+                打开原对话 ↗
+              </button>
+              <button
+                type="button"
+                className="bookmark-btn on"
+                title="取消收藏"
+                aria-label="取消收藏"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void unsaveMessage(msg);
+                }}
+              >
+                ★
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
-      {clustered && (
-        <div className="saved-list">
-          {clusters.map((cluster) => (
-            <section key={cluster.id} className="cluster">
-              <header className="cluster-head">
-                <span className="cluster-title">{cluster.title}</span>
-                <span className="cluster-tags">
-                  {cluster.monitors.map((id) => (
-                    <span key={id} className="cluster-tag">{monitorName(id)}</span>
-                  ))}
-                  <span className="view-muted">{cluster.items.length} 条</span>
-                </span>
-              </header>
-              {cluster.items.map((task) => renderRow(task, visible.indexOf(task), false))}
-            </section>
-          ))}
-        </div>
+      {(savedScope === "all" ? standaloneSavedTasks.length > 0 : savedScope === "tasks" && visible.length > 0) && (
+        <>
+          {!clustered && (
+            <div className="saved-list" style={{ marginTop: savedScope === "all" && visibleMessages.length > 0 ? 12 : 0 }}>
+              {(savedScope === "all" ? standaloneSavedTasks : visible).map((task, index) =>
+                renderRow(task, index, savedScope === "tasks" && sortMode === "manual"),
+              )}
+            </div>
+          )}
+
+          {clustered && savedScope === "tasks" && (
+            <div className="saved-list">
+              {clusters.map((cluster) => (
+                <section key={cluster.id} className="cluster">
+                  <header className="cluster-head">
+                    <span className="cluster-title">{cluster.title}</span>
+                    <span className="cluster-tags">
+                      {cluster.monitors.map((id) => (
+                        <span key={id} className="cluster-tag">{monitorName(id)}</span>
+                      ))}
+                      <span className="view-muted">{cluster.items.length} 条</span>
+                    </span>
+                  </header>
+                  {cluster.items.map((task) => renderRow(task, visible.indexOf(task), false))}
+                </section>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -632,6 +915,7 @@ export function ResultsWorkspace({
   onOpenInbox,
   onChanged,
   onDiscuss,
+  onSelectTask,
 }: {
   tasks: Task[];
   sessions: Session[];
@@ -649,6 +933,7 @@ export function ResultsWorkspace({
   onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onChanged: () => void;
   onDiscuss: (task: Task) => void;
+  onSelectTask?: (task: Task) => void;
 }) {
   const [query, setQuery] = useState("");
   const [monitorFilter, setMonitorFilter] = useState(initialMonitorFilter);
@@ -719,7 +1004,8 @@ export function ResultsWorkspace({
   const groups = useMemo(() => sessionGroups(visible, sessions), [visible, sessions]);
 
   const openTaskRow = (task: Task) => {
-    if (task.monitorId) onOpenMonitor(task.monitorId, "results");
+    if (onSelectTask) onSelectTask(task);
+    else if (task.monitorId) onOpenMonitor(task.monitorId, "results");
     else if (task.originChatSessionId) onOpenChat(task.originChatSessionId);
     else onDiscuss(task);
   };

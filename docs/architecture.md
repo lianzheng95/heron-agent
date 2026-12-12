@@ -651,7 +651,7 @@ PluginManifest = {
 - **上下文隔离**：`workerInstructionsFor(sourceType, tools)` 只拼接来源插件（及提供该 bundle 工具且有提示词片段的插件）的片段；能力类插件通常不提供片段。于是「微信 worker」看不到「支付宝/飞书」的系统指令。
 - **UI**：左侧「插件」页 = 目录 + 开关 + 配置 + 测试连接 + 添加来源 + 逐工具权限。后端接口见 `docs/plugins.md`。
 
-当前插件共 46 个（47 种来源类型、95 个工具），完整清单见 [`sources.md`](./sources.md)。
+当前插件共 59 个（56 种来源类型、218 个工具），完整清单见 [`sources.md`](./sources.md)；生活服务接入调研见 [`integrations.md`](./integrations.md)。
 
 ### 18.2 定时询问（画像）
 

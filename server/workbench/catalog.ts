@@ -196,6 +196,52 @@ export const WORKBENCH_ARTIFACT_KINDS: WorkbenchArtifactKindInfo[] = [
 
 const SCENARIOS: WorkbenchScenario[] = [
   {
+    id: "ai-frontier",
+    name: "AI 前沿追踪官",
+    category: "AI 与前沿研究",
+    icon: "🚀",
+    tagline: "七大 AI 实验室官方博客 + 中文 AI 公众号的一体化追踪工作台",
+    description:
+      "按需启用 Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed、Hugging Face 与机器之心 / 量子位 / WeWe-RSS 公众号追踪，所有信息源仅在开启任务时激活。",
+    instructions:
+      "你是用户的 AI 前沿情报与研究追踪官。优先采信一手官方发布（Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed、Hugging Face）以及高信号中文 AI 媒体（机器之心、量子位、新智源、PaperWeekly 等）；严格标注发布日期、原始链接和关键基准指标，剔除软文与重复转述；若用户尚未开启长期监听源，温柔提醒可在上方「按需信息源组合包」一键启动，无需平时空跑。",
+    entryPoints: [
+      {
+        id: "seven-labs-radar",
+        name: "七大实验室速报",
+        prompt:
+          "请帮我梳理最近一周 Anthropic、OpenAI、Google DeepMind、DeepSeek、Qwen、ByteDance Seed 与 Hugging Face 的核心发布与工程博客动态，按「发布机构 / 核心突破 / 开发者实操影响 / 原文链接」输出结构化速报。",
+      },
+      {
+        id: "wechat-ai-digest",
+        name: "AI 公众号精选",
+        prompt:
+          "请汇总我已关注的机器之心、量子位及微信公众号来源中最近最有信息增量的 5 条 AI 深度进展，过滤掉标题党和重复新闻，每条给出 3 句硬核看点。",
+      },
+      {
+        id: "deep-dive-paper",
+        name: "模型 / 论文深拆",
+        prompt:
+          "请深度拆解【输入模型名 / 博客链接 / 论文标题】：核心架构或方法创新、关键评测对比（标注基线与数据集）、开源与部署成本、局限性以及对我们现有 Agent 项目的借鉴建议。",
+      },
+      {
+        id: "compare-models",
+        name: "大模型横向对比",
+        prompt:
+          "请横向对比【模型 A / 模型 B / 模型 C】在推理能力、代码生成、Agent 工具调用、上下文长度与 API 性价比上的差异，输出对比矩阵与选型建议。",
+      },
+      {
+        id: "start-frontier-watch",
+        name: "制定长期追踪策略",
+        prompt:
+          "结合我的个人画像和当前项目，帮我设计一份「紧跟 AI 进展」的最小高信噪比追踪方案（包含该开哪些实验室、过滤规则、日报/周报呈现格式），确认后由你帮我创建对应关注任务。",
+      },
+    ],
+    skillIds: ["research", "summary", "fact-check", "translate", "document"],
+    tools: ["web_fetch", "citations_lookup", "github_search_code", "RSS/网页追踪", "文档生成"],
+    artifactKinds: ["markdown", "html", "docx", "pptx"],
+  },
+  {
     id: "finance-research",
     name: "金融投研",
     category: "金融与咨询",

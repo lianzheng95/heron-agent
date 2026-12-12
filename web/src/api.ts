@@ -1,13 +1,24 @@
 import { parseContentDispositionFilename } from "./download-filename";
 import type {
   AccountRecord,
+  ActivityEntry,
+  ActivityKind,
+  AgentPlaybook,
+  PetAction,
+  PetState,
   ArchiveFile,
+  AutomationItem,
   Bootstrap,
+  ChatEntityRef,
   ChatMessage,
   ChatSession,
+  CustomProviderConfig,
+  CustomSkill,
   Digest,
   EventRecord,
   EvolutionApprovalResult,
+  EvolutionBuildStatus,
+  EvolutionCommitRecord,
   EvolutionMergeResult,
   EvolutionProposal,
   EvolutionSnapshot,
@@ -15,11 +26,15 @@ import type {
   FeishuChatSummary,
   FeishuStatus,
   IntentHistoryEntry,
+  InternalEvolutionProposal,
   MemoryDoc,
   Monitor,
+  MonitorOutput,
   MonitorTemplate,
   OutboxMessage,
   OwnerProfile,
+  PersonalEvolutionSnapshot,
+  PersonalTelemetrySummary,
   PluginPatch,
   PluginSourceResult,
   PluginTestResult,
@@ -30,17 +45,23 @@ import type {
   ProfileProbeOption,
   ProfileProbeQuestion,
   ProfileProbeStatus,
+  RadarPaperItem,
   RelatedTask,
   RunRecord,
   Schedule,
   ScheduleFrequency,
   SearchResults,
+  Source,
   SourceHealth,
   SystemStatus,
   Task,
+  TaskStatus,
   ToolCallRecord,
+  UpdateSnapshot,
+  UserProfileSummary,
   VolumePolicy,
   WeeklyReport,
+  WorkspacesResponse,
 } from "./types";
 
 const USER_STORAGE_KEY = "alwayson:user";
@@ -183,6 +204,72 @@ export async function logout(): Promise<void> {
   }
 }
 
+function normalizeProfiles(raw: unknown): UserProfileSummary[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) =>
+    typeof item === "string"
+      ? { username: item, createdAt: "", lastActiveAt: "" }
+      : {
+          username: String((item as Record<string, unknown>)?.username ?? ""),
+          createdAt: String((item as Record<string, unknown>)?.createdAt ?? ""),
+          lastActiveAt: String((item as Record<string, unknown>)?.lastActiveAt ?? ""),
+        },
+  );
+}
+
+export interface AuthProfiles {
+  current: string | null;
+  primary: string | null;
+  needsRegistration: boolean;
+  profiles: UserProfileSummary[];
+  workspaceRoot: string;
+  userDir: string | null;
+  defaultWorkspace: string;
+}
+
+function normalizeAuthProfiles(res: Record<string, unknown>): AuthProfiles {
+  return {
+    current: (res.current as string | null) ?? null,
+    primary: (res.primary as string | null) ?? null,
+    needsRegistration: Boolean(res.needsRegistration),
+    profiles: normalizeProfiles(res.profiles),
+    workspaceRoot: String(res.workspaceRoot ?? ""),
+    userDir: (res.userDir as string | null) ?? null,
+    defaultWorkspace: String(res.defaultWorkspace ?? ""),
+  };
+}
+
+export async function getAuthProfiles(): Promise<AuthProfiles> {
+  return normalizeAuthProfiles(await request<Record<string, unknown>>("/api/auth/profiles"));
+}
+
+/** Register a brand-new user (first launch or 「新建用户」) and make it current. */
+export async function registerUser(username: string): Promise<AuthProfiles & { username: string }> {
+  const body = await request<Record<string, unknown>>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+  setCurrentUser(String(body.username));
+  return { ...normalizeAuthProfiles(body), username: String(body.username) };
+}
+
+/** Delete a user: the whole user folder is moved to `workspace/.trash/`. */
+export async function deleteUser(username: string): Promise<AuthProfiles & { trashPath: string }> {
+  const body = await request<Record<string, unknown>>(`/api/auth/profiles/${encodeURIComponent(username)}`, {
+    method: "DELETE",
+  });
+  return { ...normalizeAuthProfiles(body), trashPath: String(body.trashPath ?? "") };
+}
+
+export async function switchAuthProfile(username: string): Promise<AuthProfiles & { username: string; created: boolean }> {
+  const body = await request<Record<string, unknown>>("/api/auth/switch", {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+  setCurrentUser(String(body.username));
+  return { ...normalizeAuthProfiles(body), username: String(body.username), created: Boolean(body.created) };
+}
+
 
 export async function getBootstrap(): Promise<Bootstrap> {
   return request<Bootstrap>("/api/bootstrap");
@@ -216,6 +303,15 @@ export async function addCalendarSource(name: string, url: string): Promise<void
   await request("/api/sources", { method: "POST", body: JSON.stringify({ name, url, type: "calendar" }) });
 }
 
+/** Reveal the full token-bearing webhook URL for one push source (owner-only UI). */
+export async function revealWebhookEndpoint(sourceId: string): Promise<string> {
+  const body = await request<{ endpoint: string }>(
+    `/api/sources/${encodeURIComponent(sourceId)}/webhook-endpoint`,
+    { method: "POST" },
+  );
+  return body.endpoint;
+}
+
 export async function createMonitor(name: string, intent: string, sourceIds: string[]): Promise<void> {
   await request("/api/monitors", { method: "POST", body: JSON.stringify({ name, intent, sourceIds }) });
 }
@@ -234,8 +330,9 @@ export async function updateMonitor(
     volume?: VolumePolicy;
     maxSummaryChars?: number | null;
     tools?: string[];
-    output?: { channel: "local" | "webhook" | "feishu"; notify: "always" | "approval"; webhookUrl?: string; chatId?: string };
+    output?: MonitorOutput;
     group?: string;
+    workspaceDir?: string;
   },
 ): Promise<void> {
   await request(`/api/monitors/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) });
@@ -251,8 +348,9 @@ export async function replaceMonitor(
     volume: VolumePolicy;
     maxSummaryChars?: number | null;
     tools?: string[];
-    output?: { channel: "local" | "webhook" | "feishu"; notify: "always" | "approval"; webhookUrl?: string; chatId?: string };
+    output?: MonitorOutput;
     group?: string;
+    workspaceDir?: string;
   },
 ): Promise<void> {
   await request(`/api/monitors/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(config) });
@@ -272,6 +370,21 @@ export async function setBookmark(id: string, value: boolean): Promise<Task> {
     body: JSON.stringify({ value }),
   });
   return body.task;
+}
+
+export async function setChatMessageBookmark(id: string, bookmarked: boolean): Promise<ChatMessage> {
+  const body = await request<{ message: ChatMessage }>(`/api/chat/messages/${encodeURIComponent(id)}/bookmark`, {
+    method: "POST",
+    body: JSON.stringify({ bookmarked }),
+  });
+  return body.message;
+}
+
+export async function getBookmarks(): Promise<{
+  messages: Array<ChatMessage & { sessionTitle: string }>;
+  tasks: Task[];
+}> {
+  return request("/api/bookmarks");
 }
 
 export async function retryTask(id: string): Promise<void> {
@@ -334,13 +447,87 @@ export async function saveSettings(input: {
   clearKey?: boolean;
   provider?: string;
   model?: string;
+  demoMode?: boolean;
+  backgroundProvider?: string;
+  backgroundModel?: string;
+  ollamaBaseUrl?: string;
+  customProviders?: CustomProviderConfig[];
+  defaultWorkspace?: string;
+  briefingDailyEnabled?: boolean;
+  briefingDailyTime?: string;
+  briefingWeeklyEnabled?: boolean;
+  briefingWeeklyDay?: number;
+  briefingWeeklyTime?: string;
 }): Promise<void> {
   await request("/api/settings", { method: "POST", body: JSON.stringify(input) });
+}
+
+// ------------------------------------------------------------- API connections
+
+export async function saveApiConnection(input: {
+  id?: string;
+  name?: string;
+  provider: string;
+  model?: string;
+  apiKey?: string;
+  clearKey?: boolean;
+  makeActive?: boolean;
+}): Promise<void> {
+  await request("/api/settings/connections", { method: "POST", body: JSON.stringify(input) });
+}
+
+export async function activateApiConnection(id: string): Promise<void> {
+  await request(`/api/settings/connections/${encodeURIComponent(id)}/activate`, { method: "POST" });
+}
+
+export async function deleteApiConnection(id: string): Promise<void> {
+  await request(`/api/settings/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function discoverOllamaModels(baseUrl?: string): Promise<{
+  reachable: boolean;
+  baseUrl: string;
+  models: string[];
+}> {
+  const qs = baseUrl?.trim() ? `?baseUrl=${encodeURIComponent(baseUrl.trim())}` : "";
+  const res = await request<{ ok?: boolean; reachable?: boolean; baseUrl: string; models?: string[] }>(
+    `/api/providers/ollama/models${qs}`,
+  );
+  return {
+    reachable: Boolean(res.ok ?? res.reachable),
+    baseUrl: res.baseUrl,
+    models: res.models ?? [],
+  };
 }
 
 export async function getSystem(): Promise<SystemStatus> {
   const body = await request<{ system: SystemStatus }>("/api/system");
   return body.system;
+}
+
+// ------------------------------------------------------------------ updates
+
+export async function getUpdateSnapshot(): Promise<UpdateSnapshot> {
+  const body = await request<{ ok: boolean; update: UpdateSnapshot }>("/api/updates");
+  return body.update;
+}
+
+export async function checkForUpdates(): Promise<UpdateSnapshot> {
+  const body = await request<{ ok: boolean; update: UpdateSnapshot }>("/api/updates/check", { method: "POST" });
+  return body.update;
+}
+
+export async function backupBeforeUpdate(): Promise<{
+  ok: boolean;
+  backups: Array<{ username: string; path: string; bytes: number }>;
+  failures: Array<{ username: string; error: string }>;
+}> {
+  return request("/api/updates/backup", { method: "POST" });
+}
+
+/** What installing right now would interrupt (tasks pause and resume after restart). */
+export async function getUpdatePreflight(): Promise<{ running: number; queued: number; users: number }> {
+  return request("/api/updates/preflight");
 }
 
 // ------------------------------------------------------------------ plugins
@@ -433,10 +620,21 @@ export async function answerProfileProbe(input: {
 // ---------------------------------------------------------------- evolution
 
 export async function getEvolution(): Promise<EvolutionSnapshot> {
-  const body = await request<{ ok: boolean; status: EvolutionStatus; proposals: EvolutionProposal[] }>(
-    "/api/evolution",
-  );
-  return { status: body.status, proposals: body.proposals };
+  const body = await request<{
+    ok: boolean;
+    status: EvolutionStatus;
+    proposals: EvolutionProposal[];
+    radar?: RadarPaperItem[];
+    commits?: EvolutionCommitRecord[];
+    build?: EvolutionBuildStatus;
+  }>("/api/evolution");
+  return {
+    status: body.status,
+    proposals: body.proposals,
+    radar: body.radar ?? [],
+    commits: body.commits ?? [],
+    build: body.build,
+  };
 }
 
 export async function runEvolution(): Promise<EvolutionStatus> {
@@ -444,14 +642,56 @@ export async function runEvolution(): Promise<EvolutionStatus> {
   return body.status;
 }
 
+export async function refreshEvolutionRadar(): Promise<RadarPaperItem[]> {
+  const body = await request<{ ok: boolean; radar: RadarPaperItem[] }>("/api/evolution/radar", { method: "POST" });
+  return body.radar ?? [];
+}
+
+export async function bindEvolutionRepo(repoPath: string): Promise<{ repo: string; status: EvolutionStatus }> {
+  return request("/api/evolution/repo", {
+    method: "POST",
+    body: JSON.stringify({ repoPath }),
+  });
+}
+
 export async function approveEvolutionProposal(id: string): Promise<EvolutionApprovalResult> {
   const body = await request<{
     ok: boolean;
     proposal: EvolutionProposal;
     applied: boolean;
+    commitSha?: string;
     conflicts?: string[];
   }>(`/api/evolution/proposals/${encodeURIComponent(id)}/approve`, { method: "POST" });
-  return { proposal: body.proposal, applied: body.applied, conflicts: body.conflicts };
+  return { proposal: body.proposal, applied: body.applied, commitSha: body.commitSha, conflicts: body.conflicts };
+}
+
+export async function rebaseEvolutionProposal(id: string): Promise<{
+  proposal: EvolutionProposal;
+  rebased: boolean;
+  error?: string;
+}> {
+  return request(`/api/evolution/proposals/${encodeURIComponent(id)}/rebase`, { method: "POST" });
+}
+
+export async function rollbackEvolutionCommit(id: string): Promise<{
+  reverted: boolean;
+  commit?: EvolutionCommitRecord;
+  error?: string;
+}> {
+  return request(`/api/evolution/commits/${encodeURIComponent(id)}/rollback`, { method: "POST" });
+}
+
+export async function startEvolutionBuild(mode: "web" | "desktop"): Promise<EvolutionBuildStatus> {
+  const body = await request<{ ok: boolean; build: EvolutionBuildStatus }>("/api/evolution/build", {
+    method: "POST",
+    body: JSON.stringify({ mode }),
+  });
+  return body.build;
+}
+
+export async function getEvolutionBuildStatus(): Promise<EvolutionBuildStatus> {
+  const body = await request<{ ok: boolean; build: EvolutionBuildStatus }>("/api/evolution/build");
+  return body.build;
 }
 
 export async function rejectEvolutionProposal(id: string): Promise<EvolutionProposal> {
@@ -903,6 +1143,8 @@ export interface ChatHandlers {
   onDelta(text: string): void;
   onThinking(text: string): void;
   onTool(event: ChatToolEvent): void;
+  /** Server replaced the streamed text (e.g. blocked a system-prompt echo). */
+  onReplace?(text: string): void;
   /** Final SSE event of a turn: one periodic profile question. */
   onProbe?(question: ProfileProbeQuestion): void;
   onDone(): void;
@@ -946,11 +1188,32 @@ function readProbeQuestion(value: unknown): ProfileProbeQuestion | undefined {
   };
 }
 
-export async function streamChat(message: string, handlers: ChatHandlers, sessionId?: string, workbenchId?: string): Promise<void> {
+export interface StreamChatOptions {
+  workbenchId?: string;
+  workspaceDir?: string;
+  references?: ChatEntityRef[];
+}
+
+export async function streamChat(
+  message: string,
+  handlers: ChatHandlers,
+  sessionId?: string,
+  optionsOrWorkbenchId?: string | StreamChatOptions,
+): Promise<void> {
+  const opts: StreamChatOptions =
+    typeof optionsOrWorkbenchId === "string"
+      ? { workbenchId: optionsOrWorkbenchId }
+      : (optionsOrWorkbenchId ?? {});
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json", ...userHeaders() },
-    body: JSON.stringify({ message, sessionId, ...(workbenchId ? { workbenchId } : {}) }),
+    body: JSON.stringify({
+      message,
+      sessionId,
+      ...(opts.workbenchId ? { workbenchId: opts.workbenchId } : {}),
+      ...(opts.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
+      ...(opts.references?.length ? { references: opts.references } : {}),
+    }),
   });
   if (!response.ok || !response.body) {
     const raw = await response.text().catch(() => "");
@@ -975,6 +1238,7 @@ export async function streamChat(message: string, handlers: ChatHandlers, sessio
       if (event.type === "user" && typeof event.sessionId === "string" && event.sessionId) {
         handlers.onSession?.(event.sessionId);
       } else if (event.type === "delta") handlers.onDelta(String(event.text ?? ""));
+      else if (event.type === "replace") handlers.onReplace?.(String(event.text ?? ""));
       else if (event.type === "thinking_delta") handlers.onThinking(String(event.text ?? ""));
       else if (event.type === "tool") {
         handlers.onTool({
@@ -1024,10 +1288,22 @@ export async function streamChat(message: string, handlers: ChatHandlers, sessio
 }
 
 
-export async function createChatSession(title = "新对话"): Promise<ChatSession> {
+export async function createChatSession(
+  titleOrOptions: string | { title?: string; workspaceDir?: string; automationId?: string } = "新对话",
+): Promise<ChatSession> {
+  const payload =
+    typeof titleOrOptions === "string" ? { title: titleOrOptions } : titleOrOptions;
   const body = await request<{ session: ChatSession }>("/api/chat/sessions", {
     method: "POST",
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(payload),
+  });
+  return body.session;
+}
+
+export async function updateChatSessionWorkspace(sessionId: string, workspaceDir: string): Promise<ChatSession> {
+  const body = await request<{ session: ChatSession }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ workspaceDir }),
   });
   return body.session;
 }
@@ -1037,6 +1313,31 @@ export async function getChatMessages(sessionId: string): Promise<ChatMessage[]>
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
   );
   return body.messages;
+}
+
+/** Branch a conversation at an arbitrary message (copy all messages up to it). */
+export async function forkChatSession(
+  sessionId: string,
+  messageId: string,
+  title?: string,
+): Promise<{ session: ChatSession; messages: ChatMessage[] }> {
+  return request<{ session: ChatSession; messages: ChatMessage[] }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/fork`,
+    { method: "POST", body: JSON.stringify({ messageId, ...(title ? { title } : {}) }) },
+  );
+}
+
+export async function recordChatSlashTurn(
+  sessionId: string | undefined,
+  command: string,
+  reply: string,
+  workspaceDir?: string,
+): Promise<{ sessionId: string; messages: ChatMessage[] }> {
+  const target = sessionId ? encodeURIComponent(sessionId) : "current";
+  return request<{ sessionId: string; messages: ChatMessage[] }>(`/api/chat/sessions/${target}/slash`, {
+    method: "POST",
+    body: JSON.stringify({ command, reply, workspaceDir }),
+  });
 }
 
 export async function pinChatSession(sessionId: string, pinned: boolean): Promise<void> {
@@ -1151,4 +1452,401 @@ export async function consolidateMemoryRsiApi(syncToProfile = false): Promise<{
     body: JSON.stringify({ syncToProfile }),
   });
   return { stats: body.stats, result: body.result };
+}
+
+// -------------------------------------------------- workspaces, sources, automations & personal evolution
+
+export async function getWorkspaces(dir?: string): Promise<WorkspacesResponse> {
+  const qs = dir !== undefined ? `?dir=${encodeURIComponent(dir)}` : "";
+  return request<WorkspacesResponse>(`/api/workspaces${qs}`);
+}
+
+export async function validateWorkspace(path: string, createIfMissing = true): Promise<{
+  path: string;
+  recentWorkspaces: string[];
+}> {
+  const res = await request<{
+    path?: string;
+    workspace?: { path: string };
+    recentWorkspaces?: string[];
+  }>("/api/workspaces/validate", {
+    method: "POST",
+    body: JSON.stringify({ path, createIfMissing }),
+  });
+  return {
+    path: res.workspace?.path ?? res.path ?? path,
+    recentWorkspaces: res.recentWorkspaces ?? [],
+  };
+}
+
+export async function listSources(): Promise<Source[]> {
+  const body = await request<{ sources: Source[] }>("/api/sources");
+  return body.sources;
+}
+
+export async function updateSource(
+  id: string,
+  patch: {
+    name?: string;
+    url?: string;
+    query?: string;
+    path?: string;
+    maxItems?: number;
+    watch?: boolean;
+    secret?: string;
+    config?: Record<string, unknown>;
+  },
+): Promise<Source> {
+  const body = await request<{ source: Source }>(`/api/sources/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+  return body.source;
+}
+
+export async function deleteSource(id: string): Promise<{ removedId: string; detachedMonitors: number }> {
+  return request(`/api/sources/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function pollSource(id: string): Promise<{ fetched: number; newEvents: number }> {
+  return request(`/api/sources/${encodeURIComponent(id)}/poll`, { method: "POST" });
+}
+
+export async function listAutomations(): Promise<{
+  automations: AutomationItem[];
+  monitors: Monitor[];
+  schedules: Schedule[];
+}> {
+  return request("/api/automations");
+}
+
+export async function createAutomation(body: Record<string, unknown>): Promise<{
+  kind: "monitor" | "schedule";
+  monitor?: Monitor;
+  schedule?: Schedule;
+}> {
+  return request("/api/automations", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateAutomation(
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<{
+  kind: "monitor" | "schedule";
+  monitor?: Monitor;
+  schedule?: Schedule;
+}> {
+  return request(`/api/automations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteAutomation(id: string): Promise<void> {
+  await request(`/api/automations/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function runAutomationNow(id: string): Promise<{
+  kind: "monitor" | "schedule";
+  task?: Task;
+  polled?: number;
+  newEvents?: number;
+}> {
+  return request(`/api/automations/${encodeURIComponent(id)}/run`, { method: "POST" });
+}
+
+export async function ensureAutomationChat(id: string): Promise<ChatSession> {
+  const body = await request<{ ok: boolean; session: ChatSession }>(
+    `/api/automations/${encodeURIComponent(id)}/ensure-chat`,
+    { method: "POST" },
+  );
+  return body.session;
+}
+
+export async function queryTasks(params: {
+  status?: TaskStatus | "all";
+  monitorId?: string;
+  scheduleId?: string;
+  bookmarked?: boolean;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ tasks: Task[]; total: number; limit: number; offset: number }> {
+  const search = new URLSearchParams();
+  if (params.status && params.status !== "all") search.set("status", params.status);
+  if (params.monitorId) search.set("monitorId", params.monitorId);
+  if (params.scheduleId) search.set("scheduleId", params.scheduleId);
+  if (params.bookmarked) search.set("bookmarked", "1");
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (typeof params.limit === "number") search.set("limit", String(params.limit));
+  if (typeof params.offset === "number") search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return request(`/api/tasks${qs ? `?${qs}` : ""}`);
+}
+
+export async function getTaskDetail(id: string): Promise<{ task: Task; runs: RunRecord[] }> {
+  return request(`/api/tasks/${encodeURIComponent(id)}`);
+}
+
+export async function getNotifications(limit = 40): Promise<{
+  notifications: OutboxMessage[];
+  unread: number;
+  pendingApproval: number;
+}> {
+  const res = await request<{
+    items?: OutboxMessage[];
+    notifications?: OutboxMessage[];
+    unreadCount?: number;
+    unread?: number;
+    pendingApprovalCount?: number;
+    pendingApproval?: number;
+  }>(`/api/notifications?limit=${limit}`);
+  return {
+    notifications: res.items ?? res.notifications ?? [],
+    unread: res.unreadCount ?? res.unread ?? 0,
+    pendingApproval: res.pendingApprovalCount ?? res.pendingApproval ?? 0,
+  };
+}
+
+export async function markNotificationsRead(ids?: string[]): Promise<{ updated: number; unread: number }> {
+  const res = await request<{ marked?: number; updated?: number; unreadCount?: number; unread?: number }>(
+    "/api/notifications/read",
+    {
+      method: "POST",
+      body: JSON.stringify(ids?.length ? { ids } : {}),
+    },
+  );
+  return {
+    updated: res.marked ?? res.updated ?? 0,
+    unread: res.unreadCount ?? res.unread ?? 0,
+  };
+}
+
+function normalizeSkill(raw: Record<string, unknown>): CustomSkill {
+  return {
+    id: String(raw.id ?? ""),
+    name: String(raw.name ?? ""),
+    icon: typeof raw.icon === "string" && raw.icon ? raw.icon : "⚡",
+    description: String(raw.description ?? raw.summary ?? ""),
+    prompt: String(raw.prompt ?? raw.instructions ?? ""),
+    triggerHint: typeof raw.triggerHint === "string" ? raw.triggerHint : undefined,
+    enabled: raw.enabled !== false,
+    origin: raw.origin === "synthesized" ? "synthesized" : "manual",
+    usageCount: Number(raw.usageCount ?? 0),
+    createdAt: String(raw.createdAt ?? ""),
+    updatedAt: String(raw.updatedAt ?? ""),
+  };
+}
+
+function normalizePlaybook(raw: Record<string, unknown>): AgentPlaybook {
+  return {
+    id: String(raw.id ?? ""),
+    pluginId: String(raw.pluginId ?? "core"),
+    toolName: typeof raw.toolName === "string" ? raw.toolName : undefined,
+    title: String(raw.title ?? ""),
+    rule: String(raw.rule ?? raw.guidance ?? ""),
+    failurePattern: typeof raw.failurePattern === "string" ? raw.failurePattern : typeof raw.symptom === "string" ? raw.symptom : undefined,
+    enabled: raw.enabled !== false,
+    hitCount: Number(raw.hitCount ?? 0),
+    createdAt: String(raw.createdAt ?? ""),
+    updatedAt: String(raw.updatedAt ?? ""),
+  };
+}
+
+export async function getPersonalEvolution(): Promise<PersonalEvolutionSnapshot> {
+  const res = await request<{
+    telemetry: PersonalTelemetrySummary;
+    proposals?: InternalEvolutionProposal[];
+    skills?: Array<Record<string, unknown>>;
+    playbooks?: Array<Record<string, unknown>>;
+    dynamicPlugins?: PersonalEvolutionSnapshot["dynamicPlugins"];
+  }>("/api/evolution/personal");
+  return {
+    telemetry: res.telemetry,
+    proposals: res.proposals ?? [],
+    skills: (res.skills ?? []).map(normalizeSkill),
+    playbooks: (res.playbooks ?? []).map(normalizePlaybook),
+    dynamicPlugins: res.dynamicPlugins ?? [],
+  };
+}
+
+export async function analyzePersonalEvolution(): Promise<{
+  created: InternalEvolutionProposal[];
+  proposals: InternalEvolutionProposal[];
+  telemetry: PersonalTelemetrySummary;
+}> {
+  return request("/api/evolution/personal/analyze", { method: "POST" });
+}
+
+export async function approvePersonalProposal(id: string): Promise<InternalEvolutionProposal> {
+  const body = await request<{ proposal: InternalEvolutionProposal }>(
+    `/api/evolution/personal/proposals/${encodeURIComponent(id)}/approve`,
+    { method: "POST" },
+  );
+  return body.proposal;
+}
+
+export async function rejectPersonalProposal(id: string): Promise<InternalEvolutionProposal> {
+  const body = await request<{ proposal: InternalEvolutionProposal }>(
+    `/api/evolution/personal/proposals/${encodeURIComponent(id)}/reject`,
+    { method: "POST" },
+  );
+  return body.proposal;
+}
+
+export async function rollbackPersonalProposal(id: string): Promise<InternalEvolutionProposal> {
+  const body = await request<{ proposal: InternalEvolutionProposal }>(
+    `/api/evolution/personal/proposals/${encodeURIComponent(id)}/rollback`,
+    { method: "POST" },
+  );
+  return body.proposal;
+}
+
+export async function createCustomSkill(input: {
+  name: string;
+  icon?: string;
+  description?: string;
+  prompt: string;
+  triggerHint?: string;
+}): Promise<CustomSkill> {
+  const body = await request<{ skill: CustomSkill }>("/api/evolution/personal/skills", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.skill;
+}
+
+export async function updateCustomSkill(
+  id: string,
+  patch: Partial<Pick<CustomSkill, "name" | "icon" | "description" | "prompt" | "triggerHint" | "enabled">>,
+): Promise<CustomSkill> {
+  const body = await request<{ skill: CustomSkill }>(
+    `/api/evolution/personal/skills/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
+  return body.skill;
+}
+
+export async function deleteCustomSkill(id: string): Promise<void> {
+  await request(`/api/evolution/personal/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function createPlaybook(input: {
+  pluginId?: string;
+  toolName?: string;
+  title: string;
+  rule: string;
+  failurePattern?: string;
+}): Promise<AgentPlaybook> {
+  const body = await request<{ playbook: AgentPlaybook }>("/api/evolution/personal/playbooks", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.playbook;
+}
+
+export async function updatePlaybook(
+  id: string,
+  patch: Partial<Pick<AgentPlaybook, "pluginId" | "toolName" | "title" | "rule" | "failurePattern" | "enabled">>,
+): Promise<AgentPlaybook> {
+  const body = await request<{ playbook: AgentPlaybook }>(
+    `/api/evolution/personal/playbooks/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
+  return body.playbook;
+}
+
+export async function deletePlaybook(id: string): Promise<void> {
+  await request(`/api/evolution/personal/playbooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function proposeDynamicPlugin(input: {
+  pluginId: string;
+  name: string;
+  description: string;
+  code: string;
+  autoApprove?: boolean;
+}): Promise<{ proposal?: InternalEvolutionProposal; plugins: PluginView[] }> {
+  return request("/api/evolution/personal/dynamic-plugin", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function reloadDynamicPlugins(): Promise<{ loaded: string[]; errors: string[]; plugins: PluginView[] }> {
+  return request("/api/plugins/reload-dynamic", { method: "POST" });
+}
+
+// -------------------------------------------- Personal Activity & Companion Pet
+
+export async function getActivities(options?: {
+  date?: string;
+  days?: number;
+  kind?: ActivityKind;
+  limit?: number;
+}): Promise<{ date: string; journalPath: string; entries: ActivityEntry[] }> {
+  const qs = new URLSearchParams();
+  if (options?.date) qs.set("date", options.date);
+  if (options?.days) qs.set("days", String(options.days));
+  if (options?.kind) qs.set("kind", options.kind);
+  if (options?.limit) qs.set("limit", String(options.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request(`/api/activities${suffix}`);
+}
+
+export async function scanActivities(): Promise<{
+  added: number;
+  entries: ActivityEntry[];
+  feishuError?: string;
+}> {
+  return request("/api/activities/scan", { method: "POST" });
+}
+
+export async function getPetState(): Promise<PetState> {
+  const body = await request<{ ok: boolean; pet: PetState }>("/api/pet/state");
+  return body.pet;
+}
+
+export async function savePetAvatar(input: {
+  name?: string;
+  avatarMode?: "default" | "custom";
+  imageDataUrl?: string;
+}): Promise<{ ok: boolean; customAvatarUrl?: string }> {
+  return request("/api/pet/avatar", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function resetPetAvatar(): Promise<void> {
+  await request("/api/pet/avatar", { method: "DELETE" });
+}
+
+/** Desktop-pet chat goes through the main chat orchestrator (dedicated "🐾 Heron 桌宠陪伴" session). */
+export async function chatWithPet(
+  message: string,
+): Promise<{ ok: boolean; reply: string; action: PetAction; sessionId?: string; needsModel?: boolean }> {
+  return request("/api/pet/chat", {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  });
+}
+
+/** Progress checkpoint of one task (null when the task never started a checkpointed run). */
+export async function getTaskCheckpoint(taskId: string): Promise<import("./types").TaskCheckpointView | null> {
+  const body = await request<{ ok: boolean; checkpoint: import("./types").TaskCheckpointView | null }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/checkpoint`,
+  );
+  return body.checkpoint ?? null;
+}
+
+/** Tasks that are running or were interrupted and will resume from their checkpoint. */
+export async function getActiveCheckpoints(): Promise<import("./types").ActiveTaskCheckpoint[]> {
+  const body = await request<{ ok: boolean; checkpoints: import("./types").ActiveTaskCheckpoint[] }>(
+    "/api/checkpoints/active",
+  );
+  return body.checkpoints ?? [];
 }

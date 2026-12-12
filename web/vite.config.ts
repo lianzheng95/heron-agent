@@ -7,6 +7,9 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   root,
+  resolve: {
+    preserveSymlinks: true,
+  },
   plugins: [react()],
   server: {
     // Overridable so a QA instance can run beside a developer's own server

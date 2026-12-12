@@ -1,5 +1,12 @@
 import { findSkill } from "./catalog.js";
-import type { Workbench, WorkbenchScenario } from "./types.js";
+import type { Workbench, WorkbenchScenario, WorkbenchSkill } from "./types.js";
+
+function resolveSkills(skillIds: string[], extraSkills?: WorkbenchSkill[]): WorkbenchSkill[] {
+  const byId = new Map((extraSkills ?? []).map((s) => [s.id, s]));
+  return skillIds
+    .map((id) => findSkill(id) ?? byId.get(id))
+    .filter((skill): skill is WorkbenchSkill => Boolean(skill));
+}
 
 /**
  * The workbench is the same agent loop as chat/tasks; this prompt only adds the
@@ -11,11 +18,10 @@ export function buildWorkbenchInstruction(input: {
   scenario: WorkbenchScenario;
   prompt: string;
   skillIds: string[];
+  extraSkills?: WorkbenchSkill[];
 }): string {
-  const { workbench, scenario, prompt, skillIds } = input;
-  const skills = skillIds
-    .map((id) => findSkill(id))
-    .filter((skill): skill is NonNullable<typeof skill> => Boolean(skill));
+  const { workbench, scenario, prompt, skillIds, extraSkills } = input;
+  const skills = resolveSkills(skillIds, extraSkills);
   const deliverable =
     scenario.artifactKinds.includes("docx") || scenario.artifactKinds.includes("markdown")
       ? "优先输出结构完整的 Markdown（标题层级、表格、清单），以便直接保存为文档/网页/演示。"
@@ -47,11 +53,10 @@ export function buildWorkbenchChatContext(input: {
   workbench: Workbench;
   scenario: WorkbenchScenario;
   skillIds: string[];
+  extraSkills?: WorkbenchSkill[];
 }): string {
-  const { workbench, scenario, skillIds } = input;
-  const skills = skillIds
-    .map((id) => findSkill(id))
-    .filter((skill): skill is NonNullable<typeof skill> => Boolean(skill));
+  const { workbench, scenario, skillIds, extraSkills } = input;
+  const skills = resolveSkills(skillIds, extraSkills);
   return [
     "当前处于「工作台」模式。这是该工作台的专属对话，不是普通首页对话。",
     `工作台：「${workbench.name}」`,

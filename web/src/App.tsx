@@ -1,73 +1,93 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  activateApiConnection,
+  approveAllOutboxMessages,
+  createChatSession,
+  deleteChatSession,
+  deleteUser,
+  ensureAutomationChat,
+  forkChatSession,
+  getAuthProfiles,
+  getBookmarks,
+  getBootstrap,
+  getChatMessages,
+  getPersonalEvolution,
+  getSystem,
+  pinChatSession,
+  recordChatSlashTurn,
+  registerUser,
+  rejectAllOutboxMessages,
+  renameChatSession,
+  searchAll,
+  setChatMessageBookmark,
+  setCurrentUser,
+  streamChat,
+  switchAuthProfile,
+  updateAutomation,
+  updateChatSessionWorkspace,
+} from "./api";
+import { AutomationCreatorModal } from "./AutomationCreatorModal";
+import { AutomationWorkspace, type AutomationTab } from "./AutomationWorkspace";
+import { BriefingWorkspace } from "./BriefingWorkspace";
+import { ChatPanel, nextTurnSuggestion, SLASH_COMMANDS } from "./ChatPanel";
+import { CommandPalette, type CommandItem } from "./CommandPalette";
+import { EvolutionView } from "./EvolutionView";
+import { HeronGlyph } from "./HeronGlyph";
+import { IconAuto, IconMoon, IconPet, IconSun } from "./LineIcons";
+import { InboxWorkspace } from "./InboxWorkspace";
+import { formatVolumePolicy } from "./monitor-config";
+import { NotificationBell } from "./NotificationBell";
+import { OpsModal } from "./OpsModal";
+import { notifyPetChatSentiment } from "./pet-chat-signals";
+import { PluginsView } from "./PluginsView";
+import { SettingsModal } from "./SettingsModal";
+import { SetupWizard } from "./SetupWizard";
+import { statusWord } from "./shared/format";
+import { useEventStream } from "./shared/useEventStream";
+import { useHashRoute, type AppView } from "./shared/useHashRoute";
+import { Sidebar, type BriefingPeriod, type MonitorSubTab, type OfficeRailApp, type WorkspaceView } from "./Sidebar";
+import type { OfficeAppId } from "./apps/office/types";
+import { TaskDetailDrawer } from "./TaskDetailDrawer";
+import { TasksWorkspace, type TasksHubTab } from "./TasksWorkspace";
+import { buildChatNotes, discussedTaskIds, discussedTaskSessions, shouldSyncBootstrapChat } from "./thread-model";
+import { LifeWorkspace } from "./LifeWorkspace";
+import { AboutModal } from "./AboutModal";
+import { TitleBar } from "./TitleBar";
+import { UpdateModal } from "./UpdateModal";
+import { UPDATE_AVAILABLE_EVENT, UpdateReminder } from "./UpdateReminder";
 import type {
   Bootstrap,
+  ChatEntityRef,
   ChatMessage,
   ChatToolTrace,
+  CustomSkill,
   ProfileProbeAction,
   ProfileProbeQuestion,
   SearchResults,
   Task,
   TaskStatus,
+  UserProfileSummary,
 } from "./types";
-import {
-  ApiError,
-  approveAllOutboxMessages,
-  bulkAppendIntent,
-  createChatSession,
-  getBootstrap,
-  getChatMessages,
-  getCurrentUser,
-  getMe,
-  getSystem,
-  logout,
-  pinChatSession,
-  rejectAllOutboxMessages,
-  setCurrentUser,
-  searchAll,
-  setMonitorsEnabled,
-  streamChat,
-  updateMonitor,
-} from "./api";
-import { formatVolumePolicy } from "./monitor-config";
-import { OpsModal } from "./OpsModal";
-import { ChatPanel, nextTurnSuggestion, SLASH_COMMANDS } from "./ChatPanel";
-import { MonitorsModal } from "./MonitorsModal";
-import { SettingsModal } from "./SettingsModal";
-import { LoginScreen } from "./LoginScreen";
-import { OnboardingChat } from "./OnboardingChat";
-import { Sidebar, type BriefingPeriod, type MonitorSubTab, type WorkspaceView } from "./Sidebar";
-import { HeronGlyph } from "./HeronGlyph";
-import { MonitorWorkspace } from "./MonitorWorkspace";
-import { ResultsWorkspace, SavedWorkspace, SearchWorkspace } from "./WorkspaceViews";
-import { BriefingWorkspace } from "./BriefingWorkspace";
-import { InboxWorkspace } from "./InboxWorkspace";
-import { buildChatNotes, discussedTaskIds, discussedTaskSessions, shouldSyncBootstrapChat } from "./thread-model";
-import { PluginsView } from "./PluginsView";
-import { EvolutionView } from "./EvolutionView";
-import { CommandPalette, type CommandItem } from "./CommandPalette";
 import { listWorkbenches } from "./workbench-api";
 import type { WorkbenchSummary } from "./workbench-types";
+import { ResultsWorkspace, SavedWorkspace, SearchWorkspace, officeSearchTarget } from "./WorkspaceViews";
+import { UsersView } from "./UsersView";
 
 const WorkbenchWorkspace = lazy(() =>
   import("./WorkbenchWorkspace").then((module) => ({ default: module.WorkbenchWorkspace })),
 );
 
-const STATUS_LABEL: Record<TaskStatus, string> = {
-  queued: "排队中",
-  running: "处理中",
-  waiting_user: "需要你",
-  done: "已完成",
-  cancelled: "已跳过",
-  failed: "失败",
-};
+const OfficeWorkspace = lazy(() =>
+  import("./apps/office/OfficeWorkspace").then((module) => ({ default: module.OfficeWorkspace })),
+);
 
 function uid(prefix: string) {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 const PROBE_OUTCOMES_KEY = "alwayson:probe:outcomes";
+const WIZARD_DISMISSED_KEY = "heron:setup_dismissed";
 
-/** Which questions this browser already resolved, so a reload doesn't re-ask them. */
 function loadProbeOutcomes(): Record<string, ProfileProbeAction> {
   try {
     const parsed = JSON.parse(localStorage.getItem(PROBE_OUTCOMES_KEY) ?? "{}") as unknown;
@@ -87,116 +107,94 @@ function shortText(text: string, max = 120) {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
-function Icon({ name }: { name: "play" | "stop" | "settings" | "sources" | "send" | "plus" | "close" | "link" | "refresh" | "pulse" | "digest" | "folder" }) {
-  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
-  switch (name) {
-    case "play":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none" /></svg>;
-    case "stop":
-      return <svg viewBox="0 0 24 24" {...common}><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none" /></svg>;
-    case "settings":
-      return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.5a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.35.36.66.64.91.3.26.68.4 1.07.4H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.69z" /></svg>;
-    case "sources":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M4 6h16M4 12h16M4 18h10" /><circle cx="19" cy="18" r="2" /></svg>;
-    case "folder":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h3.6c.4 0 .8.16 1.06.44l1.1 1.12c.28.28.66.44 1.06.44h6.18A1.5 1.5 0 0 1 20 9.5v8A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z" /></svg>;
-    case "send":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M4 12l16-7-4.5 14-3.5-5.5z" /><path d="M12 13.5L20 5" /></svg>;
-    case "plus":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M12 5v14M5 12h14" /></svg>;
-    case "close":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M6 6l12 12M18 6L6 18" /></svg>;
-    case "link":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M10 13a5 5 0 0 0 7.54.54l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15" /><path d="M14 11a5 5 0 0 0-7.54-.54l-2 2a5 5 0 0 0 7.07 7.07l1.15-1.15" /></svg>;
-    case "refresh":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M20 11a8 8 0 1 0-2.34 5.66" /><path d="M20 4v7h-7" /></svg>;
-    case "pulse":
-      return <svg viewBox="0 0 24 24" {...common}><path d="M3 12h4l2.5-7 4 14 2.5-7H21" /></svg>;
-    case "digest":
-      return <svg viewBox="0 0 24 24" {...common}><rect x="5" y="4" width="14" height="16" rx="2" /><path d="M9 9h6M9 13h6M9 17h3" /></svg>;
-  }
-}
-
-function App() {
+export function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
-  const [user, setUser] = useState<string | null>(() => getCurrentUser());
-  const [loginSeed, setLoginSeed] = useState("");
+  const [user, setUser] = useState<string | null>(null);
+  const [needsRegistration, setNeedsRegistration] = useState(false);
+  const [creatingNewUser, setCreatingNewUser] = useState(false);
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [userDir, setUserDir] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<UserProfileSummary[]>([]);
+  const [authDefaultWorkspace, setAuthDefaultWorkspace] = useState("");
+  const [customSkills, setCustomSkills] = useState<CustomSkill[]>([]);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  /** Questions this browser already answered/skipped/dismissed, keyed by question id. */
   const [probeOutcomes, setProbeOutcomes] = useState<Record<string, ProfileProbeAction>>(loadProbeOutcomes);
   const [chatSessionId, setChatSessionId] = useState<string | undefined>(undefined);
   const chatSessionRef = useRef<string | undefined>(undefined);
-  const pendingNewChatRef = useRef(false);
+  // Until the user picks a conversation, the main area is the blank "新会话" page
+  // — never an auto-restored old thread.
+  const pendingNewChatRef = useRef(true);
   const slashOverlayRef = useRef(false);
   const [streaming, setStreaming] = useState(false);
-  const [modal, setModal] = useState<"monitors" | "settings" | "ops" | "digest" | null>(null);
+  const streamingRef = useRef(false);
+
+  // Per-session workspace state
+  const [pendingWorkspaceDir, setPendingWorkspaceDir] = useState("");
+  const [pendingAutomationId, setPendingAutomationId] = useState<string | undefined>(undefined);
+  const [pendingAutomationLabel, setPendingAutomationLabel] = useState<string | undefined>(undefined);
+  const [chatExternalDraft, setChatExternalDraft] = useState<{ text: string; nonce: number } | undefined>(undefined);
+
+  // Views & overlays
   const [view, setView] = useState<WorkspaceView>("chat");
+  // The frameless title bar owns the rail fold; keep it across restarts so the
+  // workspace comes back exactly as wide as the user left it.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("heron:sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [officeApp, setOfficeApp] = useState<OfficeAppId>("docs");
+  const [officeItemId, setOfficeItemId] = useState<string | undefined>(undefined);
+  const [tasksHubTab, setTasksHubTab] = useState<TasksHubTab>("list");
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [drawerTaskId, setDrawerTaskId] = useState<string | null>(null);
+  const [wizardDismissed, setWizardDismissed] = useState<boolean>(
+    () => localStorage.getItem(WIZARD_DISMISSED_KEY) === "1",
+  );
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const wizardAutoOpenedRef = useRef(false);
+  const [savedTotalCount, setSavedTotalCount] = useState(0);
+
   const [workbenches, setWorkbenches] = useState<WorkbenchSummary[]>([]);
   const [activeWorkbenchId, setActiveWorkbenchId] = useState<string | undefined>(undefined);
+  const [activeAutomationId, setActiveAutomationId] = useState<string | undefined>(undefined);
+  const [activeAutomationTab, setActiveAutomationTab] = useState<AutomationTab>("results");
   const [opsInitialTab, setOpsInitialTab] = useState<"overview" | "approvals">("overview");
-  /** Which settings block to scroll to when the user is sent there from elsewhere. */
-  const [settingsFocus, setSettingsFocus] = useState<"feishu" | undefined>(undefined);
-  /** First run: the interview takes over the chat surface until the user dismisses it. */
-  const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);  const openSettings = (focus?: "feishu") => {
-    setSettingsFocus(focus);
-    setView("settings");
-  };
   const [resultStatus, setResultStatus] = useState<TaskStatus | "all">("all");
   const [resultMonitorFilter, setResultMonitorFilter] = useState<string>("all");
   const [briefingPeriod, setBriefingPeriod] = useState<BriefingPeriod>("day");
-  const [activeMonitorTab, setActiveMonitorTab] = useState<MonitorSubTab>("results");
   const [inboxHighlightEventId, setInboxHighlightEventId] = useState<string | undefined>(undefined);
-  const allKnownMessages = useMemo(
-    () => [...(bootstrap?.state.chat ?? []), ...messages],
-    [bootstrap?.state.chat, messages],
-  );
-  const discussed = useMemo(() => discussedTaskIds(allKnownMessages), [allKnownMessages]);
-  const discussedSessions = useMemo(() => discussedTaskSessions(allKnownMessages), [allKnownMessages]);
-  const chatNotes = useMemo(() => buildChatNotes(allKnownMessages), [allKnownMessages]);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
-  const refreshWorkbenches = useCallback(async () => {
+
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<{ title: string; body: string; error: boolean } | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
+  const sseRefreshTimerRef = useRef<number | undefined>(undefined);
+
+  const [seen, setSeen] = useState<Record<string, string>>(() => {
     try {
-      setWorkbenches(await listWorkbenches());
+      return JSON.parse(localStorage.getItem("alwayson:seen") ?? "{}") as Record<string, string>;
     } catch {
-      // The workbench surface shows its own error; the rail simply stays empty.
+      return {};
     }
-  }, []);
-  useEffect(() => {
-    if (user) void refreshWorkbenches();
-  }, [user, refreshWorkbenches]);
-  const workbenchChats = useMemo(() => {
-    const map: Record<string, { name: string; icon: string; scenarioName: string }> = {};
-    for (const workbench of workbenches) {
-      if (!workbench.chatSessionId) continue;
-      map[workbench.chatSessionId] = {
-        name: workbench.name,
-        icon: workbench.scenarioIcon,
-        scenarioName: workbench.scenarioName,
-      };
-    }
-    return map;
-  }, [workbenches]);
-  const workbenchByChatSession = useMemo(() => {
-    const map = new Map<string, WorkbenchSummary>();
-    for (const workbench of workbenches) {
-      if (workbench.chatSessionId) map.set(workbench.chatSessionId, workbench);
-    }
-    return map;
-  }, [workbenches]);
-  const activeWorkbenchSessionId = useMemo(
-    () => workbenches.find((workbench) => workbench.id === activeWorkbenchId)?.chatSessionId,
-    [workbenches, activeWorkbenchId],
-  );
+  });
+
   const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
     try {
       const saved = localStorage.getItem("heron:theme");
       if (saved === "light" || saved === "dark") return saved;
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return "system";
   });
@@ -205,21 +203,189 @@ function App() {
     const root = document.documentElement;
     if (theme === "system") {
       root.removeAttribute("data-theme");
-      try {
-        localStorage.removeItem("heron:theme");
-      } catch {
-        // ignore
-      }
+      localStorage.removeItem("heron:theme");
     } else {
       root.dataset.theme = theme;
-      try {
-        localStorage.setItem("heron:theme", theme);
-      } catch {
-        // ignore
-      }
+      localStorage.setItem("heron:theme", theme);
     }
   }, [theme]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("heron:sidebar-collapsed", sidebarCollapsed ? "1" : "0");
+    } catch {
+      // localStorage can be unavailable (private mode / quota); layout still works this session.
+    }
+  }, [sidebarCollapsed]);
+
+  // The Heron title-bar menu opens the release centre; other surfaces (for
+  // example future settings shortcuts) can reuse the same DOM event.
+  useEffect(() => {
+    const openUpdates = () => setUpdateOpen(true);
+    window.addEventListener("heron:check-updates", openUpdates);
+    return () => window.removeEventListener("heron:check-updates", openUpdates);
+  }, []);
+
+  const cycleTheme = () =>
+    setTheme((current) => (current === "dark" ? "light" : current === "light" ? "system" : "dark"));
+
+  const showToast = useCallback((title: string, body: string, isError = false) => {
+    setToast({ title, body, error: isError });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 6000);
+  }, []);
+
+  // 1. Boot: open the user that was active when Heron last closed (`primary`),
+  //    or enter the registration wizard if the workspace has no users yet.
+  useEffect(() => {
+    let cancelled = false;
+    // Keep the identity already persisted in localStorage while we resolve the
+    // primary profile: clearing it here made a deep-linked chat issue its first
+    // /messages request as the anonymous instance (spurious 404s on boot).
+    void getAuthProfiles()
+      .then((res) => {
+        if (cancelled) return;
+        setProfiles(res.profiles);
+        setWorkspaceRoot(res.workspaceRoot);
+        setUserDir(res.userDir);
+        setAuthDefaultWorkspace(res.defaultWorkspace);
+        if (res.needsRegistration || !res.primary) {
+          setNeedsRegistration(true);
+          setCurrentUser(null);
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+        setNeedsRegistration(false);
+        setCurrentUser(res.primary);
+        setUser(res.primary);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshWorkbenches = useCallback(async () => {
+    try {
+      setWorkbenches(await listWorkbenches());
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshSkills = useCallback(async () => {
+    try {
+      const snap = await getPersonalEvolution();
+      setCustomSkills(snap.skills);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await getBootstrap();
+      setBootstrap(next);
+      const bootstrapSessionId =
+        next.state.chat[next.state.chat.length - 1]?.sessionId ?? next.state.chatSessions[0]?.id;
+      if (
+        shouldSyncBootstrapChat({
+          streaming: streamingRef.current,
+          pendingNewChat: pendingNewChatRef.current,
+          hasLocalSlash: slashOverlayRef.current,
+          activeSessionId: chatSessionRef.current,
+          bootstrapSessionId,
+        })
+      ) {
+        setMessages(next.state.chat);
+        if (!chatSessionRef.current && bootstrapSessionId) {
+          chatSessionRef.current = bootstrapSessionId;
+          setChatSessionId(bootstrapSessionId);
+        }
+      }
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const refreshBookmarksCount = useCallback(async () => {
+    try {
+      const res = await getBookmarks();
+      const msgTaskIds = new Set(res.messages.map((m) => m.taskCard?.taskId).filter(Boolean));
+      const standalone = res.tasks.filter((t) => !msgTaskIds.has(t.id)).length;
+      setSavedTotalCount(res.messages.length + standalone);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    void refresh();
+    void refreshWorkbenches();
+    void refreshSkills();
+    void refreshBookmarksCount();
+    // Calm 30s fallback heartbeat (real-time updates arrive via SSE below)
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [user, refresh, refreshWorkbenches, refreshSkills, refreshBookmarksCount]);
+
+  // Latch the 4-step SetupWizard open once when model is not yet configured so saving Step 2 never unmounts Step 3/4
+  useEffect(() => {
+    if (!bootstrap || wizardAutoOpenedRef.current) return;
+    const ready =
+      bootstrap.settings.hasKey ||
+      Boolean(bootstrap.settings.demoMode) ||
+      bootstrap.settings.provider === "ollama";
+    if (!ready && !wizardDismissed) {
+      wizardAutoOpenedRef.current = true;
+      setWizardOpen(true);
+    }
+  }, [bootstrap, wizardDismissed]);
+
+  // 2. Real-time Control-Plane SSE Stream
+  useEventStream({
+    enabled: Boolean(user),
+    user,
+    onEvent: (event) => {
+      if (event.type === "ping") return;
+      if (
+        event.type === "chat" &&
+        event.id &&
+        event.id === chatSessionRef.current &&
+        !streamingRef.current
+      ) {
+        void getChatMessages(event.id)
+          .then((list) => setMessages(list))
+          .catch(() => undefined);
+      }
+      if (event.type === "notification" && event.title) {
+        // Release notices get the dedicated update reminder card instead.
+        if (!/^Heron v?\d+\.\d+\.\d+\S* 已发布$/.test(event.title)) {
+          showToast(event.title, event.body ?? "收到一条新的主动投递结果", false);
+        }
+      }
+      if (event.type === "system_updated" && event.data?.kind === "update_available") {
+        window.dispatchEvent(new CustomEvent(UPDATE_AVAILABLE_EVENT));
+      }
+      if (sseRefreshTimerRef.current) window.clearTimeout(sseRefreshTimerRef.current);
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        void refresh();
+        if (event.type === "evolution") void refreshSkills();
+      }, 250);
+    },
+  });
+
+  // 3. Cmd+K / Ctrl+K shortcut
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -231,9 +397,7 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const cycleTheme = () =>
-    setTheme((current) => (current === "dark" ? "light" : current === "light" ? "system" : "dark"));
-
+  // 4. Global search debounce
   useEffect(() => {
     const query = searchQuery.trim();
     if (!query) {
@@ -260,17 +424,114 @@ function App() {
       window.clearTimeout(timer);
     };
   }, [searchQuery]);
-  const [activeMonitorId, setActiveMonitorId] = useState<string | undefined>(undefined);
-  const [seen, setSeen] = useState<Record<string, string>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("alwayson:seen") ?? "{}") as Record<string, string>;
-    } catch {
-      return {};
+
+  const defaultWorkspace = bootstrap?.settings.defaultWorkspace || authDefaultWorkspace || "";
+
+  const activeSessionObj = useMemo(
+    () => bootstrap?.state.chatSessions.find((s) => s.id === chatSessionId),
+    [bootstrap?.state.chatSessions, chatSessionId],
+  );
+
+  const activeWorkspaceDir =
+    (chatSessionId ? activeSessionObj?.workspaceDir : pendingWorkspaceDir) ||
+    pendingWorkspaceDir ||
+    defaultWorkspace;
+
+  const inheritedLabel = useMemo(() => {
+    const autoId = chatSessionId ? activeSessionObj?.automationId : pendingAutomationId;
+    if (!autoId) return pendingAutomationLabel;
+    const mon = bootstrap?.state.monitors.find((m) => m.id === autoId);
+    if (mon) return `继承自任务 · ${mon.name}`;
+    const sch = bootstrap?.state.schedules.find((s) => s.id === autoId);
+    if (sch) return `继承自任务 · ${sch.name || sch.instruction.slice(0, 18)}`;
+    return pendingAutomationLabel;
+  }, [
+    chatSessionId,
+    activeSessionObj?.automationId,
+    pendingAutomationId,
+    pendingAutomationLabel,
+    bootstrap?.state.monitors,
+    bootstrap?.state.schedules,
+  ]);
+
+  const handleWorkspaceChange = async (nextDir: string) => {
+    setPendingWorkspaceDir(nextDir);
+    if (chatSessionRef.current) {
+      await updateChatSessionWorkspace(chatSessionRef.current, nextDir);
+      await refresh();
     }
-  });
-  // Last-seen snapshot taken at click time, before the visit marks the monitor
-  // as read. "" means "never seen"; the child freezes this for focus mode.
-  const [openBaseline, setOpenBaseline] = useState<Record<string, string>>({});
+  };
+
+  const workbenchChats = useMemo(() => {
+    const map: Record<string, { name: string; icon: string; scenarioName: string }> = {};
+    for (const workbench of workbenches) {
+      if (!workbench.chatSessionId) continue;
+      map[workbench.chatSessionId] = {
+        name: workbench.name,
+        icon: workbench.scenarioIcon,
+        scenarioName: workbench.scenarioName,
+      };
+    }
+    return map;
+  }, [workbenches]);
+
+  const workbenchByChatSession = useMemo(() => {
+    const map = new Map<string, WorkbenchSummary>();
+    for (const workbench of workbenches) {
+      if (workbench.chatSessionId) map.set(workbench.chatSessionId, workbench);
+    }
+    return map;
+  }, [workbenches]);
+
+  const activeWorkbenchSessionId = useMemo(
+    () => workbenches.find((workbench) => workbench.id === activeWorkbenchId)?.chatSessionId,
+    [workbenches, activeWorkbenchId],
+  );
+
+  const openChat = useCallback(
+    async (id: string) => {
+      const workbench = workbenchByChatSession.get(id);
+      if (workbench) {
+        setActiveWorkbenchId(workbench.id);
+        setView("workbench");
+        return;
+      }
+      pendingNewChatRef.current = false;
+      slashOverlayRef.current = false;
+      setPendingAutomationId(undefined);
+      setPendingAutomationLabel(undefined);
+      chatSessionRef.current = id;
+      setChatSessionId(id);
+      setView("chat");
+      if (!bootstrap?.state.chatSessions.some((s) => s.id === id)) {
+        void refresh();
+      }
+      try {
+        const list = await getChatMessages(id);
+        if (chatSessionRef.current === id && !pendingNewChatRef.current) {
+          setMessages(list);
+        }
+      } catch {
+        // keep current messages on transient failure
+      }
+    },
+    [workbenchByChatSession, bootstrap?.state.chatSessions, refresh],
+  );
+
+  const newChat = useCallback(
+    (opts?: { workspaceDir?: string; automationId?: string; automationName?: string }) => {
+      slashOverlayRef.current = false;
+      chatSessionRef.current = undefined;
+      setChatSessionId(undefined);
+      pendingNewChatRef.current = true;
+      setPendingWorkspaceDir(opts?.workspaceDir || defaultWorkspace);
+      setPendingAutomationId(opts?.automationId);
+      setPendingAutomationLabel(opts?.automationName ? `继承自任务 · ${opts.automationName}` : undefined);
+      setMessages([]);
+      setView("chat");
+    },
+    [defaultWorkspace],
+  );
 
   const markMonitorSeen = (id: string) => {
     setSeen((current) => {
@@ -280,39 +541,110 @@ function App() {
     });
   };
 
-  const openMonitor = (id: string, tab: MonitorSubTab = "results", eventId?: string) => {
-    setOpenBaseline((current) => ({ ...current, [id]: seen[id] ?? "" }));
-    setActiveMonitorId(id);
-    setActiveMonitorTab(tab);
+  const openTasksHub = useCallback((tab: TasksHubTab = "list") => {
+    setTasksHubTab(tab);
+    setView("tasks");
+  }, []);
+
+  const openAutomationChat = useCallback(
+    async (automationId: string) => {
+      try {
+        const session = await ensureAutomationChat(automationId);
+        await refresh();
+        await openChat(session.id);
+      } catch (err) {
+        showToast("打开任务关联对话失败", err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [openChat, refresh, showToast],
+  );
+
+  const handleToggleMessageBookmark = useCallback(
+    async (message: ChatMessage) => {
+      const nextValue = !message.bookmarked;
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === message.id
+            ? { ...item, bookmarked: nextValue, bookmarkedAt: nextValue ? new Date().toISOString() : undefined }
+            : item,
+        ),
+      );
+      try {
+        await setChatMessageBookmark(message.id, nextValue);
+        await refreshBookmarksCount();
+        showToast(nextValue ? "已加入收藏" : "已取消收藏", nextValue ? "可在左侧「★ 收藏」随时查看" : "已从收藏夹移除", false);
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((item) => (item.id === message.id ? { ...item, bookmarked: message.bookmarked } : item)),
+        );
+        showToast("收藏操作失败", err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [refreshBookmarksCount, showToast],
+  );
+
+  /** Branch the open conversation at an arbitrary message and open the copy. */
+  const handleForkMessage = useCallback(
+    async (message: ChatMessage) => {
+      const sourceSessionId = chatSessionRef.current;
+      if (!sourceSessionId) {
+        showToast("暂时无法创建分支", "当前还没有已保存的会话", true);
+        return;
+      }
+      try {
+        const result = await forkChatSession(sourceSessionId, message.id);
+        await refresh();
+        await openChat(result.session.id);
+        showToast(
+          "已从这条消息创建分支",
+          `新对话「${result.session.title}」已打开，原对话内容保持不变`,
+          false,
+        );
+      } catch (err) {
+        showToast("创建分支失败", err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [openChat, refresh, showToast],
+  );
+
+  /**
+   * Switch the active registered API. Only settings change here: the next chat
+   * turn re-reads them, so the switch lands on the next model call rather than
+   * interrupting an in-flight reply.
+   */
+  const handleSwitchConnection = useCallback(
+    async (id: string) => {
+      const connection = bootstrap?.settings.apiConnections?.find((item) => item.id === id);
+      try {
+        await activateApiConnection(id);
+        await refresh();
+        showToast(
+          "已切换 API",
+          `${connection?.name ?? "新连接"} 将在下一轮对话调用模型时生效`,
+          false,
+        );
+      } catch (err) {
+        showToast("切换 API 失败", err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [bootstrap?.settings.apiConnections, refresh, showToast],
+  );
+
+  const openAutomation = (id: string, tab: AutomationTab = "settings", eventId?: string) => {
+    setActiveAutomationId(id);
+    setActiveAutomationTab(tab);
     setInboxHighlightEventId(eventId);
     markMonitorSeen(id);
-    setView("monitor");
+    setView("automation");
   };
 
   const openInboxFor = (monitorId?: string, eventId?: string) => {
     if (monitorId) {
-      openMonitor(monitorId, "inbox", eventId);
+      openAutomation(monitorId, "inbox", eventId);
       return;
     }
     setInboxHighlightEventId(eventId);
     setView("inbox");
-  };
-
-  const openSavedTask = (task: Task) => {
-    if (task.monitorId) {
-      openMonitor(task.monitorId, "results");
-      return;
-    }
-    if (task.originChatSessionId) {
-      void openChat(task.originChatSessionId);
-      return;
-    }
-    setView("saved");
-  };
-
-  const discussTask = (task: Task) => {
-    setView("chat");
-    void send(`关于这条结果：${task.title}（结果 ID：${task.id}），帮我解释关键点，并给出下一步建议。`);
   };
 
   const openOps = (tab: "overview" | "approvals" = "overview") => {
@@ -320,131 +652,118 @@ function App() {
     setView("ops");
   };
 
-  const handleBatchOutbox = async (approve: boolean) => {
+  // 5. Bidirectional URL Hash Routing
+  useHashRoute(
+    {
+      view: (view === "monitor" ? "automation" : view) as AppView,
+      chatSessionId,
+      activeAutomationId,
+      activeWorkbenchId,
+      briefingPeriod,
+      officeApp,
+      officeItemId,
+    },
+    (route) => {
+      setView(route.view);
+      if (route.view === "chat" && route.chatSessionId && route.chatSessionId !== chatSessionRef.current) {
+        void openChat(route.chatSessionId);
+      } else if (route.view === "automation" && route.activeAutomationId) {
+        setActiveAutomationId(route.activeAutomationId);
+      } else if (route.view === "workbench") {
+        setActiveWorkbenchId(route.activeWorkbenchId);
+      } else if (route.view === "briefing" && route.briefingPeriod) {
+        setBriefingPeriod(route.briefingPeriod);
+      } else if (route.view === "office") {
+        setOfficeApp((route.officeApp ?? "docs") as OfficeAppId);
+        setOfficeItemId(route.officeItemId);
+      }
+    },
+  );
+
+  const resetSessionView = () => {
+    chatSessionRef.current = undefined;
+    pendingNewChatRef.current = true;
+    setChatSessionId(undefined);
+    setMessages([]);
+    setBootstrap(null);
+    wizardAutoOpenedRef.current = false;
+  };
+
+  const handleSwitchProfile = async (nextUsername: string) => {
     try {
-      const result = approve ? await approveAllOutboxMessages() : await rejectAllOutboxMessages();
-      await refresh();
-      showToast(
-        approve ? "已全部批准" : "已全部拒绝",
-        result.count > 0
-          ? approve
-            ? `${result.count} 条待审批消息已放行，正在发送。`
-            : `已拒绝 ${result.count} 条待发送消息。`
-          : "当前没有待审批消息。",
-        false,
-      );
+      const res = await switchAuthProfile(nextUsername);
+      setProfiles(res.profiles);
+      setWorkspaceRoot(res.workspaceRoot);
+      setUserDir(res.userDir);
+      setAuthDefaultWorkspace(res.defaultWorkspace);
+      resetSessionView();
+      setUser(res.username);
+      setView("chat");
+      setLoading(true);
     } catch (err) {
-      showToast("审批操作失败", err instanceof Error ? err.message : String(err), true);
+      showToast("切换用户失败", err instanceof Error ? err.message : String(err), true);
     }
   };
 
-  const toggleMonitorGroup = async (ids: string[], enabled: boolean) => {
-    try {
-      await setMonitorsEnabled(ids, enabled);
-      await refresh();
-    } catch {
-      // the next poll will reconcile
-    }
+  const handleRegisterUser = async (username: string) => {
+    const res = await registerUser(username);
+    // Load the new user's bootstrap BEFORE swapping any state, so the app never
+    // renders a bootstrap-less frame (which used to unmount and reset the wizard
+    // back to step 2).
+    const next = await getBootstrap();
+    localStorage.removeItem(WIZARD_DISMISSED_KEY);
+    setWizardDismissed(false);
+    setProfiles(res.profiles);
+    setWorkspaceRoot(res.workspaceRoot);
+    setUserDir(res.userDir);
+    setAuthDefaultWorkspace(res.defaultWorkspace);
+    chatSessionRef.current = undefined;
+    pendingNewChatRef.current = true;
+    setChatSessionId(undefined);
+    setMessages([]);
+    // The wizard is already open and continues to step 3 for the new user.
+    wizardAutoOpenedRef.current = true;
+    setCreatingNewUser(true);
+    setWizardOpen(true);
+    setNeedsRegistration(false);
+    setBootstrap(next);
+    setUser(res.username);
+    setView("chat");
+    setLoading(false);
   };
 
-  const bulkAppendGroupIntent = async (ids: string[], text: string) => {
-    await bulkAppendIntent(ids, text);
-    await refresh();
-  };
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<{ title: string; body: string; error: boolean } | null>(null);
-  const streamingRef = useRef(false);
-  const taskStatusRef = useRef<Map<string, TaskStatus>>(new Map());
-  const initializedRef = useRef(false);
-  const toastTimerRef = useRef<number | undefined>(undefined);
-
-  const showToast = useCallback((title: string, body: string, isError = false) => {
-    setToast({ title, body, error: isError });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 7000);
-  }, []);
-
-  const refresh = useCallback(async () => {
+  const handleDeleteUser = async (target: string) => {
     try {
-      const next = await getBootstrap();
-      const previous = taskStatusRef.current;
-      if (initializedRef.current) {
-        const changed = next.state.tasks.filter((task) => {
-          const before = previous.get(task.id);
-          return (task.status === "done" || task.status === "failed") && before && before !== task.status;
-        });
-        if (changed.length) {
-          const first = changed[0];
-          const allFailed = changed.every((task) => task.status === "failed");
-          setToast({
-            title: changed.length === 1 ? first.title : `${changed.length} 个任务更新`,
-            body:
-              changed.length === 1
-                ? first.summary ?? first.error ?? "打开任务列表查看结果。"
-                : allFailed
-                  ? "有任务失败，请在任务列表查看错误。"
-                  : "任务结果已更新，请在任务列表查看。",
-            error: allFailed,
-          });
-          if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = window.setTimeout(() => setToast(null), 7000);
-          if (
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted" &&
-            localStorage.getItem("alwayson:notify") === "1"
-          ) {
-            const done = changed.find((task) => task.status === "done");
-            if (done) new Notification(done.title, { body: done.summary ?? "任务完成", tag: done.id });
-          }
-        }
-      }
-      taskStatusRef.current = new Map(next.state.tasks.map((task) => [task.id, task.status]));
-      initializedRef.current = true;
-      setBootstrap(next);
-      const bootstrapSessionId =
-        next.state.chat[next.state.chat.length - 1]?.sessionId ?? next.state.chatSessions[0]?.id;
-      if (
-        shouldSyncBootstrapChat({
-          streaming: streamingRef.current,
-          pendingNewChat: pendingNewChatRef.current,
-          hasLocalSlash: slashOverlayRef.current,
-          activeSessionId: chatSessionRef.current,
-          bootstrapSessionId,
-        })
-      ) {
-        setMessages(next.state.chat);
-        if (!chatSessionRef.current && bootstrapSessionId) {
-          chatSessionRef.current = bootstrapSessionId;
-          setChatSessionId(bootstrapSessionId);
-        }
-      }
-      setError("");
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        // The session is gone (data reset or another browser cleared it).
+      const res = await deleteUser(target);
+      setProfiles(res.profiles);
+      setWorkspaceRoot(res.workspaceRoot);
+      showToast("用户已移入回收站", `数据已移至 ${res.trashPath}，可手动恢复。`);
+      if (res.needsRegistration || !res.primary) {
         setCurrentUser(null);
-        setBootstrap(null);
-        setMessages([]);
+        resetSessionView();
         setUser(null);
+        setNeedsRegistration(true);
+        setCreatingNewUser(false);
         return;
       }
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+      if (target === user) {
+        setCurrentUser(res.primary);
+        setUserDir(res.userDir);
+        setAuthDefaultWorkspace(res.defaultWorkspace);
+        resetSessionView();
+        setUser(res.primary);
+        setLoading(true);
+      }
+    } catch (err) {
+      showToast("删除用户失败", err instanceof Error ? err.message : String(err), true);
     }
-  }, []);
+  };
 
-  /** Remember a resolved question so the card stays gone after a reload. */
   const markProbeResolved = useCallback(
     (question: ProfileProbeQuestion, action: ProfileProbeAction) => {
       setProbeOutcomes((current) => {
         const next = { ...current, [question.id]: action };
-        try {
-          localStorage.setItem(PROBE_OUTCOMES_KEY, JSON.stringify(next));
-        } catch {
-          // storage can be unavailable in private modes; in-memory state still works
-        }
+        localStorage.setItem(PROBE_OUTCOMES_KEY, JSON.stringify(next));
         return next;
       });
       void refresh();
@@ -452,222 +771,32 @@ function App() {
     [refresh],
   );
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!user) return;
-    void refresh();
-    const timer = setInterval(() => void refresh(), 2500);
-    return () => clearInterval(timer);
-  }, [refresh, user]);
-
-  // Open the interview once the owner record has no answers yet. It stays open
-  // until the user dismisses it, so the summary is readable after the last
-  // answer already flipped `onboardedAt` on the server.
-  useEffect(() => {
-    if (!bootstrap || onboardingDismissed) return;
-    if (!bootstrap.settings.owner?.onboardedAt) setOnboardingOpen(true);
-  }, [bootstrap, onboardingDismissed]);
-
-  // A username saved in localStorage may point at a directory that no longer
-  // exists (e.g. data was archived). Verify it once, then fall back to login.
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    void getMe()
-      .then((name) => {
-        if (cancelled) return;
-        if (!name) {
-          setBootstrap(null);
-          setUser(null);
-          setLoading(false);
-        } else if (name !== user) {
-          setCurrentUser(name);
-          setUser(name);
-        }
-      })
-      .catch(() => {
-        // Server unreachable: the regular bootstrap poll will surface the error.
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const resetSessionState = () => {
-    setUser(null);
-    setBootstrap(null);
-    setMessages([]);
-    setChatSessionId(undefined);
-    chatSessionRef.current = undefined;
-    pendingNewChatRef.current = false;
-    slashOverlayRef.current = false;
-    setView("chat");
-    setActiveMonitorId(undefined);
-    setOnboardingOpen(false);
-    setOnboardingDismissed(false);
-    setSearchQuery("");
-    setSearchResults(null);
-    setSearchLoading(false);
-    initializedRef.current = false;
-    taskStatusRef.current = new Map();
-    setError("");
-    setLoading(true);
-  };
-
-  const handleLogout = async () => {
-    setModal(null);
-    try {
-      await logout();
-    } catch {
-      setCurrentUser(null);
-    } finally {
-      resetSessionState();
-    }
-  };
-
-  const handleSwitchAccount = async () => {
-    setLoginSeed(user ?? "");
-    setModal(null);
-    try {
-      await logout();
-    } catch {
-      setCurrentUser(null);
-    } finally {
-      resetSessionState();
-    }
-  };
-
-  const handleLogin = (username: string) => {
-    setCurrentUser(username);
-    setUser(username);
-    setError("");
-    setLoading(true);
-    initializedRef.current = false;
-  };
-
-  // Reading a monitor thread marks its results as seen, including ones that
-  // arrive while the thread is open.
-  useEffect(() => {
-    if (view === "monitor" && activeMonitorId) markMonitorSeen(activeMonitorId);
-  }, [view, activeMonitorId, bootstrap?.state.tasks.length]);
-
-  /** Slash commands run locally: deterministic, free, and instant. */
-  const runSlash = async (raw: string) => {
-    const [command, ...rest] = raw.trim().split(/\s+/);
-    const argument = rest.join(" ").trim();
-    const push = (text: string, user?: string) => {
-      slashOverlayRef.current = true;
-      setMessages((current) => [
-        ...current,
-        ...(user ? [{ id: uid("msg"), role: "user" as const, text: user, createdAt: new Date().toISOString() }] : []),
-        { id: uid("msg"), role: "assistant" as const, text, createdAt: new Date().toISOString() },
-      ]);
-    };
-    const monitors = bootstrap?.state.monitors ?? [];
-    const findMonitor = (name: string) =>
-      monitors.find((monitor) => monitor.name === name) ??
-      monitors.find((monitor) => monitor.name.includes(name)) ??
-      monitors.find((monitor) => monitor.id === name);
-
-    try {
-      switch (command) {
-        case "/help":
-          push(
-            [
-              "可用指令（本地执行，不消耗模型）：",
-              ...SLASH_COMMANDS.map((item) => `- \`${item.name}\`：${item.description}`),
-              "",
-              "其它问题直接用自然语言问我就行。",
-            ].join("\n"),
-          );
-          return;
-        case "/status": {
-          const system = await getSystem();
-          const healthy = (bootstrap?.state.sources ?? []).filter((source) => !source.lastError);
-          push(
-            [
-              `队列：${system.queue.queued} 排队 · ${system.queue.running} 处理中`,
-              `待审批消息：${system.outbox.pendingApproval} 条`,
-              `最近一小时：${system.runs.lastHour} 次运行，$${system.runs.costLastHourUsd.toFixed(4)}`,
-              `Inbox：${system.events.total} 条（${system.events.pending} 条待路由）`,
-              `来源：${healthy.length}/${bootstrap?.state.sources.length ?? 0} 正常`,
-              `数据库：${(system.db.sizeBytes / 1024).toFixed(0)} KB`,
-            ].join("\n"),
-          );
-          return;
-        }
-        case "/monitors":
-          push(
-            monitors.length
-              ? monitors
-                  .map(
-                    (monitor) =>
-                      `- ${monitor.name}｜${monitor.enabled ? "运行中" : "已暂停"}｜${formatVolumePolicy(monitor.volume)}｜${
-                        monitor.output?.notify === "approval" ? "发送前需审批" : "自动发布"
-                      }`,
-                  )
-                  .join("\n")
-              : "目前还没有关注任务。",
-          );
-          return;
-        case "/pause":
-        case "/resume": {
-          if (!argument) {
-            push(`用法：${command} <关注任务名称>。可用：${monitors.map((monitor) => monitor.name).join("、") || "（没有）"}`);
-            return;
-          }
-          const monitor = findMonitor(argument);
-          if (!monitor) {
-            push(`没找到「${argument}」。现有：${monitors.map((item) => item.name).join("、") || "（没有）"}`);
-            return;
-          }
-          await updateMonitor(monitor.id, { enabled: command === "/resume" });
-          await refresh();
-          push(`「${monitor.name}」已${command === "/resume" ? "重新启用" : "暂停"}`);
-          return;
-        }
-        case "/last": {
-          const recent = [...(bootstrap?.state.tasks ?? [])].reverse().slice(0, 5);
-          push(
-            recent.length
-              ? recent
-                  .map((task) => {
-                    const body = task.status === "done" ? task.summary ?? "" : task.cancelReason ?? task.error ?? "";
-                    return `- [${STATUS_LABEL[task.status]}] ${task.title}\n  ${shortText(body, 120)}`;
-                  })
-                  .join("\n")
-              : "还没有任何结果。",
-          );
-          return;
-        }
-        default:
-          push(`未知指令 ${command}。输入 /help 查看可用指令。`);
-      }
-    } catch (error) {
-      push(`指令执行失败：${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-
-  const send = async (text: string) => {
+  const send = async (text: string, references?: ChatEntityRef[]) => {
     if (!text.trim() || streamingRef.current) return;
+    // 主窗口聊天中的表扬/批评词会跨窗口推送到桌宠窗口播放 praise / scold 场景。
+    notifyPetChatSentiment(text);
     slashOverlayRef.current = false;
-    if (pendingNewChatRef.current) {
+    const isBrandNewSession = Boolean(pendingNewChatRef.current || !chatSessionRef.current);
+    if (isBrandNewSession) {
       pendingNewChatRef.current = false;
       try {
-        const session = await createChatSession();
+        const session = await createChatSession({
+          workspaceDir: activeWorkspaceDir || undefined,
+          automationId: pendingAutomationId,
+        });
         chatSessionRef.current = session.id;
         setChatSessionId(session.id);
       } catch {
-        // The server falls back to the latest session if creation fails.
+        // server creates session automatically if needed
       }
     }
-    const userMessage: ChatMessage = { id: uid("msg"), role: "user", text, createdAt: new Date().toISOString() };
+    const userMessage: ChatMessage = {
+      id: uid("msg"),
+      role: "user",
+      text,
+      references,
+      createdAt: new Date().toISOString(),
+    };
     const assistantId = uid("msg");
     setMessages((current) => [
       ...current,
@@ -690,140 +819,225 @@ function App() {
       if (activeId) {
         void getChatMessages(activeId)
           .then((list) => {
-            if (chatSessionRef.current === activeId && !streamingRef.current && !pendingNewChatRef.current && !slashOverlayRef.current) {
+            if (chatSessionRef.current === activeId && !streamingRef.current) {
               setMessages(list);
             }
           })
-          .catch(() => {
-            // keep streamed messages on transient failure
-          });
+          .catch(() => undefined);
       }
       void refresh();
     };
     try {
-      await streamChat(text, {
-        onSession: (id) => {
-          if (id && chatSessionRef.current !== id) {
-            chatSessionRef.current = id;
-            setChatSessionId(id);
-          }
-        },
-        onDelta: (delta) => {
-          updateAssistant((message) => ({ ...message, text: message.text + delta }));
-        },
-        onThinking: (delta) => {
-          updateAssistant((message) => ({ ...message, thinking: (message.thinking ?? "") + delta }));
-        },
-        onTool: (event) => {
-          updateAssistant((message) => {
-            const tools = [...(message.tools ?? [])];
-            const index = tools.findIndex((tool) => tool.id === event.id);
-            if (event.phase === "start") {
-              const next: ChatToolTrace = {
-                id: event.id,
-                name: event.name,
-                status: "running",
-                input: event.input,
-              };
-              if (index >= 0) tools[index] = next;
-              else tools.push(next);
-            } else if (index >= 0) {
-              tools[index] = {
-                ...tools[index],
-                status: event.isError ? "error" : "done",
-                output: event.output,
-                durationMs: event.durationMs,
-              };
-            } else {
-              tools.push({
-                id: event.id,
-                name: event.name,
-                status: event.isError ? "error" : "done",
-                output: event.output,
-                durationMs: event.durationMs,
-              });
+      await streamChat(
+        text,
+        {
+          onSession: (id) => {
+            if (id && chatSessionRef.current !== id) {
+              chatSessionRef.current = id;
+              setChatSessionId(id);
             }
-            return { ...message, tools };
-          });
+          },
+          onDelta: (delta) => updateAssistant((m) => ({ ...m, text: m.text + delta })),
+          onReplace: (text) => updateAssistant((m) => ({ ...m, text })),
+          onThinking: (delta) =>
+            updateAssistant((m) => ({ ...m, thinking: (m.thinking ?? "") + delta })),
+          onTool: (event) => {
+            updateAssistant((message) => {
+              const tools = [...(message.tools ?? [])];
+              const index = tools.findIndex((tool) => tool.id === event.id);
+              if (event.phase === "start") {
+                const next: ChatToolTrace = {
+                  id: event.id,
+                  name: event.name,
+                  status: "running",
+                  input: event.input,
+                };
+                if (index >= 0) tools[index] = next;
+                else tools.push(next);
+              } else if (index >= 0) {
+                tools[index] = {
+                  ...tools[index],
+                  status: event.isError ? "error" : "done",
+                  output: event.output,
+                  durationMs: event.durationMs,
+                };
+              } else {
+                tools.push({
+                  id: event.id,
+                  name: event.name,
+                  status: event.isError ? "error" : "done",
+                  output: event.output,
+                  durationMs: event.durationMs,
+                });
+              }
+              return { ...message, tools };
+            });
+          },
+          onProbe: (question) => {
+            setMessages((current) => {
+              if (current.some((message) => message.probe?.id === question.id)) return current;
+              const index = current.findIndex((message) => message.id === assistantId);
+              if (index >= 0) {
+                const next = [...current];
+                next[index] = { ...next[index], probe: question };
+                return next;
+              }
+              for (let i = current.length - 1; i >= 0; i -= 1) {
+                if (current[i]!.role === "assistant") {
+                  const next = [...current];
+                  next[i] = { ...next[i]!, probe: question };
+                  return next;
+                }
+              }
+              return current;
+            });
+          },
+          onDone: () => {
+            stopStreaming();
+            syncActiveSession();
+          },
+          onError: (message) => {
+            slashOverlayRef.current = true;
+            updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
+            stopStreaming();
+            void refresh();
+          },
         },
-        onProbe: (question) => {
-          // Attach the question to the turn it belongs to so the card shows up
-          // immediately after the streamed text, without another round-trip.
-          setMessages((current) => {
-            if (current.some((message) => message.probe?.id === question.id)) return current;
-            const index = current.findIndex((message) => message.id === assistantId);
-            if (index >= 0) {
-              const next = [...current];
-              next[index] = { ...next[index], probe: question };
-              return next;
-            }
-            return [
-              ...current,
-              { id: uid("msg"), role: "assistant" as const, text: "", createdAt: new Date().toISOString(), probe: question },
-            ];
-          });
+        chatSessionRef.current,
+        {
+          workspaceDir: isBrandNewSession ? activeWorkspaceDir || undefined : undefined,
+          references,
         },
-        onDone: () => {
-          stopStreaming();
-          syncActiveSession();
-        },
-        onError: (message) => {
-          slashOverlayRef.current = true;
-          updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
-          stopStreaming();
-          void refresh();
-        },
-      }, chatSessionRef.current);
+      );
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       slashOverlayRef.current = true;
-      updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
+      updateAssistant((item) => ({
+        ...item,
+        text: `${item.text}\n\n[错误] ${err instanceof Error ? err.message : String(err)}`,
+      }));
     } finally {
       stopStreaming();
     }
   };
 
-  const openChat = async (id: string) => {
-    const workbench = workbenchByChatSession.get(id);
-    if (workbench) {
-      setActiveWorkbenchId(workbench.id);
-      setView("workbench");
-      return;
-    }
-    pendingNewChatRef.current = false;
-    slashOverlayRef.current = false;
-    chatSessionRef.current = id;
-    setChatSessionId(id);
+  const discussTask = (task: Task) => {
     setView("chat");
+    void send(
+      `请结合这条结果《${task.title}》深入分析核心要点，并给出下一步行动建议。`,
+      [{ kind: "task", id: task.id, label: task.title }],
+    );
+  };
+
+  const runSlash = async (raw: string) => {
+    const [command, ...rest] = raw.trim().split(/\s+/);
+    const argument = rest.join(" ").trim();
+    const push = (text: string) => {
+      const localUser: ChatMessage = { id: uid("msg"), role: "user", text: raw, createdAt: new Date().toISOString() };
+      const localAssistant: ChatMessage = { id: uid("msg"), role: "assistant", text, createdAt: new Date().toISOString() };
+      setMessages((current) => [...current, localUser, localAssistant]);
+      void recordChatSlashTurn(chatSessionRef.current, raw, text, activeWorkspaceDir || undefined)
+        .then((saved) => {
+          if (saved.sessionId && chatSessionRef.current !== saved.sessionId) {
+            chatSessionRef.current = saved.sessionId;
+            setChatSessionId(saved.sessionId);
+          }
+          pendingNewChatRef.current = false;
+        })
+        .catch(() => {
+          slashOverlayRef.current = true;
+        });
+    };
+    const monitors = bootstrap?.state.monitors ?? [];
+    const schedules = bootstrap?.state.schedules ?? [];
     try {
-      const list = await getChatMessages(id);
-      if (chatSessionRef.current === id && !pendingNewChatRef.current) {
-        setMessages(list);
+      switch (command) {
+        case "/help":
+          push(
+            [
+              "可用快捷指令（本地瞬时执行，零 Token 消耗）：",
+              ...SLASH_COMMANDS.map((item) => `- \`${item.name}\`：${item.description}`),
+            ].join("\n"),
+          );
+          return;
+        case "/status": {
+          const system = await getSystem();
+          push(
+            [
+              `- 队列：${system.queue.queued} 排队 · ${system.queue.running} 执行中`,
+              `- 待审批外发：${system.outbox.pendingApproval} 条`,
+              `- 近一小时开销：${system.runs.lastHour} 次运行 · $${system.runs.costLastHourUsd.toFixed(4)}`,
+              `- 收件箱事件：${system.events.total} 条`,
+              `- 当前会话工作区：\`${activeWorkspaceDir}\``,
+            ].join("\n"),
+          );
+          return;
+        }
+        case "/monitors": {
+          const lines = [
+            ...monitors.map(
+              (m) => `- 📡 [盯盘] **${m.name}**｜${m.enabled ? "运行中" : "已暂停"}｜${formatVolumePolicy(m.volume)}`,
+            ),
+            ...schedules.map(
+              (s) => `- ⏱ [定时] **${s.name || s.instruction.slice(0, 24)}**｜${s.enabled ? "运行中" : "已暂停"}｜${s.timeOfDay}`,
+            ),
+          ];
+          push(lines.length ? lines.join("\n") : "当前还没有自动化任务。");
+          return;
+        }
+        case "/pause":
+        case "/resume": {
+          const target =
+            monitors.find((m) => m.name.includes(argument) || m.id === argument) ??
+            schedules.find((s) => (s.name ?? s.instruction).includes(argument) || s.id === argument);
+          if (!argument || !target) {
+            push(`未找到匹配的自动化任务「${argument}」。`);
+            return;
+          }
+          await updateAutomation(target.id, { enabled: command === "/resume" });
+          await refresh();
+          push(`已${command === "/resume" ? "恢复启用" : "暂停"}自动化任务。`);
+          return;
+        }
+        case "/last": {
+          const recent = [...(bootstrap?.state.tasks ?? [])].reverse().slice(0, 5);
+          push(
+            recent.length
+              ? recent
+                  .map((t) => `- [${statusWord(t.status)}] **${t.title}**\n  ${shortText(t.summary ?? t.cancelReason ?? "", 120)}`)
+                  .join("\n")
+              : "暂无处理结果。",
+          );
+          return;
+        }
+        default:
+          push(`未知指令 \`${command}\`，输入 \`/help\` 查看全部可用指令。`);
       }
-    } catch {
-      // keep the current messages if the fetch fails
+    } catch (err) {
+      push(`执行指令失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  const pinChat = async (id: string, pinned: boolean) => {
+  const handleBatchOutbox = async (approve: boolean) => {
     try {
-      await pinChatSession(id, pinned);
-      void refresh();
-    } catch {
-      // next poll reconciles
+      const result = approve ? await approveAllOutboxMessages() : await rejectAllOutboxMessages();
+      await refresh();
+      showToast(
+        approve ? "已全部批准" : "已全部拒绝",
+        `${result.count} 条待审批消息已处理。`,
+        false,
+      );
+    } catch (err) {
+      showToast("操作失败", err instanceof Error ? err.message : String(err), true);
     }
   };
 
-  const newChat = () => {
-    // Do not create a server session yet: an empty conversation is created on
-    // the first message, so clicking "+" repeatedly cannot litter the sidebar.
-    slashOverlayRef.current = false;
-    chatSessionRef.current = undefined;
-    setChatSessionId(undefined);
-    pendingNewChatRef.current = true;
-    setMessages([]);
-    setView("chat");
-  };
+  const allKnownMessages = useMemo(
+    () => [...(bootstrap?.state.chat ?? []), ...messages],
+    [bootstrap?.state.chat, messages],
+  );
+  const discussed = useMemo(() => discussedTaskIds(allKnownMessages), [allKnownMessages]);
+  const discussedSessions = useMemo(() => discussedTaskSessions(allKnownMessages), [allKnownMessages]);
+  const chatNotes = useMemo(() => buildChatNotes(allKnownMessages), [allKnownMessages]);
 
   const tasks = bootstrap?.state.tasks ?? [];
   const resultCounts = useMemo(() => {
@@ -831,106 +1045,216 @@ function App() {
     for (const task of tasks) counts[task.status] = (counts[task.status] ?? 0) + 1;
     return counts;
   }, [tasks]);
-  const activeMonitor = bootstrap?.state.monitors.find((monitor) => monitor.id === activeMonitorId);
-  const activeMonitors = bootstrap?.state.monitors.filter((monitor) => monitor.enabled).length ?? 0;
-  const queueCount = tasks.filter((task) => task.status === "queued" || task.status === "running").length;
-  const needsSetup = bootstrap && !bootstrap.settings.hasKey;
-  const sourceErrors = bootstrap?.state.sources.filter((source) => source.lastError) ?? [];
-  const pendingApprovals = bootstrap?.system?.outbox.pendingApproval ?? 0;
 
-  if (!user) {
-    return <LoginScreen onDone={handleLogin} initial={loginSeed} />;
+  const entityMentions = useMemo<ChatEntityRef[]>(() => {
+    if (!bootstrap) return [];
+    return [
+      ...bootstrap.state.monitors.map((m) => ({ kind: "monitor" as const, id: m.id, label: m.name })),
+      ...bootstrap.state.schedules.map((s) => ({
+        kind: "schedule" as const,
+        id: s.id,
+        label: s.name || s.instruction.slice(0, 32),
+      })),
+      ...bootstrap.state.sources.map((src) => ({ kind: "source" as const, id: src.id, label: src.name })),
+      ...workbenches.map((wb) => ({ kind: "workbench" as const, id: wb.id, label: wb.name })),
+      ...bootstrap.state.chatSessions.slice(0, 12).map((cs) => ({
+        kind: "session" as const,
+        id: cs.id,
+        label: cs.title,
+      })),
+      ...tasks.slice(-15).reverse().map((t) => ({
+        kind: "task" as const,
+        id: t.id,
+        label: t.title.slice(0, 40),
+      })),
+    ];
+  }, [bootstrap, workbenches, tasks]);
+
+  // One SetupWizard instance rendered at the same tree position in every app state
+  // (first run / booting / main shell), so registering a user never remounts it.
+  const wizardVisible = needsRegistration || wizardOpen;
+  const wizardNode = wizardVisible ? (
+    <SetupWizard
+      key="setup-wizard"
+      registration={needsRegistration || creatingNewUser}
+      canCancel={!needsRegistration}
+      initialStep={needsRegistration ? 1 : creatingNewUser ? 2 : 1}
+      bootstrap={bootstrap}
+      currentUser={user}
+      userDir={userDir}
+      onRegister={handleRegisterUser}
+      onComplete={async () => {
+        localStorage.setItem(WIZARD_DISMISSED_KEY, "1");
+        setWizardDismissed(true);
+        setCreatingNewUser(false);
+        setWizardOpen(false);
+        await refresh();
+      }}
+      onDismiss={() => {
+        if (needsRegistration) return;
+        localStorage.setItem(WIZARD_DISMISSED_KEY, "1");
+        setWizardDismissed(true);
+        setCreatingNewUser(false);
+        setWizardOpen(false);
+      }}
+    />
+  ) : null;
+
+  if (needsRegistration) {
+    return (
+      <>
+        <div className="first-run-shell" />
+        {wizardNode}
+      </>
+    );
   }
 
-  if (loading) {
+  if (loading && !bootstrap) {
     return (
-      <div className="boot-screen">
-        <div className="brand-glyph large"><HeronGlyph /></div>
-        <div>正在唤醒 Heron…</div>
-      </div>
+      <>
+        <div className="boot-screen">
+          <div className="brand-glyph large"><HeronGlyph /></div>
+          <div>正在直达 Heron 本地工作区…</div>
+        </div>
+        {wizardNode}
+      </>
     );
   }
 
   if (!bootstrap) {
     return (
-      <div className="boot-screen">
-        <div className="brand-glyph large"><HeronGlyph /></div>
-        <h1>连不上本地服务</h1>
-        <p>请确认 Heron 服务已启动（npm run dev），然后点「重试」。如果仍失败，检查端口是否被占用或重启服务。</p>
-        <button
-          className="primary-btn"
-          onClick={() => {
-            setError("");
-            setLoading(true);
-            void refresh();
-          }}
-        >
-          重试
-        </button>
-      </div>
+      <>
+        <div className="boot-screen">
+          <div className="brand-glyph large"><HeronGlyph /></div>
+          <h1>无法连接本地 Heron 桌面引擎</h1>
+          <p>本地核心引擎尚未就绪，请点击重试，或通过系统托盘重启 Heron 桌面端。</p>
+          <button
+            className="primary-btn"
+            onClick={() => {
+              setError("");
+              setLoading(true);
+              void refresh();
+            }}
+          >
+            重试连接
+          </button>
+        </div>
+        {wizardNode}
+      </>
     );
   }
 
+  const activeAutomationsCount =
+    bootstrap.state.monitors.filter((m) => m.enabled).length +
+    bootstrap.state.schedules.filter((s) => s.enabled).length;
+  const queueCount = tasks.filter((t) => t.status === "queued" || t.status === "running").length;
+  const isModelReady =
+    bootstrap.settings.hasKey ||
+    Boolean(bootstrap.settings.demoMode) ||
+    bootstrap.settings.provider === "ollama";
+  const sourceErrors = bootstrap.state.sources.filter((s) => s.lastError);
+  const pendingApprovals = bootstrap.system?.outbox.pendingApproval ?? 0;
+  const unreadNotifs = bootstrap.system?.outbox.unread ?? 0;
+
+  // Honest Topbar status label
+  const statusPillText = bootstrap.settings.paused
+    ? "已全局暂停"
+    : bootstrap.settings.demoMode
+      ? "演示模式"
+      : !isModelReady
+        ? "待配置模型"
+        : queueCount > 0
+          ? `执行中 · ${queueCount}`
+          : activeAutomationsCount > 0
+            ? `常驻运行 · ${activeAutomationsCount}`
+            : "空闲待命";
+
+  const activeMonitor = bootstrap.state.monitors.find((m) => m.id === activeAutomationId);
+  const activeSchedule = bootstrap.state.schedules.find((s) => s.id === activeAutomationId);
+  const drawerFallbackTask = drawerTaskId ? tasks.find((t) => t.id === drawerTaskId) : undefined;
+
   return (
+    <>
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className={`brand-glyph ${activeMonitors > 0 ? "running" : ""}`}><HeronGlyph /></div>
-          <div>
-            <div className="brand-name">Heron</div>
-            <div className="brand-sub">personal agent · v{bootstrap.server.version}</div>
-          </div>
-        </div>
-        <div className="topbar-actions">
+      <TitleBar
+        running={activeAutomationsCount > 0 && !bootstrap.settings.paused}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
+        onNewChat={() => newChat()}
+        onNewTask={() => setCreatorOpen(true)}
+        onOpenAbout={() => setAboutOpen(true)}
+      >
+        <button
+          type="button"
+          className={`topbar-status-pill ${activeAutomationsCount > 0 && isModelReady && !bootstrap.settings.paused ? "active" : ""}`}
+          onClick={() => (isModelReady ? openOps("overview") : setView("settings"))}
+          title="点击查看实时调度状态或模型设置"
+        >
+          <span className="topbar-status-dot" aria-hidden="true" />
+          <span>{statusPillText}</span>
+        </button>
+
+        <input
+          className="topbar-search"
+          value={searchQuery}
+          onChange={(event) => {
+            const val = event.target.value;
+            setSearchQuery(val);
+            if (val.trim()) setView("search");
+          }}
+          placeholder="全局搜索对话、结果、事件与办公文档…"
+          aria-label="全局搜索"
+        />
+
+        <NotificationBell
+          unreadHint={unreadNotifs}
+          pendingApprovalHint={pendingApprovals}
+          onOpenTask={(id) => setDrawerTaskId(id)}
+          onOpenApprovals={() => openOps("approvals")}
+          onChanged={() => void refresh()}
+        />
+
+        {window.heronDesktop?.togglePetWindow ? (
           <button
             type="button"
-            className={`topbar-status-pill ${activeMonitors > 0 ? "active" : ""}`}
-            onClick={() => openOps("overview")}
-            title="打开运行台查看实时状态"
+            className="topbar-cmdk titlebar-pet-btn"
+            onClick={() => void window.heronDesktop?.togglePetWindow?.()}
+            title="呼出或隐藏桌面陪伴宠物（共用本机后台服务与用户画像）"
           >
-            <span className="topbar-status-dot" aria-hidden="true" />
-            <span>{activeMonitors > 0 ? `监控中 · ${activeMonitors}` : "待命"}</span>
+            <IconPet size={15} />
+            <span>桌宠</span>
           </button>
-          <input
-            className="topbar-search"
-            value={searchQuery}
-            onChange={(event) => {
-              const value = event.target.value;
-              setSearchQuery(value);
-              if (value.trim()) setView("search");
-            }}
-            placeholder="搜索"
-            aria-label="全局搜索"
-          />
-          <button
-            type="button"
-            className="topbar-cmdk"
-            onClick={() => setCmdkOpen(true)}
-            title="打开快捷命令面板 (Ctrl+K)"
-            aria-label="快捷命令"
-          >
-            <span>快捷跳转</span>
-            <kbd>⌘K</kbd>
-          </button>
-          <button
-            type="button"
-            className="topbar-theme-btn"
-            onClick={cycleTheme}
-            title="切换主题（自动 / 浅色 / 深色）"
-            aria-label="切换主题"
-          >
-            {theme === "dark" ? "🌙 深色" : theme === "light" ? "☀️ 浅色" : "◐ 自动"}
-          </button>
-        </div>
-      </header>
+        ) : null}
+
+        <button
+          type="button"
+          className="topbar-cmdk titlebar-cmdk-btn"
+          onClick={() => setCmdkOpen(true)}
+          title="快捷跳转与命令面板 (Ctrl+K)"
+        >
+          <span>快捷面板</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <button
+          type="button"
+          className="topbar-theme-btn"
+          onClick={cycleTheme}
+          title="切换浅色 / 深色 / 自动主题"
+        >
+          {theme === "dark" ? <IconMoon size={15} /> : theme === "light" ? <IconSun size={15} /> : <IconAuto size={15} />}
+          <span>{theme === "dark" ? "深色" : theme === "light" ? "浅色" : "自动"}</span>
+        </button>
+      </TitleBar>
 
       <div className="app-body">
         <Sidebar
           view={view}
-          activeMonitorId={activeMonitorId}
-          activeMonitorTab={activeMonitorTab}
-          resultMonitorFilter={resultMonitorFilter}
+          collapsed={sidebarCollapsed}
+          activeAutomationId={activeAutomationId}
           briefingPeriod={briefingPeriod}
+          briefingDailyEnabled={Boolean(bootstrap.settings.briefingDailyEnabled)}
+          briefingWeeklyEnabled={Boolean(bootstrap.settings.briefingWeeklyEnabled)}
           monitors={bootstrap.state.monitors}
           tasks={tasks}
           schedules={bootstrap.state.schedules}
@@ -941,129 +1265,159 @@ function App() {
           resultCounts={resultCounts}
           inboxCount={bootstrap.system?.events.total ?? 0}
           seen={seen}
+          savedCount={savedTotalCount}
+          currentProfile={user ?? ""}
+          profiles={profiles}
+          officeApp={officeApp as OfficeRailApp}
+          onOpenOffice={(app) => {
+            setOfficeApp(app);
+            setOfficeItemId(undefined);
+            setView("office");
+          }}
           onSelectChat={(id) => void openChat(id)}
+          onRenameChat={(id, title) =>
+            void renameChatSession(id, title).then(() => refresh())
+          }
+          onDeleteChat={(id) =>
+            void deleteChatSession(id).then(() => {
+              if (chatSessionRef.current === id) newChat();
+              void refresh();
+            })
+          }
           onOpenWorkbenchCatalog={() => {
             setActiveWorkbenchId(undefined);
             setView("workbench");
           }}
-          onNewChat={() => void newChat()}
-          onPinChat={(id, pinned) => void pinChat(id, pinned)}
-          onSelectResults={(status, monitorFilter) => {
-            setResultStatus(status ?? "all");
-            setResultMonitorFilter(monitorFilter ?? "all");
-            setView("results");
-          }}
+          onNewChat={() => newChat()}
+          onPinChat={(id, pinned) => void pinChatSession(id, pinned).then(() => refresh())}
+          onSelectAutomation={(id) => void openAutomationChat(id)}
           onSelectBriefing={(period) => {
             setBriefingPeriod(period);
             setView("briefing");
           }}
-          onSelectSaved={() => setView("saved")}
-          onOpenSavedTask={openSavedTask}
-          onToggleGroup={(ids, enabled) => void toggleMonitorGroup(ids, enabled)}
-          onBulkIntent={bulkAppendGroupIntent}
-          onSelectMonitor={(id) => openMonitor(id, "results")}
-          onSelectMonitorTab={(id, tab) => openMonitor(id, tab)}
-          onSelectInbox={(id) => openInboxFor(id)}
-          onNewMonitor={() => setModal("monitors")}
-          onOpenPlugins={() => setView("plugins")}
+          onSelectSaved={() => {
+            void refreshBookmarksCount();
+            setView("saved");
+          }}
+          onNewAutomation={() => setCreatorOpen(true)}
           onOpenEvolution={() => setView("evolution")}
           onOpenOps={() => openOps("overview")}
-          onOpenSettings={() => openSettings()}
+          onOpenSettings={() => setView("settings")}
+          onOpenUsers={() => setView("users")}
         />
 
         <div className="workspace-main">
-          {needsSetup && (
+          {!isModelReady && (
             <div className="banner warn">
-              <span>还没配置模型 API Key。对话和处理内容都需要模型。</span>
+              <span>尚未配置模型 API Key。你可以配置云端 Key、自定义网关、连接本地免 Key Ollama，或一键开启演示模式。</span>
               <div className="banner-actions">
-                <button onClick={() => openSettings()}>配置 Key</button>
+                <button
+                  onClick={() => {
+                    localStorage.removeItem(WIZARD_DISMISSED_KEY);
+                    setWizardDismissed(false);
+                    setWizardOpen(true);
+                  }}
+                >
+                  打开 3 分钟欢迎引导
+                </button>
+                <button onClick={() => setView("settings")}>前往用户配置</button>
               </div>
             </div>
           )}
+
           {sourceErrors.length > 0 && (
             <div className="banner warn">
-              <span>来源暂时连不上：{sourceErrors.map((source) => source.name).join("、")}，相关关注任务可能收不到新内容。</span>
-              <button onClick={() => setModal("monitors")}>查看来源</button>
+              <span>信息源连接异常：{sourceErrors.map((s) => s.name).join("、")}</span>
+              <button onClick={() => openTasksHub("plugins")}>前往任务中心排查信息源</button>
             </div>
           )}
+
           {error && <div className="banner error">{error}</div>}
 
-      {view === "chat" && onboardingOpen && (
-        <OnboardingChat
-          onDone={() => {
-            setOnboardingDismissed(true);
-            setOnboardingOpen(false);
-            void refresh();
-          }}
-        />
-      )}
-      {view === "chat" && !onboardingOpen && (
-        <main className="main-single">
+          {view === "chat" && (
+            <main className="main-single">
               <ChatPanel
                 messages={messages}
                 streaming={streaming}
                 pendingApprovals={pendingApprovals}
                 contextStats={{
-                  monitors: bootstrap.state.monitors.length,
+                  monitors: bootstrap.state.monitors.length + bootstrap.state.schedules.length,
                   sources: bootstrap.state.sources.length,
                 }}
-                mentions={[
-                  ...bootstrap.state.chatSessions.map((session) => ({ kind: "会话", label: session.title })),
-                  ...bootstrap.state.monitors.map((monitor) => ({ kind: "任务", label: monitor.name })),
-                  ...bootstrap.state.sources.map((source) => ({ kind: "来源", label: source.name })),
-                ]}
-                suggestion={nextTurnSuggestion(messages, bootstrap.state.monitors.length)}
+                mentions={entityMentions}
+                customSkills={customSkills}
+                suggestion={nextTurnSuggestion(messages, activeAutomationsCount)}
                 sessionId={chatSessionId}
+                workspaceDir={activeWorkspaceDir}
+                defaultWorkspace={defaultWorkspace}
+                recentWorkspaces={bootstrap.settings.recentWorkspaces}
+                workspaceInheritedLabel={inheritedLabel}
+                onWorkspaceChange={handleWorkspaceChange}
                 createdMonitors={
                   chatSessionId
-                    ? bootstrap.state.monitors.filter((monitor) => monitor.originChatSessionId === chatSessionId)
+                    ? bootstrap.state.monitors.filter((m) => m.originChatSessionId === chatSessionId)
                     : []
                 }
                 createdStandaloneTasks={
                   chatSessionId
-                    ? tasks.filter((task) => !task.monitorId && task.originChatSessionId === chatSessionId)
+                    ? tasks.filter((t) => !t.monitorId && t.originChatSessionId === chatSessionId)
                     : []
                 }
                 createdSchedules={
                   chatSessionId
-                    ? bootstrap.state.schedules.filter((schedule) => schedule.originChatSessionId === chatSessionId)
+                    ? bootstrap.state.schedules.filter((s) => s.originChatSessionId === chatSessionId)
                     : []
                 }
-                onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+                onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "results")}
                 onOpenStandalone={() => {
                   setResultStatus("all");
                   setResultMonitorFilter("__standalone__");
                   setView("results");
                 }}
+                onOpenTask={(taskId) => setDrawerTaskId(taskId)}
+                onToggleBookmark={(msg) => void handleToggleMessageBookmark(msg)}
+                onForkMessage={(msg) => void handleForkMessage(msg)}
+                apiConnections={bootstrap.settings.apiConnections ?? []}
+                activeConnectionId={bootstrap.settings.activeConnectionId ?? ""}
+                onSwitchConnection={handleSwitchConnection}
+                forkLineage={
+                  activeSessionObj?.forkedFromTitle
+                    ? { title: activeSessionObj.forkedFromTitle, at: activeSessionObj.forkedAt }
+                    : undefined
+                }
                 probeEnabled={bootstrap.settings.profileProbe?.enabled !== false}
                 probeOutcomes={probeOutcomes}
                 onProbeResolved={markProbeResolved}
+                externalDraft={chatExternalDraft}
                 home={{
-                  user: user ?? "local",
-                  workspace: bootstrap.system?.db.path ?? "",
-                  providerLabel: bootstrap.settings.providerLabel,
-                  model: bootstrap.settings.model,
-                  runningTasks: tasks.filter((task) => task.status === "running").length,
-                  activeMonitors: bootstrap.state.monitors.filter((monitor) => monitor.enabled).length,
+                  user: user ?? "default",
+                  workspace: activeWorkspaceDir,
+                  providerLabel: bootstrap.settings.demoMode
+                    ? "演示模式"
+                    : bootstrap.settings.providerLabel,
+                  model: bootstrap.settings.demoMode ? "内置离线引擎" : bootstrap.settings.model,
+                  runningTasks: queueCount,
+                  activeMonitors: activeAutomationsCount,
                   sources: bootstrap.state.sources.length,
                   recent: [...tasks]
-                    .filter((task) => task.status === "done" || task.status === "cancelled")
-                    .sort((left, right) => (right.finishedAt ?? right.createdAt).localeCompare(left.finishedAt ?? left.createdAt))
+                    .filter((t) => t.status === "done" || t.status === "cancelled")
+                    .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
                     .slice(0, 3)
-                    .map((task) => ({
-                      id: task.id,
-                      title: task.title,
-                      status: task.status,
-                      monitor: bootstrap.state.monitors.find((monitor) => monitor.id === task.monitorId)?.name,
-                      at: task.finishedAt ?? task.createdAt,
+                    .map((t) => ({
+                      id: t.id,
+                      title: t.title,
+                      status: t.status,
+                      monitor: bootstrap.state.monitors.find((m) => m.id === t.monitorId)?.name,
+                      at: t.finishedAt ?? t.createdAt,
                     })),
                   onOpenResults: () => {
                     setResultStatus("all");
                     setView("results");
                   },
+                  onOpenTask: (id) => setDrawerTaskId(id),
                 }}
-                onSend={send}
-                onSlash={(command) => void runSlash(command)}
+                onSend={(text, refs) => void send(text, refs)}
+                onSlash={(cmd) => void runSlash(cmd)}
                 onApproveAll={() => handleBatchOutbox(true)}
                 onRejectAll={() => handleBatchOutbox(false)}
                 onOpenApprovals={() => openOps("approvals")}
@@ -1071,47 +1425,67 @@ function App() {
             </main>
           )}
 
-          {view === "monitor" &&
-            (activeMonitor ? (
-              <MonitorWorkspace
-                key={activeMonitor.id}
-                monitor={activeMonitor}
-                tasks={tasks}
-                sessions={bootstrap.state.sessions}
-                monitors={bootstrap.state.monitors}
-                sources={bootstrap.state.sources}
-                chatSessions={bootstrap.state.chatSessions}
-                schedules={bootstrap.state.schedules}
-                initialTab={activeMonitorTab}
-                highlightEventId={inboxHighlightEventId}
-                seenAt={openBaseline[activeMonitor.id] === "" ? undefined : openBaseline[activeMonitor.id]}
-                discussed={discussed}
-                discussedSessions={discussedSessions}
-                chatNotes={chatNotes}
-                onTabChange={setActiveMonitorTab}
-                onOpenChat={(id) => void openChat(id)}
-                onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
-                onDiscuss={discussTask}
-                onToggle={async () => {
-                  await updateMonitor(activeMonitor.id, { enabled: !activeMonitor.enabled });
-                  void refresh();
-                }}
-                onOpenSettings={() => setModal("monitors")}
-                onChanged={refresh}
-              />
-            ) : (
-              <div className="workspace-view">
-                <p className="view-muted">这个关注任务已经不在了，换一个看看。</p>
-              </div>
-            ))}
+          {view === "tasks" && (
+            <TasksWorkspace
+              bootstrap={bootstrap}
+              initialTab={tasksHubTab}
+              monitors={bootstrap.state.monitors}
+              schedules={bootstrap.state.schedules}
+              sources={bootstrap.state.sources}
+              chatSessions={bootstrap.state.chatSessions}
+              onTabChange={setTasksHubTab}
+              onNewAutomation={() => setCreatorOpen(true)}
+              onOpenConfig={(id) => openAutomation(id, "settings")}
+              onOpenChat={(id) => void openChat(id)}
+              onOpenBriefing={(period) => {
+                setBriefingPeriod(period);
+                setView("briefing");
+              }}
+              onChanged={refresh}
+            />
+          )}
+
+          {(view === "automation" || view === "monitor") && (
+            <AutomationWorkspace
+              key={activeAutomationId}
+              monitor={activeMonitor}
+              schedule={activeSchedule}
+              tasks={tasks}
+              sessions={bootstrap.state.sessions}
+              monitors={bootstrap.state.monitors}
+              schedules={bootstrap.state.schedules}
+              sources={bootstrap.state.sources}
+              chatSessions={bootstrap.state.chatSessions}
+              defaultWorkspace={defaultWorkspace}
+              recentWorkspaces={bootstrap.settings.recentWorkspaces}
+              initialTab={activeAutomationTab}
+              highlightEventId={inboxHighlightEventId}
+              discussed={discussed}
+              discussedSessions={discussedSessions}
+              onTabChange={setActiveAutomationTab}
+              onSelectTask={(task) => setDrawerTaskId(task.id)}
+              onDiscuss={discussTask}
+              onStartTaskChat={(autoId, autoName, wsDir) =>
+                newChat({
+                  automationId: autoId,
+                  automationName: autoName,
+                  workspaceDir: wsDir || defaultWorkspace,
+                })
+              }
+              onOpenChat={(id) => void openChat(id)}
+              onOpenAutomation={(id, tab) => openAutomation(id, tab ?? "results")}
+              onDeleted={() => newChat()}
+              onChanged={refresh}
+            />
+          )}
 
           {view === "inbox" && (
             <InboxWorkspace
               monitors={bootstrap.state.monitors}
               sources={bootstrap.state.sources}
               initialEventId={inboxHighlightEventId}
-              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
-              onChanged={refresh}
+              onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "results")}
+              onChanged={() => void refresh()}
             />
           )}
 
@@ -1128,11 +1502,12 @@ function App() {
               discussed={discussed}
               discussedSessions={discussedSessions}
               chatNotes={chatNotes}
-              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "results")}
               onOpenChat={(id) => void openChat(id)}
               onOpenInbox={openInboxFor}
-              onChanged={refresh}
+              onChanged={() => void refresh()}
               onDiscuss={discussTask}
+              onSelectTask={(task) => setDrawerTaskId(task.id)}
             />
           )}
 
@@ -1140,16 +1515,23 @@ function App() {
             <BriefingWorkspace
               period={briefingPeriod}
               onPeriodChange={setBriefingPeriod}
+              dailyEnabled={Boolean(bootstrap.settings.briefingDailyEnabled)}
+              dailyTime={bootstrap.settings.briefingDailyTime || "09:00"}
+              weeklyEnabled={Boolean(bootstrap.settings.briefingWeeklyEnabled)}
+              weeklyDay={typeof bootstrap.settings.briefingWeeklyDay === "number" ? bootstrap.settings.briefingWeeklyDay : 0}
+              weeklyTime={bootstrap.settings.briefingWeeklyTime || "20:00"}
               monitors={bootstrap.state.monitors}
               chatSessions={bootstrap.state.chatSessions}
               schedules={bootstrap.state.schedules}
               tasks={tasks}
               discussed={discussed}
               discussedSessions={discussedSessions}
-              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "settings")}
               onOpenChat={(id) => void openChat(id)}
               onOpenInbox={openInboxFor}
               onDiscuss={discussTask}
+              onOpenTaskBriefingConfig={() => openTasksHub("briefing")}
+              onSettingsChanged={refresh}
             />
           )}
 
@@ -1162,22 +1544,41 @@ function App() {
               discussed={discussed}
               discussedSessions={discussedSessions}
               chatNotes={chatNotes}
-              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "settings")}
               onOpenChat={(id) => void openChat(id)}
               onOpenInbox={openInboxFor}
-              onChanged={refresh}
+              onChanged={() => {
+                void refresh();
+                void refreshBookmarksCount();
+              }}
               onDiscuss={discussTask}
+              onSelectTask={(task) => setDrawerTaskId(task.id)}
             />
           )}
 
-          {view === "plugins" && <PluginsView refresh={refresh} />}
+          {view === "life" && (
+            <LifeWorkspace
+              sources={bootstrap.state.sources}
+              tasks={tasks}
+              onOpenTask={(taskId) => setDrawerTaskId(taskId)}
+              onOpenPlugins={() => setView("plugins")}
+              onChanged={() => void refresh()}
+            />
+          )}
+
+          {view === "plugins" && <PluginsView refresh={() => void refresh()} />}
 
           {view === "workbench" && (
-            <Suspense fallback={<div className="wb-view-loading">正在打开工作台…</div>}>
+            <Suspense fallback={<div className="wb-view-loading">正在打开专业工作台…</div>}>
               <WorkbenchWorkspace
                 activeWorkbenchId={activeWorkbenchId}
+                defaultWorkspace={defaultWorkspace}
+                recentWorkspaces={bootstrap.settings.recentWorkspaces}
+                mentions={entityMentions}
+                customSkills={customSkills}
                 onOpenWorkbench={(id) => setActiveWorkbenchId(id)}
                 onOpenCatalog={() => setActiveWorkbenchId(undefined)}
+                onOpenLife={() => setView("life")}
                 onWorkbenchesChanged={() => {
                   void refreshWorkbenches();
                   void refresh();
@@ -1186,9 +1587,20 @@ function App() {
             </Suspense>
           )}
 
-          {view === "evolution" && <EvolutionView onOpenPlugins={() => setView("plugins")} />}
+          {view === "office" && (
+            <Suspense fallback={<div className="wb-view-loading">正在打开办公套件…</div>}>
+              <OfficeWorkspace
+                app={officeApp}
+                itemId={officeItemId}
+                onNavigate={(app, itemId) => {
+                  setOfficeApp(app);
+                  setOfficeItemId(itemId);
+                }}
+              />
+            </Suspense>
+          )}
 
-          {view === "ops" && (
+          {view === "evolution" && <EvolutionView onOpenPlugins={() => openTasksHub("plugins")} />}          {view === "ops" && (
             <OpsModal
               embedded
               bootstrap={bootstrap}
@@ -1202,15 +1614,25 @@ function App() {
             <SettingsModal
               embedded
               bootstrap={bootstrap}
-              username={user}
-              focus={settingsFocus}
-              onClose={() => {
-                setSettingsFocus(undefined);
-                setView("chat");
+              username={user ?? ""}
+              onClose={() => setView("chat")}
+              onOpenEvolutionMemory={() => setView("evolution")}
+              onOpenWelcomeWizard={() => setWizardOpen(true)}
+              refresh={() => void refresh()}
+            />
+          )}
+
+          {view === "users" && (
+            <UsersView
+              current={user}
+              profiles={profiles}
+              workspaceRoot={workspaceRoot}
+              onSwitch={handleSwitchProfile}
+              onCreate={() => {
+                setCreatingNewUser(true);
+                setWizardOpen(true);
               }}
-              onLogout={() => void handleLogout()}
-              onSwitchAccount={() => void handleSwitchAccount()}
-              refresh={refresh}
+              onDelete={handleDeleteUser}
             />
           )}
 
@@ -1221,7 +1643,7 @@ function App() {
               chatSessions={bootstrap.state.chatSessions}
               schedules={bootstrap.state.schedules}
               loading={searchLoading}
-              onOpenMonitor={(id, tab) => openMonitor(id, tab ?? "results")}
+              onOpenMonitor={(id, tab) => openAutomation(id, tab ?? "results")}
               onOpenInbox={openInboxFor}
               onOpenChat={(id) => void openChat(id)}
               onOpenResults={(status, monitorFilter) => {
@@ -1229,23 +1651,38 @@ function App() {
                 setResultMonitorFilter(monitorFilter ?? "all");
                 setView("results");
               }}
+              onSelectTask={(task) => setDrawerTaskId(task.id)}
+              onOpenOffice={(row) => {
+                // 复用既有 office 打开路径：状态变化后 hash 路由自动写入
+                // #/office/<app>/<id>，搜索页随视图切换关闭。
+                const target = officeSearchTarget(row);
+                setOfficeApp(target.officeApp);
+                setOfficeItemId(target.officeItemId);
+                setView("office");
+              }}
             />
           )}
 
           <footer className="statusbar">
-            <div className={`status-left ${activeMonitors > 0 ? "online" : ""}`}>
+            <div className={`status-left ${activeAutomationsCount > 0 && !bootstrap.settings.paused ? "online" : ""}`}>
               <span className="status-orb" />
-              {activeMonitors > 0 ? `${activeMonitors} 个关注任务运行中` : "没有运行中的关注任务"}
+              {bootstrap.settings.paused
+                ? "已全局暂停后台调度"
+                : `${activeAutomationsCount} 个自动化常驻就绪`}
             </div>
             <div className="status-mid">
-              {queueCount ? `${queueCount} 条处理中` : "空闲"}
+              {queueCount ? `${queueCount} 条执行中` : "队列空闲"}
               <span className="dot-sep">·</span>
               {pendingApprovals > 0 ? `${pendingApprovals} 条待审批` : "无待审批"}
               <span className="dot-sep">·</span>
-              ${(bootstrap.system?.runs.costLastHourUsd ?? 0).toFixed(3)} / 小时
+              ${(bootstrap.system?.runs.costLastHourUsd ?? 0).toFixed(4)} / 小时
             </div>
             <div className="status-right">
-              {bootstrap.state.monitors.length} 个关注任务 · {bootstrap.settings.hasKey ? "正式" : "未配置 Key"}
+              {bootstrap.settings.demoMode
+                ? "演示模式"
+                : isModelReady
+                  ? `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`
+                  : "未配置模型"}
             </div>
           </footer>
         </div>
@@ -1258,84 +1695,238 @@ function App() {
             <div className="toast-body">{toast.body}</div>
           </div>
           <button className="icon-btn" onClick={() => setToast(null)} aria-label="关闭提示">
-            <Icon name="close" />
+            ✕
           </button>
         </div>
       )}
 
-      {modal === "monitors" && (
-        <MonitorsModal
-          bootstrap={bootstrap}
-          onClose={() => setModal(null)}
-          refresh={refresh}
-          onOpenFeishu={() => {
-            setModal(null);
-            openSettings("feishu");
-          }}
-          onOpenChat={() => {
-            setModal(null);
-            setView("chat");
-          }}
+      {creatorOpen && (
+        <AutomationCreatorModal
+          sources={bootstrap.state.sources}
+          defaultWorkspace={defaultWorkspace}
+          recentWorkspaces={bootstrap.settings.recentWorkspaces}
+          onClose={() => setCreatorOpen(false)}
+          onCreated={(id) => void openAutomationChat(id)}
+          onChanged={refresh}
         />
       )}
-      {modal === "settings" && (
-        <SettingsModal
-          bootstrap={bootstrap}
-          username={user}
-          focus={settingsFocus}
-          onClose={() => {
-            setSettingsFocus(undefined);
-            setModal(null);
-          }}
-          onLogout={() => void handleLogout()}
-          onSwitchAccount={() => void handleSwitchAccount()}
-          refresh={refresh}
-        />
-      )}
-      {modal === "ops" && (
-        <OpsModal bootstrap={bootstrap} onClose={() => setModal(null)} refresh={refresh} />
-      )}
+
+      <TaskDetailDrawer
+        taskId={drawerTaskId}
+        fallbackTask={drawerFallbackTask}
+        monitors={bootstrap.state.monitors}
+        schedules={bootstrap.state.schedules}
+        chatSessions={bootstrap.state.chatSessions}
+        workbenches={workbenches}
+        onClose={() => setDrawerTaskId(null)}
+        onSelectTask={(id) => setDrawerTaskId(id)}
+        onDiscuss={discussTask}
+        onOpenAutomation={(id) => openAutomation(id, "results")}
+        onOpenChat={(id) => void openChat(id)}
+        onOpenInbox={openInboxFor}
+        onChanged={() => void refresh()}
+      />
+
       <CommandPalette
         open={cmdkOpen}
         onClose={() => setCmdkOpen(false)}
         items={
           [
-            { id: "nav-chat", group: "导航", label: "回到对话编排器", hint: "实时问答与任务派发", keywords: "chat 对话", action: () => setView("chat") },
-            { id: "nav-workbench", group: "导航", label: "打开工作台目录", hint: "34 个专业场景，每个工作台一段专属对话", keywords: "workbench 工作台 文档 表格 PPT 画布 产物", action: () => { setActiveWorkbenchId(undefined); setView("workbench"); } },
-            { id: "act-new-chat", group: "操作", label: "新建对话", hint: "开启一段全新会话", keywords: "new chat", action: () => void newChat() },
-            { id: "nav-daily", group: "简报", label: "打开日报（每日摘要）", hint: "按天查看结果汇总与导出", keywords: "digest daily 日报 摘要", action: () => { setBriefingPeriod("day"); setView("briefing"); } },
-            { id: "nav-weekly", group: "简报", label: "打开周报（每周汇总）", hint: "查看本周趋势、分布与收藏精选", keywords: "weekly 周报 汇总 趋势", action: () => { setBriefingPeriod("week"); setView("briefing"); } },
-            { id: "nav-saved", group: "导航", label: "收藏夹", hint: "查看已收藏的高价值结果", keywords: "saved bookmarks", action: () => setView("saved") },
-            { id: "nav-plugins", group: "Agent 能力", label: "插件中心（46 个内置插件）", hint: "热插拔信息源与工具授权", keywords: "plugin 插件 amap imap todoist", action: () => setView("plugins") },
-            { id: "nav-evolution", group: "Agent 能力", label: "自进化（RSI）", hint: "查看与合入实验提案", keywords: "evolution rsi", action: () => setView("evolution") },
-            { id: "nav-ops", group: "系统", label: "运行台（Ops）", hint: "队列、定时器、审计与指标", keywords: "ops metrics", action: () => openOps("overview") },
-            { id: "nav-settings", group: "系统", label: "设置与记忆画像", hint: "API Key、USER.md 与偏好", keywords: "settings memory", action: () => openSettings() },
-            { id: "nav-inbox", group: "任务", label: "全部收件箱", hint: "查看所有来源捕获的原始事件", keywords: "inbox events", action: () => setView("inbox") },
-            { id: "nav-results", group: "任务", label: "全部结果", hint: "查看已完成的 Worker 交付报告", keywords: "results tasks", action: () => { setResultMonitorFilter("all"); setView("results"); } },
-            { id: "act-theme", group: "外观", label: "切换浅色 / 深色 / 自动主题", hint: `当前：${theme}`, keywords: "theme dark light 主题", action: cycleTheme },
-            ...workbenches.map((workbench) => ({
-              id: `wb-${workbench.id}`,
-              group: "工作台",
-              label: workbench.name,
-              hint: `${workbench.scenarioName} · 专属对话`,
-              keywords: `workbench 工作台 ${workbench.scenarioName} ${workbench.name}`,
+            {
+              id: "nav-chat",
+              group: "导航",
+              label: "回到对话编排中枢",
+              hint: "多轮记忆对话与工作区操作",
+              keywords: "chat 对话",
+              action: () => setView("chat"),
+            },
+            {
+              id: "act-new-chat",
+              group: "操作",
+              label: "新建默认工作区对话",
+              hint: defaultWorkspace,
+              keywords: "new chat workspace 新建",
+              action: () => newChat(),
+            },
+            {
+              id: "act-new-auto",
+              group: "操作",
+              label: "新建自动化任务（盯盘或定时）",
+              hint: "统一创建常驻监控与定时计划",
+              keywords: "automation monitor schedule 自动化 监控 定时",
+              action: () => setCreatorOpen(true),
+            },
+            {
+              id: "nav-workbench",
+              group: "导航",
+              label: "打开专业工作台目录（34 个场景）",
+              hint: "专属专家提示词与右侧交付画布",
+              keywords: "workbench 工作台",
               action: () => {
-                setActiveWorkbenchId(workbench.id);
+                setActiveWorkbenchId(undefined);
                 setView("workbench");
               },
-            })),
+            },
+            {
+              id: "nav-office-docs",
+              group: "创作",
+              label: "打开在线文档",
+              hint: "块级写作、富文本、评论与版本，可导出 Markdown / Word",
+              keywords: "docs document 文档 在线文档",
+              action: () => {
+                setOfficeApp("docs");
+                setOfficeItemId(undefined);
+                setView("office");
+              },
+            },
+            {
+              id: "nav-office-sheets",
+              group: "创作",
+              label: "打开在线表格",
+              hint: "多工作表、公式、格式与图表，兼容 Excel / CSV",
+              keywords: "sheets spreadsheet 表格 excel",
+              action: () => {
+                setOfficeApp("sheets");
+                setOfficeItemId(undefined);
+                setView("office");
+              },
+            },
+            {
+              id: "nav-office-slides",
+              group: "创作",
+              label: "打开在线演示",
+              hint: "版式化幻灯片、主题与放映，可导出 PPTX",
+              keywords: "slides deck ppt 演示 pptx",
+              action: () => {
+                setOfficeApp("slides");
+                setOfficeItemId(undefined);
+                setView("office");
+              },
+            },
+            {
+              id: "nav-evo",
+              group: "Agent 进化",
+              label: "双引擎自进化中心（外源 SOTA + 内源个人）",
+              hint: "论文雷达、Worktree 实验、一键编译 APP、专属技能与回测",
+              keywords: "evolution sota skill 自进化 技能 记忆",
+              action: () => setView("evolution"),
+            },
+            {
+              id: "nav-tasks",
+              group: "导航",
+              label: "打开任务中心（条目 / 简报开关 / 插件与信息源）",
+              hint: "管理所有后台任务、日报周报开关与 46+ 插件",
+              keywords: "tasks automation 任务 简报 插件",
+              action: () => openTasksHub("list"),
+            },
+            {
+              id: "nav-plugins",
+              group: "任务",
+              label: "插件与信息源配置（位于任务中心）",
+              hint: "管理 46+ 插件、信息源 CRUD 与动态插件",
+              keywords: "plugin source 插件 来源",
+              action: () => openTasksHub("plugins"),
+            },
+            {
+              id: "act-welcome-wizard",
+              group: "引导",
+              label: "重看 3 分钟欢迎引导（Welcome to Heron）",
+              hint: "重新浏览 Heron 定位介绍与模型接入向导",
+              keywords: "welcome wizard onboarding 欢迎 引导",
+              action: () => setWizardOpen(true),
+            },
+            {
+              id: "nav-daily",
+              group: "简报",
+              label: "每日摘要简报",
+              hint: "按天汇总与导出",
+              keywords: "daily digest 日报",
+              action: () => {
+                setBriefingPeriod("day");
+                setView("briefing");
+              },
+            },
+            {
+              id: "nav-weekly",
+              group: "简报",
+              label: "每周汇总周报",
+              hint: "趋势与精选收藏",
+              keywords: "weekly 周报",
+              action: () => {
+                setBriefingPeriod("week");
+                setView("briefing");
+              },
+            },
+            {
+              id: "nav-saved",
+              group: "导航",
+              label: "收藏（对话消息与任务结果）",
+              hint: "查看所有标 ★ 的对话消息与任务产出",
+              keywords: "saved bookmark 收藏",
+              action: () => setView("saved"),
+            },
+            {
+              id: "nav-life",
+              group: "导航",
+              label: "生活订阅（机酒 / 外卖 / 购物 / 求职）",
+              hint: "管理四类订阅：有 API 的走 API，没有的走官方接力",
+              keywords: "life travel food shopping jobs 机酒 外卖 购物 求职 订阅",
+              action: () => setView("life"),
+            },
+            {
+              id: "nav-ops",
+              group: "系统",
+              label: "运行监控台（Ops）",
+              hint: "队列、Outbox 审批、Trace 与审计",
+              keywords: "ops trace 运行台",
+              action: () => openOps("overview"),
+            },
+            {
+              id: "sys-update",
+              group: "系统",
+              label: "检查 Heron 版本更新",
+              hint: `当前 v${bootstrap.server.version}；每天 ${"09:00"} 自动检查，可备份后安装`,
+              keywords: "update upgrade version 更新 升级 版本",
+              action: () => setUpdateOpen(true),
+            },
+            {
+              id: "nav-settings",
+              group: "系统",
+              label: "模型、工作区与系统设置",
+              hint: "API Key、自定义网关、Ollama、演示模式与默认工作区",
+              keywords: "settings model ollama 设置",
+              action: () => setView("settings"),
+            },
             ...bootstrap.state.monitors.map((m) => ({
               id: `mon-${m.id}`,
-              group: "关注任务",
-              label: m.name,
-              hint: m.enabled ? "运行中" : "已暂停",
+              group: "任务 · 持续盯盘",
+              label: `📡 ${m.name}`,
+              hint: m.enabled ? "点击进入结果对话" : "已暂停",
               keywords: m.intent,
-              action: () => openMonitor(m.id),
+              action: () => void openAutomationChat(m.id),
+            })),
+            ...bootstrap.state.schedules.map((s) => ({
+              id: `sch-${s.id}`,
+              group: "任务 · 定时计划",
+              label: `⏱ ${s.name || s.instruction.slice(0, 32)}`,
+              hint: `${s.timeOfDay} · 点击进入结果对话`,
+              keywords: s.instruction,
+              action: () => void openAutomationChat(s.id),
             })),
           ] satisfies CommandItem[]
         }
       />
     </div>
+    <UpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} />
+    <UpdateReminder enabled={Boolean(user)} suppressed={updateOpen} onOpen={() => setUpdateOpen(true)} />
+    <AboutModal
+      open={aboutOpen}
+      onClose={() => setAboutOpen(false)}
+      version={bootstrap.server.version}
+      platform={window.heronDesktop?.platform}
+    />
+    {wizardNode}
+    </>
   );
 }
 

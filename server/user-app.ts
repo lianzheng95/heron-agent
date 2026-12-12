@@ -4,15 +4,18 @@ import path from "node:path";
 import { DEFAULT_MONITOR_OUTPUT, Store, nowIso } from "./store.js";
 import { Runtime } from "./runtime.js";
 import { VERSION } from "./version.js";
-import { PROVIDERS, getProvider, providerModels } from "./providers.js";
+import { allProviders, discoverOllamaModels, getProvider, providerModels } from "./providers.js";
 import { connectorById, isPushSourceType } from "./connectors.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import { buildPluginSourceConfig } from "./plugins/source-config.js";
+import { browseLocalDirectories, validateWorkspaceDir } from "./workspace.js";
+import { registerAutomationRoutes } from "./routes/automations.js";
 import { createWebhookSecret, normalizeWebhookPayload, verifyWebhookSecret, webhookBaseUrl, webhookEndpoint } from "./webhook.js";
 import { queryEvents, routeEventsToMonitor } from "./events.js";
 import { findRelatedTasks } from "./related.js";
 import { buildExport, localDay } from "./export.js";
 import { assertPublicUrlSyntax } from "./net.js";
+import { redactSecrets, secretsFromConfig } from "./redact.js";
 import { buildDigest } from "./digest.js";
 import { archiveDir, exportDay, listArchives, pruneArchives } from "./archive.js";
 import { pushDigestEvent } from "./digest-push.js";
@@ -22,7 +25,16 @@ import { buildMonitorBundle, cloneMonitor, importMonitorBundle } from "./portabl
 import { buildSourceHealth } from "./source-health.js";
 import { searchAll } from "./search.js";
 import { TEMPLATES, applyTemplate } from "./templates.js";
-import { approveAllOutbox, approveOutbox, listOutbox, outboxStats, rejectAllOutbox, rejectOutbox } from "./outbox.js";
+import {
+  approveAllOutbox,
+  approveOutbox,
+  listNotifications,
+  listOutbox,
+  markNotificationsRead,
+  outboxStats,
+  rejectAllOutbox,
+  rejectOutbox,
+} from "./outbox.js";
 import { recordMemoryItem } from "./memory-rsi.js";
 import { appendHistoryJournal, ensureMemoryFiles } from "./memory.js";
 import { registerMemoryRoutes } from "./routes/memory.js";
@@ -30,6 +42,9 @@ import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { registerPluginOpsRoutes } from "./routes/plugins-ops.js";
 import { registerChatTaskRoutes } from "./routes/chat-tasks.js";
 import { registerWorkbenchRoutes } from "./routes/workbench.js";
+import { registerPetAndActivityRoutes } from "./routes/pet.js";
+import { registerCheckpointRoutes } from "./routes/checkpoints.js";
+import { registerOfficeRoutes, searchOffice } from "./apps/registry.js";
 import { budgetFromEnv } from "./budget.js";
 import { MAX_ATTEMPTS } from "./queue.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
@@ -51,20 +66,21 @@ function fail(res: express.Response, status: number, code: string, error: string
   res.status(status).json({ ok: false, code, error });
 }
 
-const ALL_VALID_TOOLS = new Set<string>([
-  ...(GATEWAY_TOOLS as readonly string[]),
-  ...BUILTIN_PLUGINS.flatMap((plugin) => (plugin.tools ?? []).map((tool) => tool.name)),
-]);
-
 function parseTools(input: unknown): { ok: true; tools?: string[] } | { ok: false; error: string } {
   if (input === undefined) return { ok: true };
   if (!Array.isArray(input) || !input.every((item) => typeof item === "string")) {
     return { ok: false, error: "tools 必须是字符串数组" };
   }
-  const unknown = input.filter((name) => !ALL_VALID_TOOLS.has(name));
+  const validTools = new Set<string>([
+    ...(GATEWAY_TOOLS as readonly string[]),
+    ...runtime.plugins.all().flatMap((plugin) => (plugin.tools ?? []).map((tool) => tool.name)),
+  ]);
+  const unknown = input.filter((name) => !validTools.has(name));
   if (unknown.length) return { ok: false, error: `未知工具：${unknown.join(", ")}` };
   return { ok: true, tools: [...new Set(input as string[])] };
 }
+
+const PLUGIN_IM_CHANNELS = new Set(["dingtalk_app", "wecom_app", "telegram", "slack_app"]);
 
 function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { ok: false; error: string } {
   if (input === undefined) return { ok: true };
@@ -72,10 +88,15 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
     return { ok: false, error: "output 必须是 object" };
   }
   const value = input as Record<string, unknown>;
-  const allowed = new Set(["channel", "notify", "webhookUrl", "chatId"]);
+  const allowed = new Set(["channel", "notify", "webhookUrl", "chatId", "target"]);
   const unknown = Object.keys(value).filter((key) => !allowed.has(key));
   if (unknown.length) return { ok: false, error: `output 不支持的字段：${unknown.join(", ")}` };
-  const notify = value.notify === "approval" ? "approval" : value.notify === "always" || value.notify === undefined ? "always" : undefined;
+  const notify =
+    value.notify === "approval"
+      ? "approval"
+      : value.notify === "always" || value.notify === undefined
+        ? "always"
+        : undefined;
   if (!notify) return { ok: false, error: "output.notify 必须是 always 或 approval" };
 
   if (value.channel === "feishu") {
@@ -84,8 +105,30 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
     return { ok: true, output: { channel: "feishu", notify, chatId } };
   }
 
-  const channel = value.channel === "webhook" ? "webhook" : value.channel === "local" || value.channel === undefined ? "local" : undefined;
-  if (!channel) return { ok: false, error: "output.channel 必须是 local、webhook 或 feishu" };
+  if (typeof value.channel === "string" && PLUGIN_IM_CHANNELS.has(value.channel)) {
+    const target = typeof value.target === "string" ? value.target.trim() : undefined;
+    return {
+      ok: true,
+      output: {
+        channel: value.channel as MonitorOutput["channel"],
+        notify,
+        ...(target ? { target } : {}),
+      },
+    };
+  }
+
+  const channel =
+    value.channel === "webhook"
+      ? "webhook"
+      : value.channel === "local" || value.channel === undefined
+        ? "local"
+        : undefined;
+  if (!channel) {
+    return {
+      ok: false,
+      error: "output.channel 必须是 local、webhook、feishu、dingtalk_app、wecom_app、telegram 或 slack_app",
+    };
+  }
   const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
   if (channel === "webhook") {
     if (!/^https?:\/\//i.test(webhookUrl)) return { ok: false, error: "webhook 通道需要 http(s) webhookUrl" };
@@ -110,9 +153,78 @@ function intParam(raw: unknown, fallback: number, min: number, max: number): num
   return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
+/** Keys that hold credentials/tokens and must never reach the browser or trace API. */
+const SECRET_KEYS = new Set([
+  "secret",
+  "token",
+  "apitoken",
+  "apikey",
+  "api_key",
+  "password",
+  "passwd",
+  "authorization",
+  "accesstoken",
+  "access_token",
+  "refreshtoken",
+  "refresh_token",
+  "cookie",
+  "clientsecret",
+  "client_secret",
+  "appsecret",
+  "app_secret",
+  "privatekey",
+  "private_key",
+  "systemprompt",
+  "system_prompt",
+]);
+
+/** Deep-redact secrets / system prompts from arbitrary API payloads (trace, source config). */
+function stripSecretsDeep(value: unknown, knownSecrets: string[]): unknown {
+  if (typeof value === "string") return redactSecrets(value, knownSecrets);
+  if (Array.isArray(value)) return value.map((item) => stripSecretsDeep(item, knownSecrets));
+  if (!value || typeof value !== "object") return value;
+  const output: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (SECRET_KEYS.has(key.toLowerCase())) {
+      output[key] = "[已隐藏]";
+    } else {
+      output[key] = stripSecretsDeep(entry, knownSecrets);
+    }
+  }
+  return output;
+}
+
+function sanitizeSourceForApi(source: Source): Source {
+  const clean = stripSecretsDeep(source.config, secretsFromConfig(store.config)) as Record<string, unknown>;
+  // Source config secrets are dropped entirely (not just masked) so ordinary
+  // list/bootstrap reads cannot recover them; the dedicated reveal endpoint is
+  // the only way to obtain the full webhook URL.
+  for (const key of Object.keys(clean)) {
+    if (SECRET_KEYS.has(key.toLowerCase())) delete clean[key];
+  }
+  return { ...source, config: clean as Source["config"] };
+}
+
+/** Webhook URLs embed the token; list APIs show a masked form only. */
+function maskedWebhookEndpoint(source: Source): string {
+  return webhookEndpoint(source).replace(/([?&]token=)[^&]+/i, "$1[已隐藏]");
+}
+
+/** API snapshot: sources keep their shape but drop embedded secrets. */
+function sanitizedState() {
+  const state = store.state;
+  return {
+    ...state,
+    sources: state.sources.map((source) => sanitizeSourceForApi(source)),
+  };
+}
+
 function publicSettings() {
   const settings = store.getSettings();
-  const provider = getProvider(settings.provider);
+  const customProviders = settings.customProviders ?? store.config.customProviders ?? [];
+  const ollamaBaseUrl = store.config.ollamaBaseUrl;
+  const providerList = allProviders(customProviders, ollamaBaseUrl);
+  const provider = getProvider(settings.provider, customProviders, ollamaBaseUrl);
   const lastSender = store.db.getMeta("feishu:last_sender");
   let recentSender: { openId?: string; name?: string; at?: string } | undefined;
   if (lastSender) {
@@ -122,17 +234,54 @@ function publicSettings() {
       recentSender = undefined;
     }
   }
+  const defaultWorkspace = settings.defaultWorkspaceDir || store.defaultFilesDir();
+  const apiConnections = (settings.apiConnections ?? []).map((connection) => {
+    const info = getProvider(connection.provider, customProviders, ollamaBaseUrl);
+    return {
+      id: connection.id,
+      name: connection.name,
+      provider: connection.provider,
+      providerLabel: info.label,
+      model: connection.model,
+      hasKey: store.hasApiKeyForConnection(connection.id),
+      active: connection.id === settings.activeConnectionId,
+    };
+  });
   return {
     hasKey: store.hasApiKey(provider.id),
     provider: provider.id,
     providerLabel: provider.label,
     model: settings.model,
-    models: providerModels(provider.id),
-    providers: PROVIDERS.map((item) => ({ id: item.id, label: item.label, models: item.models })),
+    apiConnections,
+    activeConnectionId: settings.activeConnectionId ?? "",
+    backgroundProvider: settings.backgroundProvider ?? "",
+    backgroundModel: settings.backgroundModel ?? "",
+    ollamaBaseUrl: ollamaBaseUrl ?? "",
+    customProviders,
+    defaultWorkspace,
+    recentWorkspaces: settings.recentWorkspaces ?? [],
+    sourceRepoPath: settings.sourceRepoPath ?? "",
+    demoMode: settings.demoMode,
+    models: providerModels(provider.id, customProviders),
+    providers: providerList.map((item) => ({
+      id: item.id,
+      label: item.label,
+      models: item.models,
+      baseUrl: item.baseUrl,
+      keyless: Boolean(item.keyless),
+      allowCustomModel: Boolean(item.allowCustomModel),
+      isCustom: Boolean(item.isCustom),
+      hasKey: store.hasApiKey(item.id),
+    })),
     paused: settings.paused,
     quietStart: settings.quietStart,
     quietEnd: settings.quietEnd,
     dailyCostCapUsd: settings.dailyCostCapUsd,
+    briefingDailyEnabled: Boolean(settings.briefingDailyEnabled),
+    briefingDailyTime: settings.briefingDailyTime || "09:00",
+    briefingWeeklyEnabled: Boolean(settings.briefingWeeklyEnabled),
+    briefingWeeklyDay: typeof settings.briefingWeeklyDay === "number" ? settings.briefingWeeklyDay : 0,
+    briefingWeeklyTime: settings.briefingWeeklyTime || "20:00",
     feishu: runtime.feishu.status(),
     pendingVerify: runtime.feishu.pendingVerification() ?? null,
     owner: store.owner ?? {},
@@ -144,7 +293,7 @@ function publicSettings() {
 
 app.get("/api/bootstrap", (_req, res) => {
   res.json({
-    state: store.state,
+    state: sanitizedState(),
     settings: publicSettings(),
     system: runtime.systemStatus(),
     server: {
@@ -161,6 +310,58 @@ app.get("/api/bootstrap", (_req, res) => {
 
 app.get("/api/system", (_req, res) => {
   res.json({ ok: true, system: runtime.systemStatus() });
+});
+
+/**
+ * Control-plane Server-Sent Events stream (`GET /api/stream`).
+ * Pushes fine-grained invalidations and notification alerts so Web & Electron
+ * clients stay live without 2.5s full-state polling.
+ */
+app.get("/api/stream", (_req, res) => {
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let closed = false;
+  const writeEvent = (payload: unknown) => {
+    if (closed) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  writeEvent({
+    id: 0,
+    type: "connected",
+    at: nowIso(),
+    data: { version: VERSION, unreadNotifications: listNotifications(store, 1).unreadCount },
+  });
+
+  const unsubscribe = runtime.events.subscribe((event) => {
+    writeEvent(event);
+  });
+
+  const heartbeat = setInterval(() => {
+    if (!closed) res.write(": ping\n\n");
+  }, 20_000);
+  heartbeat.unref?.();
+
+  res.on("close", () => {
+    closed = true;
+    clearInterval(heartbeat);
+    unsubscribe();
+  });
+});
+
+app.get("/api/notifications", (req, res) => {
+  const limit = intParam(req.query.limit, 30, 1, 100);
+  res.json({ ok: true, ...listNotifications(store, limit) });
+});
+
+app.post("/api/notifications/read", (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : undefined;
+  const marked = markNotificationsRead(store, ids);
+  res.json({ ok: true, marked, ...listNotifications(store, 30) });
 });
 
 /** Recent runs, newest first, including where their debug trace lives. */
@@ -193,7 +394,7 @@ app.get("/api/runs", (req, res) => {
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
       costUsd: row.cost_usd,
-      error: row.error ?? undefined,
+      error: row.error ? redactSecrets(row.error, secretsFromConfig(store.config)) : undefined,
       tracePath: row.trace_path ?? undefined,
       startedAt: row.started_at,
       endedAt: row.ended_at ?? undefined,
@@ -205,7 +406,7 @@ app.get("/api/runs", (req, res) => {
 app.get("/api/runs/:id/trace", (req, res) => {
   const row = store.db.get<{ trace_path: string | null }>("SELECT trace_path FROM runs WHERE id = ?", req.params.id);
   if (!row?.trace_path) return fail(res, 404, "trace_missing", "这次运行没有保存 trace");
-  const tracesDir = path.resolve(store.dir, "traces");
+  const tracesDir = path.resolve(store.systemDir, "traces");
   const candidate = path.resolve(store.dir, row.trace_path);
   const tracesPrefix = tracesDir.endsWith(path.sep) ? tracesDir : `${tracesDir}${path.sep}`;
   if (!candidate.startsWith(tracesPrefix)) {
@@ -219,7 +420,11 @@ app.get("/api/runs/:id/trace", (req, res) => {
       return fail(res, 400, "invalid_trace_path", "trace 路径不合法");
     }
     const trace = JSON.parse(fs.readFileSync(realFile, "utf8")) as unknown;
-    res.json({ ok: true, trace });
+    // Debug traces contain the exact system prompt, tool arguments and results.
+    // The local UI only needs the shape for troubleshooting; strip secrets and
+    // verbatim prompts before they cross the HTTP boundary (defence in depth
+    // against a prompt-injected web_fetch reading localhost API responses).
+    res.json({ ok: true, trace: stripSecretsDeep(trace, secretsFromConfig(store.config)) });
   } catch {
     fail(res, 404, "trace_missing", "trace 文件不存在（可能已被清理）");
   }
@@ -254,8 +459,8 @@ app.get("/api/tool-calls", (req, res) => {
 
 app.post("/api/admin/backup", (_req, res) => {
   try {
-    const result = store.backupTo(path.join(store.dir, "backups"));
-    store.pruneBackups(path.join(store.dir, "backups"), Number(process.env.BACKUP_KEEP || 7));
+    const result = store.backupTo(path.join(store.systemDir, "backups"));
+    store.pruneBackups(path.join(store.systemDir, "backups"), Number(process.env.BACKUP_KEEP || 7));
     log.info("backup_manual", { path: result.path, bytes: result.bytes });
     res.json({ ok: true, backup: result });
   } catch (error) {
@@ -317,8 +522,16 @@ app.post("/api/templates/:id/apply", (req, res) => {
     } catch {
       // non-fatal
     }
-    if (!isPushSourceType(result.source.type)) runtime.wake([result.source.id]);
-    res.json({ ok: true, monitor: result.monitor, sourceId: result.source.id });
+    const pollableIds = result.sources
+      .filter((s) => !isPushSourceType(s.type))
+      .map((s) => s.id);
+    if (pollableIds.length) runtime.wake(pollableIds);
+    res.json({
+      ok: true,
+      monitor: result.monitor,
+      sourceId: result.source.id,
+      sourceIds: result.sources.map((s) => s.id),
+    });
   } catch (error) {
     fail(res, 400, "template_failed", error instanceof Error ? error.message : String(error));
   }
@@ -466,31 +679,275 @@ registerMemoryRoutes(app, { store, fail, intParam });
 
 app.post("/api/settings", (req, res) => {
   const body = req.body ?? {};
-  const provider = body.provider ? getProvider(String(body.provider)).id : store.getSettings().provider;
-  if (body.model && !providerModels(provider).includes(String(body.model))) {
+  const customProviders = Array.isArray(body.customProviders)
+    ? body.customProviders
+        .filter((item: any) => item && typeof item.id === "string" && typeof item.baseUrl === "string")
+        .map((item: any) => ({
+          id: String(item.id).trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40),
+          label: String(item.label ?? item.id).trim().slice(0, 60),
+          baseUrl: String(item.baseUrl).trim(),
+          models: Array.isArray(item.models)
+            ? item.models.map((m: unknown) => String(m).trim()).filter(Boolean)
+            : String(item.models ?? "")
+                .split(",")
+                .map((m) => m.trim())
+                .filter(Boolean),
+          requiresKey: item.requiresKey !== false,
+        }))
+    : undefined;
+  const activeCustom = customProviders ?? store.config.customProviders ?? [];
+  const providerInfo = body.provider
+    ? getProvider(String(body.provider), activeCustom, store.config.ollamaBaseUrl)
+    : getProvider(store.getSettings().provider, activeCustom, store.config.ollamaBaseUrl);
+
+  if (
+    body.model &&
+    !providerInfo.allowCustomModel &&
+    !providerModels(providerInfo.id, activeCustom).includes(String(body.model))
+  ) {
     res.status(400).json({ ok: false, error: "unsupported model for provider" });
     return;
   }
+
+  const rawDefaultWorkspace =
+    typeof body.defaultWorkspaceDir === "string"
+      ? body.defaultWorkspaceDir
+      : typeof body.defaultWorkspace === "string"
+        ? body.defaultWorkspace
+        : undefined;
+  let defaultWorkspaceDir: string | undefined;
+  if (typeof rawDefaultWorkspace === "string") {
+    if (rawDefaultWorkspace.trim() === "") {
+      defaultWorkspaceDir = "";
+    } else {
+      const check = validateWorkspaceDir(rawDefaultWorkspace, true);
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      defaultWorkspaceDir = check.path;
+    }
+  }
+
   runtime.updateSettings({
     apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
     clearKey: Boolean(body.clearKey),
-    provider,
-    model: typeof body.model === "string" ? body.model : undefined,
+    keyProvider: typeof body.keyProvider === "string" ? body.keyProvider : undefined,
+    provider: providerInfo.id,
+    model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+    backgroundProvider: typeof body.backgroundProvider === "string" ? body.backgroundProvider.trim() : undefined,
+    backgroundModel: typeof body.backgroundModel === "string" ? body.backgroundModel.trim() : undefined,
+    customProviders,
+    ollamaBaseUrl: typeof body.ollamaBaseUrl === "string" ? body.ollamaBaseUrl.trim() : undefined,
+    defaultWorkspaceDir,
+    sourceRepoPath: typeof body.sourceRepoPath === "string" ? body.sourceRepoPath.trim() : undefined,
+    demoMode: typeof body.demoMode === "boolean" ? body.demoMode : undefined,
+    briefingDailyEnabled:
+      typeof body.briefingDailyEnabled === "boolean" ? body.briefingDailyEnabled : undefined,
+    briefingDailyTime:
+      typeof body.briefingDailyTime === "string" && /^\d{1,2}:\d{2}$/.test(body.briefingDailyTime.trim())
+        ? body.briefingDailyTime.trim()
+        : undefined,
+    briefingWeeklyEnabled:
+      typeof body.briefingWeeklyEnabled === "boolean" ? body.briefingWeeklyEnabled : undefined,
+    briefingWeeklyDay:
+      body.briefingWeeklyDay !== undefined && Number.isFinite(Number(body.briefingWeeklyDay))
+        ? Math.max(0, Math.min(6, Math.round(Number(body.briefingWeeklyDay))))
+        : undefined,
+    briefingWeeklyTime:
+      typeof body.briefingWeeklyTime === "string" && /^\d{1,2}:\d{2}$/.test(body.briefingWeeklyTime.trim())
+        ? body.briefingWeeklyTime.trim()
+        : undefined,
   });
   res.json({ ok: true, settings: publicSettings() });
 });
 
+app.get("/api/providers/ollama/models", async (req, res) => {
+  const rawUrl = typeof req.query.baseUrl === "string" ? req.query.baseUrl : store.config.ollamaBaseUrl;
+  const result = await discoverOllamaModels(rawUrl);
+  res.json(result);
+});
+
+// ---------------------------------------------------------------- API connections
+// Multiple registered endpoints with one active choice. Activating only writes
+// settings; the next chat turn re-reads them, so mid-conversation switches apply
+// to the next model call without disturbing an in-flight reply.
+
+app.post("/api/settings/connections", (req, res) => {
+  const body = req.body ?? {};
+  const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+  if (!provider) return fail(res, 400, "bad_provider", "需要选择服务商");
+  if (body.apiKey !== undefined && typeof body.apiKey !== "string") {
+    return fail(res, 400, "bad_key", "API Key 必须是字符串");
+  }
+  try {
+    runtime.saveApiConnection({
+      ...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim().slice(0, 80) } : {}),
+      ...(typeof body.name === "string" ? { name: body.name } : {}),
+      provider,
+      ...(typeof body.model === "string" ? { model: body.model } : {}),
+      ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+      ...(body.clearKey === true ? { clearKey: true } : {}),
+      ...(typeof body.makeActive === "boolean" ? { makeActive: body.makeActive } : {}),
+    });
+    res.json({ ok: true, settings: publicSettings() });
+  } catch (err) {
+    fail(res, 400, "bad_connection", err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post("/api/settings/connections/:id/activate", (req, res) => {
+  try {
+    runtime.activateApiConnection(req.params.id);
+    log.info("api_connection_activated", { id: req.params.id });
+    res.json({ ok: true, settings: publicSettings() });
+  } catch (err) {
+    fail(res, 404, "connection_not_found", err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.delete("/api/settings/connections/:id", (req, res) => {
+  try {
+    runtime.deleteApiConnection(req.params.id);
+    res.json({ ok: true, settings: publicSettings() });
+  } catch (err) {
+    fail(res, 404, "connection_not_found", err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.get("/api/workspaces", (req, res) => {
+  const settings = store.getSettings();
+  const defaultWorkspace = settings.defaultWorkspaceDir || store.defaultFilesDir();
+  const rawDir = typeof req.query.dir === "string" ? req.query.dir : undefined;
+  const browse = browseLocalDirectories(rawDir, store.defaultFilesDir());
+  res.json({
+    ok: true,
+    defaultWorkspace,
+    recentWorkspaces: settings.recentWorkspaces ?? [],
+    browse,
+  });
+});
+
+app.post("/api/workspaces/validate", (req, res) => {
+  const rawPath = req.body?.path;
+  const createIfMissing = Boolean(req.body?.createIfMissing);
+  const check = validateWorkspaceDir(rawPath, createIfMissing);
+  if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+  const recentWorkspaces = store.rememberWorkspace(check.path);
+  res.json({
+    ok: true,
+    workspace: check,
+    recentWorkspaces,
+  });
+});
+
 registerPluginOpsRoutes(app, { store, runtime, fail, publicSettings });
 registerFeishuOwnerRoutes(app, { store, runtime, fail, publicSettings });
+// Office suite (online docs / sheets / slides): its own extensible app layer.
+registerOfficeRoutes(app, { store, fail });
 
 app.get("/api/search", (req, res) => {
   const query = typeof req.query.q === "string" ? req.query.q : "";
   const limit = intParam(req.query.limit, 15, 1, 30);
-  res.json({ ok: true, results: searchAll(store, query, limit) });
+  // v0.27.0: the global search also covers the office suite (docs/sheets/slides).
+  // `results.office` is always an array here; the legacy tasks/events/messages
+  // fields are untouched and office failures degrade to an empty block.
+  const results = searchAll(store, query, limit, {
+    office: (officeQuery, officeLimit) => searchOffice(store, officeQuery, officeLimit),
+    officeLimit: 8,
+  });
+  res.json({ ok: true, results: { ...results, office: results.office ?? [] } });
 });
 
 app.get("/api/sources/health", (_req, res) => {
   res.json({ ok: true, sources: buildSourceHealth(store) });
+});
+
+app.get("/api/sources", (_req, res) => {
+  const healthMap = new Map(buildSourceHealth(store).map((h) => [h.id, h]));
+  const sources = store
+    .listSources()
+    .filter((s) => s.type !== "manual")
+    .map((s) => ({
+      ...sanitizeSourceForApi(s),
+      endpoint: isPushSourceType(s.type) ? maskedWebhookEndpoint(s) : undefined,
+      healthSummary: healthMap.get(s.id),
+    }));
+  res.json({ ok: true, sources });
+});
+
+/**
+ * Explicit reveal for the owner UI: returns the full inbound webhook URL for a
+ * push source. Kept as POST + local-only Host so list/bootstrap GETs never carry
+ * the token, while the Plugins page can still copy a working endpoint.
+ */
+app.post("/api/sources/:id/webhook-endpoint", (req, res) => {
+  const source = store.getSource(req.params.id);
+  if (!source || source.type === "manual" || !isPushSourceType(source.type)) {
+    return fail(res, 404, "source_not_found", "入站 webhook 来源不存在");
+  }
+  res.json({ ok: true, endpoint: webhookEndpoint(source) });
+});
+
+app.patch("/api/sources/:id", (req, res) => {
+  const current = store.getSource(req.params.id);
+  if (!current || current.type === "manual") {
+    return fail(res, 404, "source_not_found", "信息源不存在");
+  }
+  const body = req.body ?? {};
+  const name = typeof body.name === "string" ? body.name.trim() : undefined;
+  let configPatch: Record<string, unknown> | undefined;
+  if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) {
+    configPatch = { ...(body.config as Record<string, unknown>) };
+    if (typeof configPatch.url === "string" && configPatch.url.trim()) {
+      try {
+        assertPublicUrlSyntax(configPatch.url.trim());
+      } catch (error) {
+        return fail(res, 400, "bad_url", error instanceof Error ? error.message : "URL 必须是公网可访问地址");
+      }
+    }
+  } else if (typeof body.url === "string" || typeof body.query === "string" || typeof body.path === "string") {
+    configPatch = {};
+    if (typeof body.url === "string") {
+      if (body.url.trim()) {
+        try {
+          assertPublicUrlSyntax(body.url.trim());
+        } catch (error) {
+          return fail(res, 400, "bad_url", error instanceof Error ? error.message : "URL 必须是公网可访问地址");
+        }
+      }
+      configPatch.url = body.url.trim();
+    }
+    if (typeof body.query === "string") configPatch.query = body.query.trim();
+    if (typeof body.path === "string") configPatch.path = body.path.trim();
+    if (body.maxItems !== undefined) configPatch.maxItems = Math.max(1, Math.min(30, Number(body.maxItems) || 5));
+  }
+  const updated = store.updateSource(current.id, {
+    name,
+    config: configPatch,
+    resetSeen: Boolean(body.resetSeen),
+  });
+  if (updated && !isPushSourceType(updated.type)) runtime.wake([updated.id]);
+  res.json({
+    ok: true,
+    source: updated,
+    endpoint: updated && isPushSourceType(updated.type) ? webhookEndpoint(updated) : undefined,
+  });
+});
+
+app.delete("/api/sources/:id", (req, res) => {
+  const result = store.removeSource(req.params.id);
+  if (!result.removed) return fail(res, 404, "source_not_found", "信息源不存在或不可删除");
+  res.json({ ok: true, ...result });
+});
+
+app.post("/api/sources/:id/poll", async (req, res) => {
+  const source = store.getSource(req.params.id);
+  if (!source || source.type === "manual") return fail(res, 404, "source_not_found", "信息源不存在");
+  if (isPushSourceType(source.type)) return fail(res, 400, "push_source", "推送型信息源由外部 Webhook 触发，无需轮询");
+  try {
+    const stats = await runtime.pollSourceNow(source.id);
+    res.json({ ok: true, sourceId: source.id, fetched: stats.fetched, newEvents: stats.newEvents });
+  } catch (error) {
+    fail(res, 400, "poll_failed", error instanceof Error ? error.message : String(error));
+  }
 });
 
 app.post("/api/sources", (req, res) => {
@@ -698,6 +1155,14 @@ app.post("/api/monitors", (req, res) => {
     maxSummaryChars = Math.round(chars);
   }
 
+  let workspaceDir: string | undefined;
+  if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+    const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+    if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+    workspaceDir = check.path;
+    store.rememberWorkspace(workspaceDir);
+  }
+
   const monitor: Monitor = store.addMonitor({
     name,
     intent,
@@ -707,6 +1172,7 @@ app.post("/api/monitors", (req, res) => {
     tools: tools.tools,
     output: output.output,
     ...(group ? { group } : {}),
+    ...(workspaceDir ? { workspaceDir } : {}),
     originType: "manual",
   });
   try {
@@ -848,6 +1314,16 @@ app.patch("/api/monitors/:id", (req, res) => {
     const group = req.body.group.trim();
     if (group.length > 40) return fail(res, 400, "bad_group", "分组名最多 40 个字符");
     patch.group = group;
+  }
+  if (req.body?.workspaceDir !== undefined) {
+    if (req.body.workspaceDir === null || req.body.workspaceDir === "") {
+      patch.workspaceDir = null;
+    } else if (typeof req.body.workspaceDir === "string") {
+      const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      patch.workspaceDir = check.path;
+      store.rememberWorkspace(check.path);
+    }
   }
   if (req.body?.tools !== undefined) {
     const tools = parseTools(req.body.tools);
@@ -1057,8 +1533,11 @@ app.post("/api/tasks/:id/bookmark", (req, res) => {
   res.json({ ok: true, task: updated });
 });
 
+registerAutomationRoutes(app, { store, runtime, fail, parseTools, parseOutput });
 registerChatTaskRoutes(app, { store, runtime, fail, publicSettings });
 registerWorkbenchRoutes(app, { store, runtime, fail });
+registerPetAndActivityRoutes(app, { store, runtime, fail });
+registerCheckpointRoutes(app, { store, fail });
 
   return app;
 }

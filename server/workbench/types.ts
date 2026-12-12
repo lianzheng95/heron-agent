@@ -19,6 +19,7 @@ export interface WorkbenchSkill {
   description: string;
   /** Prompt fragment appended to a workbench run when the skill is enabled. */
   prompt: string;
+  custom?: boolean;
 }
 
 export interface WorkbenchEntryPoint {
@@ -59,6 +60,7 @@ export interface Workbench {
   skillIds: string[];
   /** Every workbench owns exactly one dedicated chat session. */
   chatSessionId?: string;
+  workspaceDir?: string;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -158,4 +160,5 @@ export interface CreateWorkbenchInput {
   name?: string;
   instructions?: string;
   skillIds?: string[];
+  workspaceDir?: string;
 }

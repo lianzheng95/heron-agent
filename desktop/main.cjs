@@ -13,6 +13,9 @@ const {
 } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
+const { Readable, Transform } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 const { delay, findFreePort, startServer } = require("./lib/server.cjs");
 const { uniqueSavePath } = require("./lib/downloads.cjs");
 const { MIN_WINDOW, loadWindowState, saveWindowState } = require("./lib/window-state.cjs");
@@ -30,13 +33,9 @@ app.setAppUserModelId("dev.heron.agent");
 // Some Windows sessions never resolve `app.whenReady()` with the implicit
 // profile path; an explicit absolute path is deterministic and also gives tests
 // (HERON_USER_DATA_DIR) an isolated profile without CLI flags.
-const portableDir = process.env.PORTABLE_EXECUTABLE_DIR || null;
-const portableRoot = portableDir ? path.join(portableDir, "HeronData") : null;
-const defaultUserData = portableRoot
-  ? path.join(portableRoot, "profile")
-  : isPackaged
-    ? path.join(app.getPath("appData"), APP_NAME)
-    : path.join(appRoot, ".desktop-profile", "profile");
+const defaultUserData = isPackaged
+  ? path.join(app.getPath("appData"), APP_NAME)
+  : path.join(appRoot, ".desktop-profile", "profile");
 const userDataDir = process.env.HERON_USER_DATA_DIR || defaultUserData;
 try {
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -47,16 +46,90 @@ app.setPath("userData", userDataDir);
 app.setPath("sessionData", userDataDir);
 
 const userData = app.getPath("userData");
-const dataDir =
-  process.env.DATA_DIR ||
-  (portableRoot ? path.join(portableRoot, "data") : isPackaged ? path.join(userData, "data") : path.join(appRoot, "data"));
-const logDir =
-  process.env.HERON_LOG_DIR ||
-  (portableRoot ? path.join(portableRoot, "logs") : isPackaged ? path.join(userData, "logs") : path.join(appRoot, "logs"));
+
+/**
+ * Workspace root = the folder holding one sub-folder per user (`<root>/<username>/`).
+ *
+ * - Source run: `<repo>/workspace`.
+ * - Installed app: `%APPDATA%\Heron\workspace` (macOS/Linux: the app's userData).
+ *   A local `npm run desktop:pack` build may instead use the checkout's
+ *   `<repo>/workspace` (recorded as `devWorkspaceRoot` in dist/build-info.json);
+ *   distributed installers never carry that field.
+ *
+ * Upgrades must never move a user's data, so the installed app pins the root it
+ * resolved on first launch in `<userData>/data-root.json` and every later
+ * version reuses it, no matter how that version was built. The installer's
+ * program folder is never used: upgrades/uninstall wipe it.
+ */
+const dataRootPinFile = path.join(userData, "data-root.json");
+
+function readPinnedWorkspaceRoot() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(dataRootPinFile, "utf8"));
+    return typeof raw.workspaceRoot === "string" && raw.workspaceRoot.trim() ? raw.workspaceRoot.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function pinWorkspaceRoot(root) {
+  try {
+    const temp = `${dataRootPinFile}.${process.pid}.tmp`;
+    fs.writeFileSync(
+      temp,
+      `${JSON.stringify({ workspaceRoot: root, pinnedAt: new Date().toISOString(), pinnedBy: app.getVersion() }, null, 2)}\n`,
+    );
+    fs.renameSync(temp, dataRootPinFile);
+  } catch {
+    // Non-fatal: the same resolution runs again on the next launch.
+  }
+}
+
+function usableDir(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveWorkspaceRoot() {
+  if (process.env.HERON_WORKSPACE_ROOT) return process.env.HERON_WORKSPACE_ROOT;
+  if (process.env.DATA_DIR) return process.env.DATA_DIR;
+  if (!isPackaged) return path.join(appRoot, "workspace");
+
+  const pinned = readPinnedWorkspaceRoot();
+  if (pinned) {
+    // Only reuse an existing folder: recreating a missing one (unplugged drive,
+    // deleted checkout) would silently start an empty workspace there.
+    if (fs.existsSync(pinned) && usableDir(pinned)) return pinned;
+    console.warn(`[heron] pinned workspace root is unavailable: ${pinned}; using the default for this launch`);
+  }
+
+  let resolved = path.join(userData, "workspace");
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(appRoot, "dist", "build-info.json"), "utf8"));
+    const dev = typeof info.devWorkspaceRoot === "string" ? info.devWorkspaceRoot : "";
+    if (dev && fs.existsSync(path.dirname(dev)) && usableDir(dev)) resolved = dev;
+  } catch {
+    // no build-info: per-machine default
+  }
+  if (!pinned) pinWorkspaceRoot(resolved);
+  return resolved;
+}
+const dataDir = resolveWorkspaceRoot();
+/** v0.9 data location, migrated into the workspace root on first launch. */
+const legacyDataDir = isPackaged ? path.join(userData, "data") : path.join(appRoot, "data");
+const logDir = process.env.HERON_LOG_DIR || (isPackaged ? path.join(userData, "logs") : path.join(appRoot, "logs"));
 const windowStateFile = process.env.HERON_WINDOW_STATE || path.join(userData, "window-state.json");
+const petStateFile = path.join(userData, "pet-state.json");
+const updatesDir = path.join(userData, "updates");
 const iconPath = path.join(appRoot, "assets", "brand", "heron.ico");
 
 let mainWindow = null;
+let petWindow = null;
 let tray = null;
 let server = null;
 let downloadsDir = null;
@@ -65,6 +138,30 @@ let starting = false;
 let restartTimer = null;
 let restartAttempt = 0;
 let closeHintShown = false;
+let petSaveTimer = null;
+
+function loadPetState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(petStateFile, "utf8"));
+    return {
+      visible: raw.visible !== false,
+      x: typeof raw.x === "number" ? raw.x : null,
+      y: typeof raw.y === "number" ? raw.y : null,
+    };
+  } catch {
+    return { visible: true, x: null, y: null };
+  }
+}
+
+function savePetState(patch) {
+  try {
+    const next = { ...loadPetState(), ...patch };
+    fs.mkdirSync(path.dirname(petStateFile), { recursive: true });
+    fs.writeFileSync(petStateFile, JSON.stringify(next, null, 2));
+  } catch {
+    // non-fatal
+  }
+}
 
 function log(message) {
   const line = `[${new Date().toISOString()}] ${message}`;
@@ -115,6 +212,79 @@ function configureDownloads() {
     notify("导出完成", `已保存到 ${target}`);
     return target;
   });
+  ipcMain.handle("heron:pick-directory", async (event, initialPath) => {
+    if (!isAppUrl(event.sender.getURL())) throw new Error("非 Heron 页面的目录选择请求");
+    const defaultPath =
+      typeof initialPath === "string" && initialPath.trim() && fs.existsSync(initialPath.trim())
+        ? initialPath.trim()
+        : appRoot;
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: "选择会话工作区文件夹",
+      defaultPath,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return result.filePaths[0];
+  });
+  ipcMain.handle("heron:open-path", async (event, targetPath) => {
+    if (!isAppUrl(event.sender.getURL())) throw new Error("非 Heron 页面的打开路径请求");
+    if (typeof targetPath !== "string" || !targetPath.trim()) return "";
+    const resolved = path.resolve(targetPath.trim());
+    if (!fs.existsSync(resolved)) throw new Error("目录不存在");
+    return shell.openPath(resolved);
+  });
+  ipcMain.handle("heron:notify", async (event, title, body) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    notify(String(title || "Heron"), String(body || ""));
+    return true;
+  });
+  ipcMain.handle("heron:show-main", async (event) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    showWindow();
+    return true;
+  });
+  ipcMain.handle("heron:toggle-pet", async (event, visible) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    return togglePetWindow(typeof visible === "boolean" ? visible : undefined);
+  });
+  ipcMain.handle("heron:get-pet-visible", async (event) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    return Boolean(petWindow && !petWindow.isDestroyed() && petWindow.isVisible());
+  });
+  ipcMain.handle("heron:move-pet-by", async (event, dx, dy) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!petWindow || petWindow.isDestroyed()) return false;
+    const [x, y] = petWindow.getPosition();
+    const nx = Math.round(x + Number(dx || 0));
+    const ny = Math.round(y + Number(dy || 0));
+    petWindow.setPosition(nx, ny);
+    clearTimeout(petSaveTimer);
+    petSaveTimer = setTimeout(() => savePetState({ x: nx, y: ny }), 350);
+    return true;
+  });
+  ipcMain.handle("heron:pet-ignore-mouse", async (event, ignore) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!petWindow || petWindow.isDestroyed()) return false;
+    petWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+    return true;
+  });
+  ipcMain.handle("pet:context-menu", async (event) => {
+    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!petWindow || petWindow.isDestroyed()) return false;
+    const sendPetCommand = (command) => {
+      if (petWindow && !petWindow.isDestroyed()) petWindow.webContents.send("pet:command", command);
+    };
+    const menu = Menu.buildFromTemplate([
+      { label: "和 Heron 聊天", click: () => sendPetCommand("open-chat") },
+      { label: "更换形象", click: () => sendPetCommand("open-studio") },
+      { label: "打开主窗口", click: () => showWindow() },
+      { type: "separator" },
+      { label: "隐藏桌宠", click: () => togglePetWindow(false) },
+    ]);
+    menu.popup({ window: petWindow });
+    return true;
+  });
   session.defaultSession.on("will-download", (_event, item) => {
     try {
       const target = uniqueSavePath(downloadsDir, item.getFilename() || "heron-export");
@@ -130,6 +300,288 @@ function configureDownloads() {
     } catch (error) {
       log(`download handling failed: ${error.message}`);
     }
+  });
+}
+
+/**
+ * Renderer-owned title bar IPC. Every handler verifies that the sender is the
+ * main Heron window: a compromised pet window (or any other webContents) must
+ * never be able to minimise, maximise or close the main window.
+ */
+function configureWindowControls() {
+  const senderIsMain = (event) =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+
+  ipcMain.handle("heron:window-minimize", (event) => {
+    if (!senderIsMain(event)) return false;
+    mainWindow.minimize();
+    return true;
+  });
+  ipcMain.handle("heron:window-toggle-maximize", (event) => {
+    if (!senderIsMain(event)) return false;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return mainWindow.isMaximized();
+  });
+  ipcMain.handle("heron:window-close", (event) => {
+    if (!senderIsMain(event)) return false;
+    mainWindow.close();
+    return true;
+  });
+  ipcMain.handle("heron:window-is-maximized", (event) => {
+    if (!senderIsMain(event)) return false;
+    return mainWindow.isMaximized();
+  });
+  ipcMain.handle("heron:window-state", (event) => {
+    if (!senderIsMain(event)) return false;
+    return {
+      maximized: mainWindow.isMaximized(),
+      fullScreen: mainWindow.isFullScreen(),
+      platform: process.platform,
+    };
+  });
+}
+
+/**
+ * Hosts an installer may be downloaded from. GitHub release assets start at
+ * github.com and redirect to its asset CDN; integrity is enforced by the
+ * SHA-256 digest GitHub publishes for every asset, so the redirect target
+ * itself does not need to be pinned.
+ */
+const UPDATE_DOWNLOAD_HOSTS = new Set([
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+]);
+
+function isLoopbackHost(hostname) {
+  return /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(hostname);
+}
+
+/** A custom feed (HERON_UPDATE_FEED_URL) may serve installers from its own host. */
+function customFeedUrl() {
+  try {
+    return process.env.HERON_UPDATE_FEED_URL ? new URL(process.env.HERON_UPDATE_FEED_URL) : null;
+  } catch {
+    return null;
+  }
+}
+
+function assertInstallerUrl(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || ""));
+  } catch {
+    throw new Error("更新地址无效");
+  }
+  const feed = customFeedUrl();
+  const host = url.hostname.toLowerCase();
+  if (url.protocol === "https:") {
+    if (UPDATE_DOWNLOAD_HOSTS.has(host)) return url;
+    if (feed && feed.hostname.toLowerCase() === host) return url;
+    throw new Error(`更新包地址不在允许的发布域名内：${host}`);
+  }
+  // Plain http only for a loopback test feed explicitly configured by the user.
+  if (url.protocol === "http:" && isLoopbackHost(host) && feed && isLoopbackHost(feed.hostname)) return url;
+  throw new Error("更新包只允许从 https 地址下载");
+}
+
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    fs.createReadStream(file)
+      .on("error", reject)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+/**
+ * Installer download / install IPC.
+ *
+ * The renderer is never trusted with *what* gets downloaded or executed: it
+ * only names the version it wants. The main process reads that release from
+ * its own backend (`/api/updates`), checks the URL against the release-host
+ * allowlist, requires the published SHA-256, streams to a `.part` file with
+ * progress, verifies, and remembers the verified file. `install` runs only that
+ * remembered file, after re-hashing it, and takes no path from the renderer.
+ */
+function configureUpdates() {
+  const senderIsMain = (event) =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+
+  /** @type {{ path: string, sha256: string, version: string } | null} */
+  let verifiedInstaller = null;
+  /** @type {AbortController | null} */
+  let activeDownload = null;
+
+  const sendProgress = (payload) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send("heron:update-progress", payload);
+    } catch {
+      // window closing
+    }
+  };
+
+  async function readLatestRelease() {
+    if (!server) throw new Error("本地服务尚未就绪");
+    const response = await fetch(`${server.baseUrl}/api/updates`, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error(`读取更新状态失败（HTTP ${response.status}）`);
+    const body = await response.json();
+    return body?.update ?? null;
+  }
+
+  ipcMain.handle("heron:update-info", (event) => {
+    if (!senderIsMain(event)) return null;
+    if (verifiedInstaller && !fs.existsSync(verifiedInstaller.path)) verifiedInstaller = null;
+    return {
+      packaged: isPackaged,
+      platform: process.platform,
+      version: app.getVersion(),
+      updatesDir,
+      feedUrl: process.env.HERON_UPDATE_FEED_URL || "",
+      downloaded: verifiedInstaller
+        ? { version: verifiedInstaller.version, path: verifiedInstaller.path, sha256: verifiedInstaller.sha256 }
+        : null,
+    };
+  });
+
+  ipcMain.handle("heron:update-download", async (event, payload) => {
+    if (!senderIsMain(event)) throw new Error("非 Heron 主窗口的更新请求");
+    if (activeDownload) throw new Error("已有更新包正在下载");
+    const wantedVersion = String(payload?.version ?? "").replace(/^v/i, "");
+    const snapshot = await readLatestRelease();
+    const release = snapshot?.latest;
+    if (!release || !snapshot.available) throw new Error("当前没有可安装的新版本");
+    if (wantedVersion && release.version !== wantedVersion) {
+      throw new Error(`更新状态已变化：最新版本是 v${release.version}，请重新检查更新`);
+    }
+    if (!release.downloadUrl) throw new Error("该版本没有适合本机的安装包，请打开发布页手动下载");
+    const url = assertInstallerUrl(release.downloadUrl);
+    const expectedSha = typeof release.sha256 === "string" ? release.sha256.toLowerCase() : "";
+    if (!/^[a-f0-9]{64}$/.test(expectedSha)) {
+      throw new Error("该版本没有发布 SHA-256 校验值，为安全起见请打开发布页手动下载");
+    }
+
+    const safeName =
+      String(release.assetName || `Heron-${release.version}-Setup.exe`)
+        .replace(/[\\/:*?"<>|]/g, "_")
+        .slice(0, 120) || "Heron-Update.exe";
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const target = path.join(updatesDir, safeName);
+    const partial = `${target}.part`;
+
+    // Already downloaded and still intact: skip the ~150MB re-download.
+    if (fs.existsSync(target)) {
+      try {
+        if ((await sha256File(target)) === expectedSha) {
+          verifiedInstaller = { path: target, sha256: expectedSha, version: release.version };
+          const bytes = fs.statSync(target).size;
+          sendProgress({ received: bytes, total: bytes, done: true });
+          return { path: target, bytes, sha256: expectedSha, filename: safeName, version: release.version };
+        }
+      } catch {
+        // fall through to a fresh download
+      }
+      fs.rmSync(target, { force: true });
+    }
+
+    const controller = new AbortController();
+    activeDownload = controller;
+    const maxBytes = 400 * 1024 * 1024;
+    try {
+      const response = await fetch(url, {
+        headers: { "user-agent": `Heron/${app.getVersion()} updater` },
+        redirect: "follow",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]),
+      });
+      if (!response.ok || !response.body) throw new Error(`下载更新包失败（HTTP ${response.status}）`);
+      const total = Number(response.headers.get("content-length")) || Number(release.assetSize) || 0;
+      const hash = createHash("sha256");
+      let received = 0;
+      let lastSent = 0;
+      const hasher = new Transform({
+        transform(chunk, _encoding, callback) {
+          received += chunk.length;
+          if (received > maxBytes) {
+            callback(new Error("更新包超过 400MB，已中止下载"));
+            return;
+          }
+          hash.update(chunk);
+          const now = Date.now();
+          if (now - lastSent > 200) {
+            lastSent = now;
+            sendProgress({ received, total });
+          }
+          callback(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(response.body), hasher, fs.createWriteStream(partial));
+      const sha256 = hash.digest("hex");
+      if (sha256 !== expectedSha) {
+        throw Object.assign(new Error("更新包校验失败：SHA-256 不一致，已删除下载文件"), { code: "SHA_MISMATCH" });
+      }
+      fs.renameSync(partial, target);
+      verifiedInstaller = { path: target, sha256, version: release.version };
+      sendProgress({ received, total: total || received, done: true });
+      log(`update downloaded: ${target} (${received} bytes, sha256=${sha256})`);
+      return { path: target, bytes: received, sha256, filename: safeName, version: release.version };
+    } catch (error) {
+      try {
+        fs.rmSync(partial, { force: true });
+      } catch {
+        // ignore partial cleanup failure
+      }
+      if (controller.signal.aborted) throw new Error("已取消下载");
+      throw error;
+    } finally {
+      activeDownload = null;
+    }
+  });
+
+  ipcMain.handle("heron:update-cancel", (event) => {
+    if (!senderIsMain(event)) return false;
+    if (!activeDownload) return false;
+    activeDownload.abort();
+    return true;
+  });
+
+  ipcMain.handle("heron:update-install", async (event) => {
+    if (!senderIsMain(event)) throw new Error("非 Heron 主窗口的安装请求");
+    const installer = verifiedInstaller;
+    if (!installer || !fs.existsSync(installer.path)) throw new Error("请先下载并校验安装包");
+    const root = path.resolve(updatesDir) + path.sep;
+    if (!path.resolve(installer.path).startsWith(root)) throw new Error("安装包不在 Heron 更新目录内");
+    // The file sat on disk between download and click: verify it again.
+    if ((await sha256File(installer.path)) !== installer.sha256) {
+      verifiedInstaller = null;
+      fs.rmSync(installer.path, { force: true });
+      throw new Error("安装包在下载后被修改，已删除，请重新下载");
+    }
+    const error = await shell.openPath(installer.path);
+    if (error) throw new Error(error);
+    log(`installer launched: ${installer.path}`);
+    notify("正在安装 Heron 更新", "Heron 将退出以便安装；安装完成后在最后一页勾选「运行 Heron」或从开始菜单打开。");
+    setTimeout(() => {
+      quitting = true;
+      app.quit();
+    }, 900);
+    return true;
+  });
+
+  ipcMain.handle("heron:update-open-release", async (event, rawUrl) => {
+    if (!senderIsMain(event)) return false;
+    let url;
+    try {
+      url = new URL(String(rawUrl || ""));
+    } catch {
+      throw new Error("发布页地址无效");
+    }
+    if (url.protocol !== "https:") throw new Error("发布页只允许 https 地址");
+    await shell.openExternal(url.toString());
+    return true;
   });
 }
 
@@ -169,7 +621,7 @@ async function startBackend() {
         dataDir,
         logDir,
         cwd: appRoot,
-        env: { HERON_DESKTOP: "1" },
+        env: { HERON_DESKTOP: "1", HERON_WORKSPACE_ROOT: dataDir, HERON_LEGACY_DATA_DIR: legacyDataDir },
         onOutput: (text) => process.stdout.write(`[server] ${text}`),
         onExit: handleServerExit,
       });
@@ -232,6 +684,10 @@ function createWindow() {
     icon: iconPath,
     backgroundColor: "#0b1f1d",
     autoHideMenuBar: true,
+    // Heron draws its own title bar: the renderer owns the Heron menu, the
+    // sidebar toggle and the right-side window controls. Native frames would
+    // give us two title bars on Windows and break the custom layout.
+    frame: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -241,6 +697,23 @@ function createWindow() {
     },
   });
   if (state.maximized) mainWindow.maximize();
+
+  const publishWindowState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send("heron:window-state", {
+        maximized: mainWindow.isMaximized(),
+        fullScreen: mainWindow.isFullScreen(),
+        platform: process.platform,
+      });
+    } catch {
+      // window is closing
+    }
+  };
+  mainWindow.on("maximize", publishWindowState);
+  mainWindow.on("unmaximize", publishWindowState);
+  mainWindow.on("enter-full-screen", publishWindowState);
+  mainWindow.on("leave-full-screen", publishWindowState);
 
   let saveTimer = null;
   const saveNow = () => {
@@ -287,40 +760,149 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, "splash.html"));
 }
 
+function createPetWindow() {
+  if (isE2E || !server) return null;
+  if (petWindow && !petWindow.isDestroyed()) return petWindow;
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const saved = loadPetState();
+  const width = 410;
+  const height = 520;
+  const defaultX = Math.max(workArea.x, workArea.x + workArea.width - width - 12);
+  const defaultY = Math.max(workArea.y, workArea.y + workArea.height - height - 8);
+  const x =
+    typeof saved.x === "number" && saved.x >= workArea.x - 200 && saved.x <= workArea.x + workArea.width - 80
+      ? saved.x
+      : defaultX;
+  const y =
+    typeof saved.y === "number" && saved.y >= workArea.y - 100 && saved.y <= workArea.y + workArea.height - 80
+      ? saved.y
+      : defaultY;
+
+  petWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    show: false,
+    title: "Heron 陪伴桌宠",
+    icon: iconPath,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  try {
+    petWindow.setAlwaysOnTop(true, "floating");
+    petWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+  } catch {
+    // platform-optional
+  }
+
+  petWindow.on("close", (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    petWindow.hide();
+    savePetState({ visible: false });
+    rebuildTrayMenu();
+  });
+  petWindow.on("closed", () => {
+    petWindow = null;
+  });
+  petWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isExternal(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  petWindow.once("ready-to-show", () => {
+    if (petWindow && !petWindow.isDestroyed() && loadPetState().visible) {
+      petWindow.showInactive();
+      petWindow.setIgnoreMouseEvents(true, { forward: true });
+    }
+  });
+  void petWindow.loadURL(`${server.baseUrl}/?mode=pet`);
+  log("pet window created");
+  return petWindow;
+}
+
+function togglePetWindow(forceVisible) {
+  if (isE2E || !server) return false;
+  if (!petWindow || petWindow.isDestroyed()) {
+    savePetState({ visible: true });
+    createPetWindow();
+    rebuildTrayMenu();
+    return true;
+  }
+  const nextVisible = typeof forceVisible === "boolean" ? forceVisible : !petWindow.isVisible();
+  if (nextVisible) {
+    petWindow.show();
+    petWindow.setIgnoreMouseEvents(true, { forward: true });
+    // Replay the opening "wake up and wave" animation when the pet is called
+    // back from hiding (the renderer only reloads on first creation).
+    petWindow.webContents.send("pet:command", "show-greeting");
+  } else {
+    petWindow.hide();
+  }
+  savePetState({ visible: nextVisible });
+  rebuildTrayMenu();
+  return nextVisible;
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const petVisible = Boolean(petWindow && !petWindow.isDestroyed() && petWindow.isVisible());
+  const menu = Menu.buildFromTemplate([
+    { label: "打开 Heron 主窗口", click: showWindow },
+    {
+      label: "显示陪伴桌宠",
+      type: "checkbox",
+      checked: petVisible,
+      click: (item) => togglePetWindow(item.checked),
+    },
+    { type: "separator" },
+    { label: "打开数据目录", click: () => void shell.openPath(dataDir) },
+    { label: "打开日志目录", click: () => void shell.openPath(logDir) },
+    { type: "separator" },
+    ...(isPackaged
+      ? [
+          {
+            label: "开机启动",
+            type: "checkbox",
+            checked: app.getLoginItemSettings().openAtLogin,
+            click: (item) => {
+              app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] });
+              log(`openAtLogin=${item.checked}`);
+            },
+          },
+          { type: "separator" },
+        ]
+      : []),
+    {
+      label: "退出 Heron",
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
 function createTray() {
   if (tray) return;
   try {
     const image = nativeImage.createFromPath(iconPath);
     tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
     tray.setToolTip("Heron");
-    const menu = Menu.buildFromTemplate([
-      { label: "打开 Heron", click: showWindow },
-      { label: "打开数据目录", click: () => void shell.openPath(dataDir) },
-      { label: "打开日志目录", click: () => void shell.openPath(logDir) },
-      { type: "separator" },
-      ...(isPackaged
-        ? [
-            {
-              label: "开机启动",
-              type: "checkbox",
-              checked: app.getLoginItemSettings().openAtLogin,
-              click: (item) => {
-                app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] });
-                log(`openAtLogin=${item.checked}`);
-              },
-            },
-            { type: "separator" },
-          ]
-        : []),
-      {
-        label: "退出 Heron",
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
-      },
-    ]);
-    tray.setContextMenu(menu);
+    rebuildTrayMenu();
     tray.on("click", showWindow);
     tray.on("double-click", showWindow);
     log("tray created");
@@ -387,6 +969,8 @@ async function boot() {
     ["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(permission),
   );
   configureDownloads();
+  configureWindowControls();
+  configureUpdates();
   Menu.setApplicationMenu(buildMenu());
   createWindow();
   try {
@@ -398,6 +982,7 @@ async function boot() {
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) await mainWindow.loadURL(server.baseUrl);
+  if (!isE2E && loadPetState().visible) createPetWindow();
   createTray();
   app.on("activate", showWindow);
 }
@@ -418,6 +1003,14 @@ app.on("before-quit", (event) => {
   if (quitting) return;
   quitting = true;
   if (restartTimer) clearTimeout(restartTimer);
+  if (petWindow && !petWindow.isDestroyed()) {
+    try {
+      petWindow.destroy();
+    } catch {
+      // ignore
+    }
+    petWindow = null;
+  }
   const active = server;
   server = null;
   if (!active) return;

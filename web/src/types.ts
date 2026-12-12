@@ -1,3 +1,5 @@
+import type { OfficeAppId } from "./apps/office/types";
+
 export type SourceType =
   | "arxiv"
   | "rss"
@@ -48,14 +50,59 @@ export type SourceType =
   | "webpage_diff"
   | "digest"
   | "demo"
+  | "rail12306"
+  | "flight_hotel"
+  | "meituan"
+  | "dianping"
+  | "jd"
+  | "taobao"
+  | "boss"
+  | "maimai"
+  | "jobs_feed"
   | "manual";
 export type TaskStatus = "queued" | "running" | "waiting_user" | "done" | "cancelled" | "failed";
+
+/** A detected release, as returned by the global `/api/updates` endpoint. */
+export interface UpdateRelease {
+  version: string;
+  name: string;
+  notes: string;
+  releaseUrl: string;
+  downloadUrl?: string;
+  sha256?: string;
+  publishedAt?: string;
+  minSupportedVersion?: string;
+  mandatory?: boolean;
+  assetName?: string;
+  assetSize?: number;
+}
+
+export interface UpdateSnapshot {
+  currentVersion: string;
+  latest?: UpdateRelease;
+  available: boolean;
+  compatible: boolean;
+  checkedAt?: string;
+  checkedBy?: "startup" | "daily" | "manual";
+  error?: string;
+  /** The repository has no published release yet (not an error). */
+  noRelease: boolean;
+  feedUrl: string;
+  dailyAt: string;
+  nextCheckAt?: string;
+  lastNotifiedVersion?: string;
+  requiresManualInstall: boolean;
+  serviceStartedAt: string;
+  /** The check triggered by this app launch has finished. */
+  startupCheckDone: boolean;
+}
 
 export interface Source {
   id: string;
   name: string;
   type: SourceType;
   config: { query?: string; url?: string; path?: string; maxItems?: number; secret?: string; watch?: boolean };
+  endpoint?: string;
   lastChecked?: string;
   lastError?: string;
   health?: "ok" | "degraded" | "paused";
@@ -86,6 +133,24 @@ export interface PendingItem {
 export type MonitorOriginType = "chat" | "manual" | "onboarding" | "import" | "clone" | "template";
 export type TaskTriggerKind = "monitor" | "inbox_route" | "chat_oneoff" | "schedule" | "manual";
 
+export type MonitorOutputChannel =
+  | "local"
+  | "webhook"
+  | "feishu"
+  | "dingtalk_app"
+  | "wecom_app"
+  | "telegram"
+  | "slack_app"
+  | string;
+
+export interface MonitorOutput {
+  channel: MonitorOutputChannel;
+  webhookUrl?: string;
+  chatId?: string;
+  target?: string;
+  notify: "always" | "approval";
+}
+
 export interface Monitor {
   id: string;
   name: string;
@@ -93,6 +158,7 @@ export interface Monitor {
   sourceIds: string[];
   enabled: boolean;
   group?: string;
+  workspaceDir?: string;
   originType?: MonitorOriginType;
   originChatSessionId?: string;
   originChatMessageId?: string;
@@ -105,13 +171,6 @@ export interface Monitor {
   pending?: PendingItem[];
   lastBatchAt?: string;
   retryAt?: string;
-}
-
-export interface MonitorOutput {
-  channel: "local" | "webhook" | "feishu";
-  webhookUrl?: string;
-  chatId?: string;
-  notify: "always" | "approval";
 }
 
 export interface Task {
@@ -140,6 +199,7 @@ export interface Task {
   finishedAt?: string;
   runId?: string;
   demo?: boolean;
+  workspaceDir?: string;
   bookmarked?: boolean;
   bookmarkedAt?: string;
   bookmarkRank?: number;
@@ -164,10 +224,35 @@ export interface ChatContext {
   memoryFiles: string[];
 }
 
+export interface ChatEntityRef {
+  kind: "task" | "monitor" | "schedule" | "source" | "session" | "workbench" | "file";
+  id: string;
+  label: string;
+}
+
+export interface ChatTaskCard {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  summary?: string;
+  summaryPreview?: string;
+  monitorId?: string;
+  scheduleId?: string;
+  sourceName?: string;
+  url?: string;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
   pinned: boolean;
+  workspaceDir?: string;
+  automationId?: string;
+  workbenchId?: string;
+  parentSessionId?: string;
+  forkedFromMessageId?: string;
+  forkedFromTitle?: string;
+  forkedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -182,8 +267,16 @@ export interface ChatMessage {
   tools?: ChatToolTrace[];
   usage?: { inputTokens: number; outputTokens: number; costUsd?: number };
   context?: ChatContext;
+  references?: ChatEntityRef[];
+  taskCard?: ChatTaskCard;
   /** A periodic profile question attached to this turn ("定时询问"). */
   probe?: ProfileProbeQuestion;
+  bookmarked?: boolean;
+  bookmarkedAt?: string;
+}
+
+export interface BookmarkedChatMessage extends ChatMessage {
+  sessionTitle: string;
 }
 
 /** One analysis batch: the unit the result list groups by. */
@@ -219,6 +312,8 @@ export type ScheduleFrequency = "once" | "daily" | "weekdays" | "weekly";
 
 export interface Schedule {
   id: string;
+  name?: string;
+  group?: string;
   instruction: string;
   timeOfDay: string;
   frequency: ScheduleFrequency;
@@ -226,7 +321,35 @@ export interface Schedule {
   enabled: boolean;
   nextAt: string;
   lastRunAt?: string;
+  workspaceDir?: string;
+  tools?: string[];
+  output?: MonitorOutput;
   originType?: "chat" | "manual";
+  originChatSessionId?: string;
+  provenanceTags?: string[];
+  createdAt: string;
+}
+
+export interface AutomationItem {
+  id: string;
+  kind: "monitor" | "schedule";
+  name: string;
+  group?: string;
+  enabled: boolean;
+  workspaceDir?: string;
+  summary: string;
+  intent?: string;
+  sourceIds?: string[];
+  volume?: VolumePolicy;
+  maxSummaryChars?: number;
+  timeOfDay?: string;
+  frequency?: ScheduleFrequency;
+  weekday?: number;
+  nextAt?: string;
+  lastRunAt?: string;
+  tools?: string[];
+  output?: MonitorOutput;
+  originType?: string;
   originChatSessionId?: string;
   provenanceTags?: string[];
   createdAt: string;
@@ -278,17 +401,60 @@ export interface AccountRecord {
   createdAt: string;
 }
 
-export interface PublicSettings {
-  hasKey: boolean;
+export interface CustomProviderConfig {
+  id: string;
+  label: string;
+  baseUrl: string;
+  apiKey?: string;
+  hasKey?: boolean;
+  models: string[];
+}
+
+/** One registered model API in the multi-API switcher (never includes the key). */
+export interface ApiConnectionView {
+  id: string;
+  name: string;
   provider: string;
   providerLabel: string;
   model: string;
+  hasKey: boolean;
+  active: boolean;
+}
+
+export interface PublicSettings {
+  hasKey: boolean;
+  demoMode?: boolean;
+  provider: string;
+  providerLabel: string;
+  model: string;
+  apiConnections?: ApiConnectionView[];
+  activeConnectionId?: string;
+  backgroundProvider?: string;
+  backgroundModel?: string;
+  ollamaBaseUrl?: string;
+  customProviders?: CustomProviderConfig[];
+  defaultWorkspace?: string;
+  recentWorkspaces?: string[];
   models: string[];
-  providers: Array<{ id: string; label: string; models: string[] }>;
+  providers: Array<{
+    id: string;
+    label: string;
+    models: string[];
+    baseUrl?: string;
+    keyless?: boolean;
+    allowCustomModel?: boolean;
+    isCustom?: boolean;
+    hasKey?: boolean;
+  }>;
   paused?: boolean;
   quietStart?: string;
   quietEnd?: string;
   dailyCostCapUsd?: number;
+  briefingDailyEnabled?: boolean;
+  briefingDailyTime?: string;
+  briefingWeeklyEnabled?: boolean;
+  briefingWeeklyDay?: number;
+  briefingWeeklyTime?: string;
   feishu?: FeishuStatus;
   owner?: OwnerProfile;
   account?: AccountRecord;
@@ -303,7 +469,7 @@ export interface SystemStatus {
   uptimeSec: number;
   queue: { queued: number; running: number; failedLastHour: number };
   timers: { active: number; nextFireAt?: string; nextFireKey?: string };
-  outbox: { draft: number; pendingApproval: number; sentLastHour: number };
+  outbox: { draft: number; pendingApproval: number; sentLastHour: number; unread?: number };
   events: { total: number; pending: number };
   runs: { lastHour: number; costLastHourUsd: number };
   toolCalls: { lastHour: number; deniedLastHour: number };
@@ -331,6 +497,7 @@ export interface OutboxMessage {
   error?: string;
   createdAt: string;
   sentAt?: string;
+  readAt?: string;
 }
 
 export interface EventRoutedTask {
@@ -404,6 +571,8 @@ export interface Digest {
   cancelled: number;
   bookmarked?: number;
   monitorCount: number;
+  activityCount?: number;
+  activities?: ActivityEntry[];
   items: DigestItem[];
   markdown: string;
 }
@@ -434,6 +603,8 @@ export interface WeeklyReport {
   cancelled: number;
   bookmarked: number;
   monitorCount: number;
+  activityCount?: number;
+  activities?: ActivityEntry[];
   costUsd?: number;
   groups: Array<{
     monitorId?: string;
@@ -460,11 +631,31 @@ export interface SearchMessage {
   createdAt: string;
 }
 
+/**
+ * 顶栏全局搜索命中的办公套件条目（Batch 12 / v0.27.0）。
+ *
+ * 服务端只回传渲染结果行与跳转所需的最小投影（`app` + `id` 打开对应编辑器）；
+ * 旧版本服务端没有该字段，所以 `SearchResults.office` 是可选的。
+ */
+export interface SearchOfficeHit {
+  app: OfficeAppId;
+  id: string;
+  title: string;
+  icon?: string;
+  preview?: string;
+  snippet?: string;
+  updatedAt: string;
+  starred?: boolean;
+  trashed?: boolean;
+}
+
 export interface SearchResults {
   query: string;
   tasks: Task[];
   events: EventRecord[];
   messages: SearchMessage[];
+  /** 办公套件命中（可选：兼容尚未升级的服务端）。 */
+  office?: SearchOfficeHit[];
 }
 
 export interface SourceHealth {
@@ -630,6 +821,8 @@ export interface PluginView {
   defaultEnabled: boolean;
   /** Core plugins cannot be disabled — the agent would stop working. */
   locked: boolean;
+  dynamic?: boolean;
+  filePath?: string;
   enabled: boolean;
   /** True when every required field has a value. */
   configured: boolean;
@@ -766,19 +959,326 @@ export interface EvolutionStatus {
   branch?: string;
 }
 
+export interface RadarPaperItem {
+  id: string;
+  title: string;
+  url: string;
+  origin: "arxiv" | "hf_daily" | "web";
+  abstract: string;
+  publishedAt?: string;
+  discoveredAt: string;
+  fitScore: number;
+  targetModule: string;
+  explored?: boolean;
+}
+
+export interface EvolutionBuildStatus {
+  state: "idle" | "running" | "succeeded" | "failed";
+  mode?: "web" | "desktop";
+  startedAt?: string;
+  finishedAt?: string;
+  log: string;
+  outputPath?: string;
+  error?: string;
+}
+
+export interface EvolutionCommitRecord {
+  id: string;
+  proposalId?: string;
+  commitSha: string;
+  title: string;
+  summary: string;
+  files: string[];
+  revertedAt?: string;
+  revertSha?: string;
+  createdAt: string;
+}
+
 export interface EvolutionSnapshot {
   status: EvolutionStatus;
   proposals: EvolutionProposal[];
+  radar?: RadarPaperItem[];
+  commits?: EvolutionCommitRecord[];
+  build?: EvolutionBuildStatus;
 }
 
 export interface EvolutionApprovalResult {
   proposal: EvolutionProposal;
   /** Whether the diff landed; false means the proposal is now a conflict. */
   applied: boolean;
+  commitSha?: string;
   conflicts?: string[];
 }
 
 export interface EvolutionMergeResult {
   applied: string[];
   conflicts: Array<{ id: string; conflicts: string[] }>;
+}
+
+// ------------------------------------------------ internal personal evolution
+
+export interface CustomSkill {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  prompt: string;
+  triggerHint?: string;
+  enabled: boolean;
+  origin: "manual" | "synthesized";
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentPlaybook {
+  id: string;
+  pluginId: string;
+  toolName?: string;
+  title: string;
+  rule: string;
+  failurePattern?: string;
+  enabled: boolean;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntentBacktestSummary {
+  sampleSize: number;
+  beforePass: number;
+  beforeSkip: number;
+  afterPass: number;
+  afterSkip: number;
+  bookmarkedRetained: number;
+  bookmarkedTotal: number;
+  sampleDiffs: Array<{
+    title: string;
+    before: "pass" | "skip";
+    after: "pass" | "skip";
+    bookmarked?: boolean;
+    reason?: string;
+  }>;
+}
+
+export type InternalProposalKind =
+  | "skill"
+  | "automation"
+  | "playbook"
+  | "intent_tuning"
+  | "dynamic_plugin";
+
+export type InternalProposalStatus = "pending" | "approved" | "rejected" | "rolled_back";
+
+export interface InternalEvolutionProposal {
+  id: string;
+  kind: InternalProposalKind;
+  title: string;
+  summary: string;
+  rationale: string;
+  evidence: string[];
+  payload: Record<string, unknown>;
+  backtest?: IntentBacktestSummary;
+  status: InternalProposalStatus;
+  appliedTargetId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalTelemetrySummary {
+  totalTasks: number;
+  doneTasks: number;
+  skippedTasks: number;
+  failedTasks: number;
+  bookmarkedTasks: number;
+  totalChatMessages: number;
+  failedToolCalls: number;
+  activeSkillsCount: number;
+  activePlaybooksCount: number;
+  dynamicPluginsCount: number;
+  memoryActiveCount: number;
+  highNoiseMonitors: Array<{
+    id: string;
+    name: string;
+    total: number;
+    skipped: number;
+    skipRate: number;
+    bookmarked: number;
+  }>;
+  topFailedTools: Array<{
+    name: string;
+    pluginId: string;
+    failures: number;
+    sampleError?: string;
+  }>;
+}
+
+export interface PersonalEvolutionSnapshot {
+  telemetry: PersonalTelemetrySummary;
+  proposals: InternalEvolutionProposal[];
+  skills: CustomSkill[];
+  playbooks: AgentPlaybook[];
+  dynamicPlugins: Array<{
+    id: string;
+    name: string;
+    description: string;
+    enabled: boolean;
+    filePath?: string;
+    tools: string[];
+  }>;
+}
+
+// --------------------------------------------------- workspaces & profiles
+
+export interface DirectoryBrowseEntry {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryBrowseResult {
+  current: string;
+  parent?: string | null;
+  roots: Array<{ label: string; path: string }>;
+  entries: DirectoryBrowseEntry[];
+}
+
+export interface WorkspacesResponse {
+  defaultWorkspace: string;
+  recentWorkspaces: string[];
+  browse?: DirectoryBrowseResult;
+}
+
+export interface UserProfileSummary {
+  username: string;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface ControlPlaneEvent {
+  type:
+    | "task"
+    | "monitor"
+    | "schedule"
+    | "source"
+    | "outbox"
+    | "notification"
+    | "chat"
+    | "evolution"
+    | "activity_updated"
+    | "pet_updated"
+    | "system_updated"
+    | "settings"
+    | "ping";
+  action?: string;
+  id?: string;
+  title?: string;
+  body?: string;
+  data?: Record<string, unknown>;
+  at: string;
+}
+
+// -------------------------------------------- Personal Activity & Companion Pet
+
+export type ActivityKind =
+  | "feishu_doc"
+  | "feishu_chat"
+  | "workspace_fs"
+  | "git_commit"
+  | "task_done"
+  | "manual_note";
+
+export interface ActivityEntry {
+  id: string;
+  kind: ActivityKind;
+  source: string;
+  title: string;
+  summary: string;
+  targetRef?: string;
+  url?: string;
+  occurredAt: string;
+  createdAt: string;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Situational desktop-pet actions.
+ *
+ * `coding` and `writing` keep the legacy offline CSS/SVG scene props (monitor +
+ * keyboard / paper + pen) around the static sprite, while every action is also
+ * mapped onto a generated animation scene (see
+ * `assets/pet/animations/manifest.json`). `booking` is a running-task scene and
+ * `thinking` / `replying` are transient chat states pushed by the server.
+ *
+ * The `search` … `night_watch` group is the 50-scene video expansion: the server
+ * maps agent activity onto these actions and the renderer maps each action back
+ * onto its same-named WebM scene (falling back to `idle` / `working` while a
+ * scene is still being generated).
+ */
+export type PetAction =
+  | "idle"
+  | "greeting"
+  | "working"
+  | "coding"
+  | "writing"
+  | "celebrate"
+  | "care"
+  | "observing"
+  | "sleeping"
+  | "booking"
+  | "thinking"
+  | "replying"
+  | "search"
+  | "write_doc"
+  | "code"
+  | "read_mail"
+  | "monitor"
+  | "schedule_wait"
+  | "task_failed"
+  | "need_approval"
+  | "retry"
+  | "memory"
+  | "evolve"
+  | "multitask"
+  | "night_watch";
+
+export interface PetState {
+  name: string;
+  avatarMode: "default" | "custom";
+  hasCustomAvatar: boolean;
+  customAvatarUrl: string | null;
+  defaultSprites: Record<PetAction, string>;
+  action: PetAction;
+  moodLabel: string;
+  bubbleText: string;
+  ownerName: string;
+  todayStats: {
+    doneToday: number;
+    running: number;
+    activitiesToday: number;
+    latestActivityTitle?: string;
+  };
+}
+
+/** Task progress checkpoint (resume-after-disconnect); never includes the transcript. */
+export type TaskCheckpointStatus = "running" | "interrupted" | "done" | "failed" | "cancelled";
+
+export interface TaskCheckpointView {
+  taskId: string;
+  runId?: string;
+  attempt: number;
+  status: TaskCheckpointStatus;
+  steps: number;
+  lastTool?: string;
+  lastToolAt?: string;
+  startedAt: string;
+  updatedAt: string;
+  resumedFrom?: { runId?: string; attempt: number; steps: number; at: string };
+  error?: string;
+}
+
+export interface ActiveTaskCheckpoint extends TaskCheckpointView {
+  title: string;
+  taskStatus: TaskStatus;
+  monitorId?: string;
+  scheduleId?: string;
 }

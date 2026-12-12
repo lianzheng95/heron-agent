@@ -26,12 +26,24 @@ export function reconcileTasks(
   store: Store,
   now = new Date(),
   maxAttempts = MAX_ATTEMPTS,
-  options: { alive?: (row: TaskRow) => boolean } = {},
+  options: {
+    alive?: (row: TaskRow) => boolean;
+    /**
+     * Boot recovery: no worker survives a process restart (the data-dir lock
+     * guarantees a single Heron process), so a `running` row left by the
+     * previous process is orphaned even if its lease has not expired yet.
+     * Without this, work interrupted by an app upgrade sat idle for up to one
+     * lease TTL after the new version started.
+     */
+    ignoreLease?: boolean;
+  } = {},
 ): { requeued: number; failed: number } {
-  const stale = store.db.all<TaskRow>(
-    "SELECT * FROM tasks WHERE status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
-    now.toISOString(),
-  );
+  const stale = options.ignoreLease
+    ? store.db.all<TaskRow>("SELECT * FROM tasks WHERE status = 'running'")
+    : store.db.all<TaskRow>(
+        "SELECT * FROM tasks WHERE status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
+        now.toISOString(),
+      );
   let requeued = 0;
   let failed = 0;
   for (const row of stale) {
@@ -66,6 +78,25 @@ export function reconcileTasks(
     requeued += 1;
   }
   return { requeued, failed };
+}
+
+/**
+ * Clean shutdown (app quit, restart for an upgrade): hand a task this process
+ * was running back to the queue and refund the attempt it consumed. The
+ * interruption is ours, not the task's, so it must not push the task towards
+ * MAX_ATTEMPTS. Its checkpoint stays `interrupted`, so the next attempt resumes
+ * from the last completed step instead of starting over.
+ */
+export function requeueForShutdown(store: Store, taskId: string, owner: string): boolean {
+  const result = store.db.run(
+    `UPDATE tasks
+        SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, started_at = NULL, run_id = NULL,
+            attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END
+      WHERE id = ? AND status = 'running' AND lease_owner = ?`,
+    taskId,
+    owner,
+  );
+  return result.changes === 1;
 }
 
 /**

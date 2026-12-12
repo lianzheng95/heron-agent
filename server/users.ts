@@ -6,6 +6,14 @@ import { Runtime } from "./runtime.js";
 import { ensureMemoryFiles } from "./memory.js";
 import { buildUserApp } from "./user-app.js";
 import { log } from "./logger.js";
+import {
+  RESERVED_ROOT_NAMES,
+  ensureUserLayout,
+  globalStateDir,
+  moveUserToTrash,
+  systemDirOf,
+  upgradeFlatUserDir,
+} from "./user-layout.js";
 
 /**
  * Local, password-less identities.
@@ -38,7 +46,7 @@ export function validateUsername(raw: unknown): UsernameResult {
   if (path.basename(resolved) !== username || resolved === path.parse(resolved).root) {
     return { ok: false, error: "用户名不合法" };
   }
-  if (username === "." || username === ".." || WINDOWS_RESERVED.test(username)) {
+  if (username === "." || username === ".." || WINDOWS_RESERVED.test(username) || RESERVED_ROOT_NAMES.has(username.toLowerCase())) {
     return { ok: false, error: "该用户名不可用" };
   }
   return { ok: true, username };
@@ -81,13 +89,16 @@ export class UserRegistry {
   /** lowercased username → canonical username (Windows file names are case-insensitive). */
   private readonly canonical = new Map<string, string>();
   private anonymousInstance?: UserInstance;
+  private primaryUsername?: string;
   /** User directories that exist but could not be opened at boot. */
   private loadFailures: string[] = [];
+  private readonly activeProfilePath: string;
 
-  constructor(baseDir = process.env.DATA_DIR || path.resolve(process.cwd(), "data")) {
-    this.baseDir = baseDir;
-    this.usersRoot = path.join(baseDir, "users");
+  constructor(root: string) {
+    this.baseDir = root;
+    this.usersRoot = root;
     fs.mkdirSync(this.usersRoot, { recursive: true });
+    this.activeProfilePath = path.join(globalStateDir(root), "active-profile.json");
   }
 
   /** Boot: initialise every valid user directory that already exists. */
@@ -103,6 +114,7 @@ export class UserRegistry {
     }
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith(".")) continue;
       const check = validateUsername(entry.name);
       if (!check.ok) {
         log.warn("user_dir_skipped", { name: entry.name, error: check.error });
@@ -135,14 +147,29 @@ export class UserRegistry {
     return [...this.instances.keys()];
   }
 
+  listSummaries(): Array<{ username: string; createdAt: string; lastActiveAt: string }> {
+    return [...this.instances.values()].map((inst) => {
+      let createdAt = "";
+      let lastActiveAt = "";
+      try {
+        const st = fs.statSync(inst.store.dbPath);
+        createdAt = st.birthtime.toISOString();
+        lastActiveAt = st.mtime.toISOString();
+      } catch {
+        // non-fatal
+      }
+      return { username: inst.username, createdAt, lastActiveAt };
+    });
+  }
+
   find(username: string): UserInstance | undefined {
     const key = username.trim().normalize("NFC").toLowerCase();
     const name = this.canonical.get(key);
     return name ? this.instances.get(name) : undefined;
   }
 
-  /** Login = register-if-missing. Existing directories are mounted as-is. */
-  login(raw: unknown): LoginResult {
+  /** Login = mount an existing user, or register when `allowCreate` is set. */
+  login(raw: unknown, allowCreate = true): LoginResult {
     const check = validateUsername(raw);
     if (!check.ok) return { ok: false, error: check.error };
     const wanted = check.username;
@@ -155,8 +182,58 @@ export class UserRegistry {
     // externally); adopt it instead of overwriting data.
     const dir = path.join(this.usersRoot, wanted);
     const created = !fs.existsSync(dir);
+    if (created && !allowCreate) return { ok: false, error: `用户「${wanted}」不存在` };
     const instance = this.instantiate(wanted);
     return { ok: true, username: instance.username, created, instance };
+  }
+
+  /** Explicit registration: fails if the name is already taken. */
+  register(raw: unknown): LoginResult {
+    const check = validateUsername(raw);
+    if (!check.ok) return { ok: false, error: check.error };
+    if (this.canonical.has(check.username.toLowerCase()) || fs.existsSync(path.join(this.usersRoot, check.username))) {
+      return { ok: false, error: `用户名「${check.username}」已存在，请换一个或直接切换到该用户` };
+    }
+    return this.login(check.username, true);
+  }
+
+  /** Stop a user's runtime, close its DB and move the whole folder to `.trash/`. */
+  async remove(username: string): Promise<{ ok: true; trashPath: string } | { ok: false; error: string }> {
+    const instance = this.find(username);
+    if (!instance) return { ok: false, error: "用户不存在" };
+    try {
+      await instance.runtime.stop();
+    } catch {
+      // continue: closing the store is what matters
+    }
+    try {
+      instance.store.close();
+    } catch {
+      // ignore
+    }
+    this.instances.delete(instance.username);
+    this.canonical.delete(instance.username.toLowerCase());
+    if (this.anonymousInstance?.username === instance.username) this.anonymousInstance = undefined;
+    let trashPath: string;
+    try {
+      trashPath = moveUserToTrash(this.usersRoot, instance.dir);
+    } catch (error) {
+      return { ok: false, error: `移入回收站失败：${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (this.primaryUsername?.toLowerCase() === instance.username.toLowerCase()) {
+      this.primaryUsername = undefined;
+      const next = this.list()[0];
+      if (next) this.setPrimary(next);
+      else {
+        try {
+          fs.rmSync(this.activeProfilePath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    log.info("user_removed", { username: instance.username, trashPath });
+    return { ok: true, trashPath };
   }
 
   /** Test-only anonymous fallback: every request without x-user maps to `local`. */
@@ -166,6 +243,80 @@ export class UserRegistry {
     if (!result.ok) throw new Error(`anonymous fallback failed: ${result.error}`);
     this.anonymousInstance = result.instance;
     return result.instance;
+  }
+
+  /**
+   * The user to open on launch:
+   * 1. `<root>/.heron/active-profile.json` (the user that was active when Heron last closed);
+   * 2. otherwise the user whose database was touched most recently;
+   * 3. `undefined` when no user is registered yet — the UI then shows registration.
+   */
+  primary(): UserInstance | undefined {
+    if (this.primaryUsername) {
+      const existing = this.find(this.primaryUsername);
+      if (existing) return existing;
+    }
+
+    try {
+      if (fs.existsSync(this.activeProfilePath)) {
+        const saved = JSON.parse(fs.readFileSync(this.activeProfilePath, "utf8")) as { username?: string };
+        if (saved.username) {
+          const found = this.find(saved.username);
+          if (found) {
+            this.primaryUsername = found.username;
+            return found;
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted active-profile.json
+    }
+
+    const candidates = [...this.instances.values()];
+    if (candidates.length > 0) {
+      let best = candidates[0]!;
+      let bestMtime = 0;
+      for (const item of candidates) {
+        try {
+          const mtime = fs.statSync(item.store.dbPath).mtimeMs;
+          if (mtime >= bestMtime) {
+            best = item;
+            bestMtime = mtime;
+          }
+        } catch {
+          // keep fallback
+        }
+      }
+      this.setPrimary(best.username);
+      return best;
+    }
+    return undefined;
+  }
+
+  /** Like `primary()`, but always returns an instance (tests/anonymous mode only). */
+  ensurePrimary(): UserInstance {
+    const found = this.primary();
+    if (found) return found;
+    const created = this.login("local");
+    if (!created.ok) throw new Error(`default profile bootstrap failed: ${created.error}`);
+    this.setPrimary(created.username);
+    return created.instance;
+  }
+
+  setPrimary(username: string): UserInstance | undefined {
+    const instance = this.find(username);
+    if (!instance) return undefined;
+    this.primaryUsername = instance.username;
+    try {
+      fs.writeFileSync(
+        this.activeProfilePath,
+        `${JSON.stringify({ username: instance.username, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+        "utf8",
+      );
+    } catch {
+      // non-fatal
+    }
+    return instance;
   }
 
   /** Webhooks carry no x-user header, so the source owner decides the instance. */
@@ -226,15 +377,19 @@ export class UserRegistry {
       throw new Error(`user directory escapes users root: ${username}`);
     }
     fs.mkdirSync(dir, { recursive: true });
+    // v0.9 kept the database at the top of the user folder; move it into `.heron/`.
+    upgradeFlatUserDir(dir);
     // A user directory with config/memory but no database means the DB was
     // deleted or moved. Creating a fresh empty DB would silently hide the data
     // loss, so refuse to mount it and let the operator restore a backup first.
-    const dbPath = path.join(dir, "alwayson.db");
-    const configPath = path.join(dir, "config.json");
+    const dbPath = path.join(systemDirOf(dir), "alwayson.db");
     const memoryDir = path.join(dir, "memory");
+    const backupDir = path.join(systemDirOf(dir), "backups");
     const hasMemory = fs.existsSync(memoryDir) && fs.readdirSync(memoryDir).length > 0;
-    if (!fs.existsSync(dbPath) && (fs.existsSync(configPath) || hasMemory)) {
-      throw new Error("用户数据库缺失（检测到已有的配置/记忆）。请从备份恢复 alwayson.db 后再登录。");
+    const hasBackups =
+      fs.existsSync(backupDir) && fs.readdirSync(backupDir).some((name) => name.endsWith(".db"));
+    if (!fs.existsSync(dbPath) && (hasMemory || hasBackups)) {
+      throw new Error("用户数据库缺失（检测到已有的记忆或数据库备份）。请从备份恢复 alwayson.db 后再登录。");
     }
     let store: Store;
     try {
@@ -248,6 +403,7 @@ export class UserRegistry {
     }
     try {
       if (process.env.DEMO_MODE === "1") store.updateSettings({ demoMode: true });
+      ensureUserLayout(dir);
       ensureMemoryFiles(store);
       const runtime = new Runtime(store);
       runtime.start();

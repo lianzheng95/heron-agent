@@ -841,6 +841,39 @@ export class FeishuClient {
       spaceId: textOf(node.space_id),
     };
   }
+
+  /**
+   * List recently edited Feishu Drive files/documents (requires `drive:drive:readonly`
+   * or `drive:file:readonly`). Used by Heron's background Activity Journal sensor so
+   * document edits are persisted locally and rolled into daily/weekly briefings.
+   */
+  async listRecentDriveFiles(
+    pageSize = 20,
+  ): Promise<Array<{ token: string; name: string; type: string; url: string; modifiedTime: string }>> {
+    const data = await this.call<{ files?: Array<Record<string, unknown>> }>("GET", "/open-apis/drive/v1/files", {
+      query: {
+        order_by: "EditedTime",
+        direction: "DESC",
+        page_size: String(Math.max(1, Math.min(50, pageSize))),
+      },
+    });
+    const files = Array.isArray(data.files) ? data.files : [];
+    return files
+      .map((f) => {
+        const token = textOf(f.token);
+        const name = textOf(f.name) || token;
+        const type = textOf(f.type) || "doc";
+        const url = textOf(f.url);
+        const rawMod = textOf(f.modified_time) || textOf(f.created_time);
+        const num = Number(rawMod);
+        const modifiedTime =
+          Number.isFinite(num) && num > 1_000_000_000
+            ? new Date(num < 10_000_000_000 ? num * 1000 : num).toISOString()
+            : rawMod || new Date().toISOString();
+        return { token, name, type, url, modifiedTime };
+      })
+      .filter((item) => Boolean(item.token));
+  }
 }
 
 function textBlock(text: string): Record<string, unknown> {

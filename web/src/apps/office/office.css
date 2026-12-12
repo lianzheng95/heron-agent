@@ -1,0 +1,1341 @@
+/*
+ * Heron Office Suite — shell chrome + shared UI kit.
+ *
+ * Every rule is built from the existing Heron design tokens (`--surface`,
+ * `--line`, `--ink`, `--accent`, radii, shadows), so the suite follows the
+ * light/dark theme automatically. App-specific styles live next to their app
+ * (`docs/docs.css`, `sheets/sheets.css`, `slides/slides.css`) and may only
+ * reuse the generic names below, never redefine them.
+ */
+
+/* ---------------------------------------------------------------- shell tabs */
+
+.office-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--canvas);
+}
+
+.office-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 46px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.office-tab-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.office-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.office-tab:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.office-tab.active {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow-soft);
+}
+
+.office-tab.active::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-left: 1px;
+  border-radius: 50%;
+  background: var(--office-accent, var(--accent));
+}
+
+.office-tab-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.office-tabs-meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.office-agent-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.office-surface {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.office-loading {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.office-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: office-spin 720ms linear infinite;
+}
+
+@keyframes office-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.office-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  max-width: min(520px, 80%);
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-float);
+  animation: office-toast-in 160ms ease;
+  z-index: 40;
+}
+
+.office-toast.error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  color: var(--danger);
+}
+
+@keyframes office-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* ------------------------------------------------------------- page scaffold */
+
+.office-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.office-page-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 22px 12px;
+}
+
+.office-page-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.office-page-title h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.office-page-title small {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.office-page-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.office-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 22px 12px;
+}
+
+.office-toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+.office-page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 22px 26px;
+}
+
+.office-page-body.flush {
+  padding: 0;
+}
+
+/* -------------------------------------------------------------- form controls */
+
+.office-input,
+.office-search {
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.office-input:focus,
+.office-search:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.office-input::placeholder,
+.office-search::placeholder {
+  color: var(--ink-3);
+}
+
+.office-search {
+  min-width: 220px;
+}
+
+.office-select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.office-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.office-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+
+.office-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.office-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.office-btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.office-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.office-btn.ghost:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.office-btn.danger {
+  color: var(--danger);
+}
+
+.office-btn.danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}
+
+.office-btn.icon {
+  width: 32px;
+  padding: 0;
+}
+
+.office-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.office-chip.active {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* -------------------------------------------------------------------- lists */
+
+.office-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+
+.office-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 16px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font-family: var(--font);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.office-list-row:last-child {
+  border-bottom: none;
+}
+
+.office-list-row:hover {
+  background: var(--surface-2);
+}
+
+.office-list-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  font-size: 16px;
+}
+
+.office-list-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.office-list-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-list-preview {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-list-meta {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.office-list-ops {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.office-list-row:hover .office-list-ops,
+.office-list-row:focus-within .office-list-ops {
+  opacity: 1;
+}
+
+.office-op-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.office-op-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.office-op-btn.danger:hover {
+  color: var(--danger);
+}
+
+.office-star {
+  color: var(--warning);
+}
+
+/* -------------------------------------------------------------------- state */
+
+.office-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 48px 24px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.office-empty-icon {
+  font-size: 30px;
+  opacity: 0.75;
+}
+
+.office-empty strong {
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.office-empty p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.office-hint {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------- modals */
+
+.office-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(6, 9, 13, 0.42);
+  backdrop-filter: blur(3px);
+  z-index: 60;
+}
+
+.office-modal {
+  width: min(440px, 100%);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.office-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px 18px 10px;
+}
+
+.office-modal-head strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.office-modal-head .office-btn {
+  margin-left: auto;
+}
+
+.office-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 18px 16px;
+}
+
+.office-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.office-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.office-field label {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 550;
+}
+
+.office-field .office-input {
+  height: 34px;
+}
+
+/* ------------------------------------------------------------------ editors */
+
+.office-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.office-editor-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.office-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.office-editor-title input {
+  width: min(420px, 46vw);
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 13.5px;
+  font-weight: 600;
+  outline: none;
+}
+
+.office-editor-title input:hover {
+  background: var(--surface-2);
+}
+
+.office-editor-title input:focus {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.office-editor-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.office-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.office-save-state {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.office-save-state.saving {
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------------ dropdown */
+
+.office-menu {
+  position: absolute;
+  z-index: 50;
+  min-width: 180px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.office-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.office-menu-item:hover {
+  background: var(--surface-2);
+}
+
+.office-menu-item.danger {
+  color: var(--danger);
+}
+
+.office-menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+/* ------------------------------------------------------------------- table */
+
+.office-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.office-table th,
+.office-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.office-table th {
+  color: var(--ink-3);
+  font-weight: 550;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------------- scrollbars */
+
+.office-page-body::-webkit-scrollbar,
+.office-editor-body::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.office-page-body::-webkit-scrollbar-thumb,
+.office-editor-body::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--line-strong);
+  background-clip: content-box;
+}
+
+.office-page-body::-webkit-scrollbar-thumb:hover,
+.office-editor-body::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
+  background-clip: content-box;
+}
+
+/* ------------------------------------------------------------ small screens */
+
+@media (max-width: 900px) {
+  .office-tabs {
+    padding: 0 10px;
+  }
+  .office-page-head,
+  .office-toolbar,
+  .office-page-body {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .office-search {
+    min-width: 130px;
+  }
+}
+
+/* -------------------------------------------------- workbench import bridge */
+
+.office-import-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.office-import-modal {
+  width: min(620px, 100%);
+}
+
+.office-import-body {
+  max-height: min(56vh, 520px);
+  overflow: auto;
+}
+
+.office-import-empty {
+  padding: 34px 18px;
+}
+
+.office-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.office-import-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.office-import-row:hover {
+  background: var(--surface-2);
+}
+
+.office-import-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 16px;
+}
+
+.office-import-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.office-import-name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-import-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-import-action {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------ cross-app trash bin */
+
+.office-trash-tab {
+  margin-left: 6px;
+}
+
+.office-trash-panel .office-page-head {
+  padding-bottom: 8px;
+}
+
+.office-trash-actions {
+  gap: 6px;
+}
+
+.office-trash-bar {
+  align-items: center;
+  padding-bottom: 10px;
+}
+
+.office-trash-filter {
+  cursor: pointer;
+  font-family: var(--font);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.office-trash-filter:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.office-trash-filter-count {
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.office-trash-filter.active .office-trash-filter-count {
+  color: inherit;
+}
+
+.office-trash-selectall {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.office-trash-check {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.office-trash-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.office-trash-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+
+.office-trash-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.office-trash-row:last-child {
+  border-bottom: none;
+}
+
+.office-trash-row:hover {
+  background: var(--surface-2);
+}
+
+.office-trash-row.selected {
+  background: var(--accent-soft);
+}
+
+.office-trash-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 16px;
+}
+
+.office-trash-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.office-trash-title {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-trash-preview {
+  color: var(--ink-3);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-trash-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.office-trash-badge.docs {
+  background: color-mix(in srgb, #3370ff 14%, var(--surface));
+  color: color-mix(in srgb, #3370ff 82%, var(--ink));
+}
+
+.office-trash-badge.sheets {
+  background: color-mix(in srgb, #00b96b 14%, var(--surface));
+  color: color-mix(in srgb, #00a45f 85%, var(--ink));
+}
+
+.office-trash-badge.slides {
+  background: color-mix(in srgb, #f5733a 16%, var(--surface));
+  color: color-mix(in srgb, #e65f24 88%, var(--ink));
+}
+
+.office-trash-size,
+.office-trash-time {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.office-trash-ops {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.office-trash-op {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.office-trash-more {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 10px;
+}
+
+.office-trash-end {
+  padding: 4px 0 12px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.office-trash-error .office-btn {
+  margin-top: 4px;
+}
+
+.office-trash-empty {
+  padding: 56px 24px;
+}
+
+.office-trash-confirm {
+  width: min(420px, 100%);
+}
+
+.office-trash-confirm-text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.office-trash-confirm-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.7;
+  max-height: 180px;
+  overflow: auto;
+}
+
+@media (max-width: 900px) {
+  .office-trash-preview,
+  .office-trash-size {
+    display: none;
+  }
+  .office-trash-time {
+    font-size: 10px;
+  }
+  .office-trash-op {
+    padding: 0 6px;
+  }
+}
+
+/* ------------------------------------------------------ shell accessibility */
+/* Batch 16 / v0.31.0：skip link、aria-live 播报区、快捷键总览与键帽样式。
+   全部基于既有设计 token（--surface / --line / --ink / --accent），自动适配深浅主题。 */
+
+.office-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-float);
+  transform: translateY(-200%);
+  transition: transform 140ms ease;
+}
+
+.office-skip-link:focus,
+.office-skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 读屏专用文本：aria-live 播报区与仅视觉信息使用。 */
+.office-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.office-live-region {
+  pointer-events: none;
+}
+
+.office-shortcuts-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.office-shortcuts-overlay {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(84vh, 720px);
+}
+
+.office-shortcuts-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  max-height: min(62vh, 560px);
+  overflow: auto;
+}
+
+.office-shortcuts-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.office-shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2);
+}
+
+.office-shortcuts-group-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.office-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+}
+
+.office-shortcuts-row {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.office-shortcuts-row dt {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.office-shortcuts-row dd {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 键帽：等宽字体 + 底部加深边框，深浅主题都由 token 自动适配。 */
+.office-kbd {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 键盘可见焦点：tab / 顶栏按钮 / 内容区统一 accent 描边。 */
+.office-tab:focus-visible,
+.office-shortcuts-btn:focus-visible,
+.office-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.office-surface:focus {
+  outline: none;
+}
+
+.office-surface:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: -2px;
+}
+
+@media (max-width: 900px) {
+  .office-shortcuts-body {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: min(64vh, 520px);
+  }
+}
+
+/* ------------------------------------------------- overflow menu (shell) */
+
+.office-tabs-meta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.office-overflow-btn {
+  min-width: 30px;
+  padding: 0 8px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-3);
+}
+
+.office-overflow-btn:hover,
+.office-overflow-btn[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.office-overflow-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 12;
+  width: 224px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+}
+
+.office-overflow-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.office-overflow-item:hover {
+  background: var(--surface-2);
+}
+
+.office-overflow-item small {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.office-overflow-note {
+  margin-top: 4px;
+  padding: 8px 9px 4px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}

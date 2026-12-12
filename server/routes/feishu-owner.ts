@@ -62,9 +62,13 @@ export function registerFeishuOwnerRoutes(
   });
 
   app.get("/api/feishu/chats", async (_req, res) => {
+    if (!runtime.feishu.status().configured) {
+      res.json({ ok: true, configured: false, chats: [] });
+      return;
+    }
     try {
       const chats = await runtime.feishu.listChats();
-      res.json({ ok: true, chats });
+      res.json({ ok: true, configured: true, chats });
     } catch (error) {
       fail(res, 400, "feishu_chats_failed", error instanceof Error ? error.message : String(error));
     }

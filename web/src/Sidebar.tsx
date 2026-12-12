@@ -1,11 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
-import { buildRailRows, groupRailRows, totalUnread } from "./sidebar-model";
-import type { ChatSession, Monitor, Schedule, Session, Task, TaskStatus } from "./types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { relativeTime } from "./shared/format";
+import {
+  IconBrief,
+  IconChat,
+  IconChevron,
+  IconClock,
+  IconClose,
+  IconComputer,
+  IconDoc,
+  IconEvolve,
+  IconPencil,
+  IconPin,
+  IconPulse,
+  IconSheet,
+  IconSlides,
+  IconStar,
+  IconSwitch,
+  IconTask,
+  IconUser,
+  IconWatch,
+} from "./LineIcons";
+import type { ChatSession, Monitor, Schedule, Session, Task, TaskStatus, UserProfileSummary } from "./types";
+
+/** Office suite apps addressable from the rail. */
+export type OfficeRailApp = "docs" | "sheets" | "slides";
 
 export type WorkspaceView =
   | "chat"
+  | "tasks"
   | "workbench"
+  | "office"
+  | "automation"
   | "monitor"
   | "inbox"
   | "results"
@@ -13,26 +38,16 @@ export type WorkspaceView =
   | "saved"
   | "search"
   | "ops"
+  | "life"
   | "plugins"
   | "evolution"
-  | "settings";
+  | "settings"
+  | "users";
 
 export type MonitorSubTab = "results" | "inbox";
 export type BriefingPeriod = "day" | "week";
 
 const COLLAPSE_KEY = "alwayson:rail:collapsed";
-const GROUP_COLLAPSE_KEY = "alwayson:rail:groups";
-const TASK_EXPAND_KEY = "alwayson:rail:task_expanded";
-
-function chatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const diff = Date.now() - date.getTime();
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-}
 
 function loadJson(key: string): Record<string, boolean> {
   try {
@@ -42,524 +57,490 @@ function loadJson(key: string): Record<string, boolean> {
   }
 }
 
+/**
+ * Left rail, top to bottom (one entry per row, monochrome line icons):
+ *   新会话
+ *   新任务
+ *   工作台
+ *   收藏
+ *   ── 会话列表 ──
+ *   ── 任务列表 ──
+ *   ── 简报 ──
+ *   (bottom-aligned) 用户菜单：用户配置 / 切换用户 / 双引擎自进化 / 运行监控台
+ */
 export function Sidebar({
   view,
-  activeMonitorId,
-  activeMonitorTab,
-  resultMonitorFilter = "all",
+  collapsed = false,
+  activeAutomationId,
   briefingPeriod,
+  briefingDailyEnabled = false,
+  briefingWeeklyEnabled = false,
   monitors,
   tasks,
   schedules,
-  sessions: _sessions,
   chatSessions,
   activeChatId,
   workbenchChats,
-  resultCounts,
-  inboxCount,
-  seen,
+  savedCount = 0,
+  currentProfile,
+  officeApp,
+  onOpenOffice,
   onSelectChat,
+  onRenameChat,
+  onDeleteChat,
   onOpenWorkbenchCatalog,
   onPinChat,
-  onSelectMonitor,
-  onSelectMonitorTab,
-  onSelectInbox,
-  onSelectResults,
+  onSelectAutomation,
   onSelectBriefing,
   onSelectSaved,
-  onOpenSavedTask,
-  onToggleGroup,
-  onBulkIntent,
-  onNewMonitor,
+  onNewAutomation,
   onNewChat,
   onOpenOps,
-  onOpenPlugins,
   onOpenEvolution,
   onOpenSettings,
+  onOpenUsers,
 }: {
   view: WorkspaceView;
-  activeMonitorId?: string;
-  activeMonitorTab: MonitorSubTab;
-  resultMonitorFilter?: string;
+  /** Fold the entire rail away (driven by the title-bar sidebar toggle). */
+  collapsed?: boolean;
+  activeAutomationId?: string;
   briefingPeriod: BriefingPeriod;
+  briefingDailyEnabled?: boolean;
+  briefingWeeklyEnabled?: boolean;
   monitors: Monitor[];
   tasks: Task[];
   schedules: Schedule[];
   sessions: Session[];
   chatSessions: ChatSession[];
   activeChatId?: string;
-  /** Workbench metadata keyed by the workbench's dedicated chat session id. */
   workbenchChats: Record<string, { name: string; icon: string; scenarioName: string }>;
   resultCounts: Record<string, number>;
   inboxCount: number;
   seen: Record<string, string>;
+  savedCount?: number;
+  currentProfile?: string;
+  profiles?: UserProfileSummary[];
+  /** Active office suite app when `view === "office"`. */
+  officeApp?: OfficeRailApp;
+  onOpenOffice?: (app: OfficeRailApp) => void;
   onSelectChat: (id: string) => void;
+  onRenameChat?: (id: string, title: string) => void;
+  onDeleteChat?: (id: string) => void;
   onOpenWorkbenchCatalog: () => void;
   onNewChat: () => void;
   onPinChat: (id: string, pinned: boolean) => void;
-  onSelectMonitor: (id: string) => void;
-  onSelectMonitorTab: (id: string, tab: MonitorSubTab) => void;
-  onSelectInbox: (monitorId?: string) => void;
-  onSelectResults: (status?: TaskStatus | "all", monitorFilter?: string) => void;
+  onSelectAutomation: (id: string) => void;
+  onSelectInbox?: (monitorId?: string) => void;
+  onSelectResults?: (status?: TaskStatus | "all", monitorFilter?: string) => void;
   onSelectBriefing: (period: BriefingPeriod) => void;
   onSelectSaved: () => void;
-  onOpenSavedTask: (task: Task) => void;
-  onToggleGroup: (ids: string[], enabled: boolean) => void;
-  onBulkIntent: (ids: string[], text: string) => Promise<void>;
-  onNewMonitor: () => void;
+  onOpenSavedTask?: (task: Task) => void;
+  onNewAutomation: () => void;
   onOpenOps: () => void;
-  onOpenPlugins: () => void;
+  onOpenPlugins?: () => void;
   onOpenEvolution: () => void;
+  /** 用户配置（原「模型与系统设置」）。 */
   onOpenSettings: () => void;
+  /** 切换 / 新建 / 删除用户。 */
+  onOpenUsers: () => void;
 }) {
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => loadJson(COLLAPSE_KEY));
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => loadJson(GROUP_COLLAPSE_KEY));
-  const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>(() => loadJson(TASK_EXPAND_KEY));
-  const [intentGroup, setIntentGroup] = useState<string | null>(null);
-  const [intentDraft, setIntentDraft] = useState("");
-  const [intentBusy, setIntentBusy] = useState(false);
-  const [intentError, setIntentError] = useState("");
+  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(() => loadJson(COLLAPSE_KEY));
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const footerRef = useRef<HTMLDivElement | null>(null);
 
-  const rows = useMemo(() => buildRailRows(monitors, tasks, seen), [monitors, tasks, seen]);
-  const unread = totalUnread(rows);
-  const taskCountsByMonitor = useMemo(() => {
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (footerRef.current && !footerRef.current.contains(event.target as Node)) setUserMenuOpen(false);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [userMenuOpen]);
+
+  const toggleSection = (key: string) => {
+    setSectionCollapsed((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  // Every conversation (ordinary, task-bound and workbench) lives in one list.
+  const conversationList = useMemo(() => {
+    return [...chatSessions].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+  }, [chatSessions]);
+
+  const taskEntries = useMemo(() => {
+    return [
+      ...monitors.map((m) => ({
+        id: m.id,
+        kind: "monitor" as const,
+        name: m.name,
+        enabled: m.enabled,
+        sub: m.enabled ? "持续关注" : "已暂停",
+      })),
+      ...schedules.map((s) => ({
+        id: s.id,
+        kind: "schedule" as const,
+        name: s.name || s.instruction.slice(0, 22),
+        enabled: s.enabled,
+        sub: s.timeOfDay,
+      })),
+    ];
+  }, [monitors, schedules]);
+
+  const runningByAutomation = useMemo(() => {
     const map = new Map<string, number>();
-    for (const task of tasks) {
-      if (!task.monitorId) continue;
-      map.set(task.monitorId, (map.get(task.monitorId) ?? 0) + 1);
+    for (const t of tasks) {
+      if (t.status !== "running" && t.status !== "queued") continue;
+      const key = t.monitorId ?? t.scheduleId;
+      if (key) map.set(key, (map.get(key) ?? 0) + 1);
     }
     return map;
   }, [tasks]);
-  const standaloneTasks = useMemo(
-    () => tasks.filter((task) => !task.monitorId && !(task.provenanceTags ?? []).includes("workbench")),
-    [tasks],
-  );
-  const savedTasks = useMemo(() => tasks.filter((task) => task.bookmarked).reverse(), [tasks]);
-  const savedCount = savedTasks.length;
-  const groups = useMemo(() => groupRailRows(rows), [rows]);
-  const showGroupHeads = groups.length > 1 || groups.some((entry) => entry.group);
 
-  useEffect(() => {
-    localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed));
-  }, [collapsed]);
+  const totalSaved = savedCount || tasks.filter((t) => t.bookmarked).length;
+  const userMenuViews: WorkspaceView[] = ["settings", "users", "evolution", "ops"];
 
-  useEffect(() => {
-    localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(collapsedGroups));
-  }, [collapsedGroups]);
-
-  useEffect(() => {
-    localStorage.setItem(TASK_EXPAND_KEY, JSON.stringify(expandedTasks));
-  }, [expandedTasks]);
-
-  const toggleSection = (key: string) => setCollapsed((current) => ({ ...current, [key]: !current[key] }));
-  const toggleGroup = (key: string) => setCollapsedGroups((current) => ({ ...current, [key]: !current[key] }));
-  const toggleTaskNode = (id: string) =>
-    setExpandedTasks((current) => ({ ...current, [id]: !isTaskExpanded(id, current) }));
-
-  const isTaskExpanded = (id: string, stateMap: Record<string, boolean> = expandedTasks) => {
-    if (id in stateMap) return stateMap[id];
-    return view === "monitor" && activeMonitorId === id;
+  const menuAction = (fn: () => void) => () => {
+    setUserMenuOpen(false);
+    fn();
   };
 
-  const saveGroupIntent = async (ids: string[]) => {
-    const text = intentDraft.trim();
-    if (!text) return;
-    setIntentBusy(true);
-    setIntentError("");
-    try {
-      await onBulkIntent(ids, text);
-      setIntentGroup(null);
-      setIntentDraft("");
-    } catch (error) {
-      setIntentError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIntentBusy(false);
-    }
-  };
-
-  const savedOriginLabel = (task: Task): string => {
-    if (task.monitorId) return monitors.find((monitor) => monitor.id === task.monitorId)?.name ?? "关注任务";
-    if (task.triggerKind === "schedule" || task.scheduleId) return "定时计划";
-    if (task.triggerKind === "chat_oneoff" || task.originChatSessionId) return "对话任务";
-    return task.sourceName || "手动任务";
-  };
-
-  const sectionHead = (key: string, label: string, badge?: ReactNode, action?: ReactNode) => (
-    <div className="rail-heading">
-      <button
-        className={`rail-toggle ${collapsed[key] ? "collapsed" : ""}`}
-        onClick={() => toggleSection(key)}
-        aria-expanded={!collapsed[key]}
-      >
-        <span className="rail-caret" aria-hidden />
-        <span className="rail-heading-text">{label}</span>
-        {badge}
-      </button>
-      {action}
-    </div>
-  );
-
-  const taskHeaderBadge = unread > 0 ? <span className="rail-badge">{unread}</span> : null;
-
+  // The rail keeps its data and DOM while folded; `inert` keeps the hidden
+  // controls out of the tab order and the accessibility tree.
   return (
-    <aside className="rail" aria-label="工作区">
-      <nav className="rail-primary" aria-label="核心工作区">
-        {/* 对话 */}
-        <div className="rail-section">
-          {sectionHead(
-            "chats",
-            "对话",
-            null,
-            <button className="rail-add" onClick={onNewChat} aria-label="新建对话" title="新建对话">＋</button>,
-          )}
-          {!collapsed.chats && (
+    <aside
+      className={`rail rail-v3${collapsed ? " is-collapsed" : ""}`}
+      aria-label="主导航"
+      inert={collapsed ? true : undefined}
+    >
+      <div className="rail-scroll">
+        {/* 1. Primary entries — one per row: 新会话 · 新任务 · 工作台 · 收藏 */}
+        <nav className="rail-primary-list" aria-label="快捷入口">
+          <button type="button" className="rail-line-btn" onClick={onNewChat} title="开始一段新对话">
+            <IconChat size={17} className="rail-line-ico" />
+            <span className="rail-line-label">新会话</span>
+          </button>
+          <button type="button" className="rail-line-btn" onClick={onNewAutomation} title="新建一个主动任务">
+            <IconTask size={17} className="rail-line-ico" />
+            <span className="rail-line-label">新任务</span>
+          </button>
+          <button
+            type="button"
+            className={`rail-line-btn ${view === "workbench" ? "active" : ""}`}
+            onClick={onOpenWorkbenchCatalog}
+            title="专业工作台"
+          >
+            <IconComputer size={17} className="rail-line-ico" />
+            <span className="rail-line-label">工作台</span>
+          </button>
+          <button
+            type="button"
+            className={`rail-line-btn ${view === "saved" ? "active" : ""}`}
+            onClick={onSelectSaved}
+            title="收藏的对话与结果"
+          >
+            <IconStar size={17} className="rail-line-ico" />
+            <span className="rail-line-label">收藏</span>
+            {totalSaved > 0 && <span className="rail-line-count">{totalSaved}</span>}
+          </button>
+        </nav>
+
+        <div className="rail-divider" role="separator" />
+
+        {/* 2. 会话列表 */}
+        <section className="rail-section">
+          <div className="rail-head">
+            <button type="button" className="rail-toggle" onClick={() => toggleSection("chats")}>
+              <IconChevron size={12} className={`rail-chevron ${sectionCollapsed.chats ? "" : "open"}`} />
+              <span>会话</span>
+              <span className="rail-count">{conversationList.length}</span>
+            </button>
+          </div>
+
+          {!sectionCollapsed.chats && (
             <div className="rail-list">
-              {chatSessions.length === 0 && <p className="rail-empty">还没有对话。</p>}
-              {chatSessions.map((session) => {
-                const workbench = workbenchChats[session.id];
+              {conversationList.length === 0 && (
+                <button type="button" className="rail-empty-btn" onClick={onNewChat}>
+                  还没有会话，点「新会话」开始
+                </button>
+              )}
+              {conversationList.slice(0, 30).map((session) => {
+                const wb = workbenchChats[session.id];
+                const active = activeChatId === session.id && (view === "chat" || view === "workbench");
+                if (renamingId === session.id) {
+                  return (
+                    <div key={session.id} className="rail-rename-row">
+                      <input
+                        value={renameText}
+                        autoFocus
+                        onChange={(e) => setRenameText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && renameText.trim()) {
+                            onRenameChat?.(session.id, renameText.trim());
+                            setRenamingId(null);
+                          } else if (e.key === "Escape") {
+                            setRenamingId(null);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (renameText.trim() && renameText.trim() !== session.title) {
+                            onRenameChat?.(session.id, renameText.trim());
+                          }
+                          setRenamingId(null);
+                        }}
+                      />
+                    </div>
+                  );
+                }
                 return (
-                  <div key={session.id} className="rail-chat-row">
+                  <div key={session.id} className={`rail-chat-row ${active ? "active" : ""}`}>
                     <button
-                      className={`rail-item rail-chat ${workbench ? "rail-workbench-chat" : ""} ${activeChatId === session.id ? "active" : ""}`}
+                      type="button"
+                      className={`rail-item ${active ? "active" : ""}`}
                       onClick={() => onSelectChat(session.id)}
-                      title={workbench ? `工作台 · ${workbench.scenarioName} · ${session.title}` : session.title}
+                      title={wb ? `工作台 · ${wb.scenarioName}` : session.title}
                     >
-                      <span className="rail-icon" aria-hidden>
-                        {workbench ? workbench.icon : session.pinned ? "⌖" : "◍"}
+                      <span className="rail-ico" aria-hidden>
+                        {wb ? <IconComputer size={14} /> : session.automationId ? <IconTask size={14} /> : <IconChat size={14} />}
                       </span>
-                      <span className="rail-label">
-                        <span className="rail-name">{session.title}</span>
-                        <span className={`rail-sub ${workbench ? "rail-workbench-hint" : ""}`}>
-                          {workbench ? `工作台 · ${workbench.scenarioName} · ${chatTime(session.updatedAt)}` : chatTime(session.updatedAt)}
-                        </span>
-                      </span>
+                      <span className="rail-label">{wb ? wb.name : session.title}</span>
+                      <span className="rail-time">{relativeTime(session.updatedAt)}</span>
                     </button>
-                    <button
-                      className={`rail-pin ${session.pinned ? "on" : ""}`}
-                      title={session.pinned ? "取消置顶" : "置顶对话"}
-                      aria-label={session.pinned ? "取消置顶" : "置顶对话"}
-                      onClick={() => onPinChat(session.id, !session.pinned)}
-                    >
-                      {session.pinned ? "已置顶" : "置顶"}
-                    </button>
+                    <div className="rail-row-ops">
+                      <button
+                        type="button"
+                        className="rail-op-btn"
+                        title={session.pinned ? "取消置顶" : "置顶"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPinChat(session.id, !session.pinned);
+                        }}
+                      >
+                        <IconPin size={13} className={session.pinned ? "is-on" : ""} />
+                      </button>
+                      {onRenameChat && !wb && (
+                        <button
+                          type="button"
+                          className="rail-op-btn"
+                          title="重命名"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingId(session.id);
+                            setRenameText(session.title);
+                          }}
+                        >
+                          <IconPencil size={13} />
+                        </button>
+                      )}
+                      {onDeleteChat && !wb && (
+                        <button
+                          type="button"
+                          className="rail-op-btn danger"
+                          title="删除会话"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (window.confirm(`删除会话「${session.title}」？`)) {
+                              onDeleteChat(session.id);
+                            }
+                          }}
+                        >
+                          <IconClose size={13} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* 2. 任务（每个任务下挂载各自的收件箱与处理结果） */}
-        <div className="rail-section">
-          {sectionHead(
-            "monitors",
-            "任务",
-            taskHeaderBadge,
-            <div className="rail-head-actions">
-              {(resultCounts.all > 0 || inboxCount > 0) && (
-                <button
-                  className={`text-btn rail-head-link ${(view === "results" && resultMonitorFilter !== "__standalone__") || view === "inbox" ? "is-active" : ""}`}
-                  onClick={() => onSelectResults("all", "all")}
-                  title="查看所有任务的结果总览"
-                >
-                  全部
-                </button>
-              )}
-              <button className="rail-add" onClick={onNewMonitor} aria-label="新建关注任务" title="新建关注任务">
-                ＋
-              </button>
-            </div>,
-          )}
-          {!collapsed.monitors && (
+        <div className="rail-divider" role="separator" />
+
+        {/* 4. 任务列表 */}
+        <section className="rail-section">
+          <div className="rail-head">
+            <button type="button" className="rail-toggle" onClick={() => toggleSection("tasks")}>
+              <IconChevron size={12} className={`rail-chevron ${sectionCollapsed.tasks ? "" : "open"}`} />
+              <span>任务</span>
+              <span className="rail-count">{taskEntries.length}</span>
+            </button>
+          </div>
+
+          {!sectionCollapsed.tasks && (
             <div className="rail-list">
-              {rows.length === 0 && standaloneTasks.length === 0 && schedules.length === 0 && (
-                <p className="rail-empty">还没有任务，在对话里告诉我你想持续关注什么。</p>
-              )}
-              {groups.map((entry) => (
-                <div key={entry.group || "__ungrouped"} className="rail-group">
-                  {showGroupHeads && (
-                    <div className="rail-group-head">
-                      <button
-                        className={`rail-group-toggle ${collapsedGroups[entry.group] ? "collapsed" : ""}`}
-                        onClick={() => toggleGroup(entry.group)}
-                        aria-expanded={!collapsedGroups[entry.group]}
-                      >
-                        <span className="rail-caret" aria-hidden />
-                        <span className="rail-group-name">{entry.group || "未分组"}</span>
-                        {entry.unread > 0 && <span className="rail-count">{entry.unread}</span>}
-                      </button>
-                      {entry.group && (
-                        <button
-                          className="rail-group-action"
-                          title={entry.rows.some((row) => row.enabled) ? "暂停整组" : "启用整组"}
-                          aria-label={entry.rows.some((row) => row.enabled) ? "暂停整组" : "启用整组"}
-                          onClick={() =>
-                            onToggleGroup(
-                              entry.rows.map((row) => row.id),
-                              !entry.rows.some((row) => row.enabled),
-                            )
-                          }
-                        >
-                          {entry.rows.some((row) => row.enabled) ? "⏸" : "▶"}
-                        </button>
-                      )}
-                      {entry.group && (
-                        <button
-                          className="rail-group-action"
-                          title="批量补充判断标准"
-                          aria-label="批量补充判断标准"
-                          onClick={() => {
-                            setIntentGroup((current) => (current === entry.group ? null : entry.group));
-                            setIntentDraft("");
-                            setIntentError("");
-                          }}
-                        >
-                          ✎
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {entry.group && intentGroup === entry.group && (
-                    <div className="rail-group-intent">
-                      <input
-                        value={intentDraft}
-                        onChange={(event) => setIntentDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") void saveGroupIntent(entry.rows.map((row) => row.id));
-                          if (event.key === "Escape") setIntentGroup(null);
-                        }}
-                        placeholder="给整组补充一句判断标准…"
-                        maxLength={300}
-                        autoFocus
-                      />
-                      <div className="rail-group-intent-actions">
-                        <button
-                          className="text-btn"
-                          disabled={intentBusy || !intentDraft.trim()}
-                          onClick={() => void saveGroupIntent(entry.rows.map((row) => row.id))}
-                        >
-                          保存到整组
-                        </button>
-                        <button
-                          className="text-btn"
-                          onClick={() => {
-                            setIntentGroup(null);
-                            setIntentError("");
-                          }}
-                        >
-                          取消
-                        </button>
-                      </div>
-                      {intentError && <div className="config-error" role="alert">{intentError}</div>}
-                    </div>
-                  )}
-                  {!collapsedGroups[entry.group] &&
-                    entry.rows.map((row) => {
-                      const active = activeMonitorId === row.id && view === "monitor";
-                      const expanded = isTaskExpanded(row.id);
-                      const taskTotal = taskCountsByMonitor.get(row.id) ?? 0;
-                      return (
-                        <div key={row.id} className={`rail-task ${expanded ? "is-expanded" : ""}`}>
-                          <div className="rail-task-row">
-                            <button
-                              type="button"
-                              className={`rail-task-caret ${expanded ? "open" : ""}`}
-                              aria-label={expanded ? `收起 ${row.name}` : `展开 ${row.name}`}
-                              aria-expanded={expanded}
-                              onClick={() => toggleTaskNode(row.id)}
-                            >
-                              <span className="rail-caret" aria-hidden />
-                            </button>
-                            <button
-                              className={`rail-item rail-monitor ${active ? "active" : ""}`}
-                              onClick={() => {
-                                setExpandedTasks((current) => ({ ...current, [row.id]: true }));
-                                onSelectMonitor(row.id);
-                              }}
-                              title={row.name}
-                            >
-                              <span className={`rail-dot ${!row.enabled ? "paused" : row.pending ? "busy" : "live"}`} aria-hidden />
-                              <span className="rail-label">
-                                <span className="rail-name">{row.name}</span>
-                                <span className="rail-sub">
-                                  {row.enabled ? "运行中" : "已暂停"}
-                                  {row.pending ? ` · 排队 ${row.pending}` : taskTotal > 0 ? ` · ${taskTotal} 条结果` : ""}
-                                </span>
-                              </span>
-                              {row.unread > 0 && <span className="rail-badge">{row.unread}</span>}
-                            </button>
-                          </div>
-                          {expanded && (
-                            <div className="rail-task-children" role="group" aria-label={`${row.name} 子项`}>
-                              <button
-                                className={`rail-subitem ${active && activeMonitorTab === "inbox" ? "active" : ""}`}
-                                onClick={() => onSelectMonitorTab(row.id, "inbox")}
-                                title={`${row.name} 的收件箱`}
-                              >
-                                <span className="rail-subitem-ico" aria-hidden>▤</span>
-                                <span className="rail-subitem-name">收件箱</span>
-                                {row.pending > 0 && <span className="rail-count">{row.pending}</span>}
-                              </button>
-                              <button
-                                className={`rail-subitem ${active && activeMonitorTab === "results" ? "active" : ""}`}
-                                onClick={() => onSelectMonitorTab(row.id, "results")}
-                                title={`${row.name} 的处理结果`}
-                              >
-                                <span className="rail-subitem-ico" aria-hidden>≡</span>
-                                <span className="rail-subitem-name">处理结果</span>
-                                {row.unread > 0 ? (
-                                  <span className="rail-badge">{row.unread}</span>
-                                ) : taskTotal > 0 ? (
-                                  <span className="rail-count">{taskTotal}</span>
-                                ) : null}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                </div>
-              ))}
-
-              {/* 独立任务（定时计划 & 一次性任务） */}
-              {(standaloneTasks.length > 0 || schedules.length > 0) && (
-                <div className="rail-task rail-task-standalone">
-                  <button
-                    className={`rail-item ${view === "results" && resultMonitorFilter === "__standalone__" ? "active" : ""}`}
-                    onClick={() => onSelectResults("all", "__standalone__")}
-                    title="对话派发的一次性任务与定时计划产出"
-                  >
-                    <span className="rail-icon" aria-hidden>⏱</span>
-                    <span className="rail-label">
-                      <span className="rail-name">定时与一次性任务</span>
-                      <span className="rail-sub">
-                        {schedules.length > 0 ? `${schedules.filter((s) => s.enabled).length} 个计划` : ""}
-                        {schedules.length > 0 && standaloneTasks.length > 0 ? " · " : ""}
-                        {standaloneTasks.length > 0 ? `${standaloneTasks.length} 条结果` : ""}
-                      </span>
-                    </span>
-                  </button>
-                </div>
-              )}
-
-              {/* 全局收件箱轻量入口（仅在无任务或有待分派条目时给直达通道） */}
-              {inboxCount > 0 && (
-                <button
-                  className={`rail-subitem rail-inbox-all ${view === "inbox" ? "active" : ""}`}
-                  onClick={() => onSelectInbox()}
-                  title="查看全部信息源的收件箱"
-                >
-                  <span className="rail-subitem-ico" aria-hidden>▤</span>
-                  <span className="rail-subitem-name">全部收件箱</span>
-                  <span className="rail-count">{inboxCount}</span>
+              {taskEntries.length === 0 ? (
+                <button type="button" className="rail-empty-btn" onClick={onNewAutomation}>
+                  还没有任务，点「新任务」开始
                 </button>
+              ) : (
+                taskEntries.slice(0, 20).map((item) => {
+                  const isActive =
+                    (view === "automation" || view === "monitor") && activeAutomationId === item.id;
+                  const running = runningByAutomation.get(item.id) ?? 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`rail-monitor ${isActive ? "active" : ""} ${!item.enabled ? "paused" : ""}`}
+                      onClick={() => onSelectAutomation(item.id)}
+                      title={`打开「${item.name}」的结果对话`}
+                    >
+                      <span className={`rail-dot ${item.enabled ? "on" : ""} ${running ? "busy" : ""}`} aria-hidden />
+                      <span className="rail-ico" aria-hidden>
+                        {item.kind === "monitor" ? <IconWatch size={14} /> : <IconClock size={14} />}
+                      </span>
+                      <span className="rail-label">{item.name}</span>
+                      <span className="rail-time">{running ? `执行中 ${running}` : item.sub}</span>
+                    </button>
+                  );
+                })
               )}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* 3. 简报（日报 / 周报） */}
-        <div className="rail-section">
-          {sectionHead("briefing", "简报")}
-          {!collapsed.briefing && (
+        <div className="rail-divider" role="separator" />
+
+        {/* 4. 办公应用 — the office suite (online docs / sheets / slides). */}
+        <section className="rail-section">
+          <div className="rail-head">
+            <button type="button" className="rail-toggle" onClick={() => toggleSection("office")}>
+              <IconChevron size={12} className={`rail-chevron ${sectionCollapsed.office ? "" : "open"}`} />
+              <span>办公应用</span>
+              <span className="rail-count">3</span>
+            </button>
+          </div>
+          {!sectionCollapsed.office && (
+            <div className="rail-primary-list">
+              <button
+                type="button"
+                className={`rail-line-btn ${view === "office" && officeApp === "docs" ? "active" : ""}`}
+                onClick={() => onOpenOffice?.("docs")}
+                title="在线文档：块级写作、评论、版本与导出"
+              >
+                <IconDoc size={17} className="rail-line-ico" />
+                <span className="rail-line-label">在线文档</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-line-btn ${view === "office" && officeApp === "sheets" ? "active" : ""}`}
+                onClick={() => onOpenOffice?.("sheets")}
+                title="在线表格：公式、格式、图表与 Excel 兼容"
+              >
+                <IconSheet size={17} className="rail-line-ico" />
+                <span className="rail-line-label">在线表格</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-line-btn ${view === "office" && officeApp === "slides" ? "active" : ""}`}
+                onClick={() => onOpenOffice?.("slides")}
+                title="在线演示：版式化幻灯片，可导出 PPTX"
+              >
+                <IconSlides size={17} className="rail-line-ico" />
+                <span className="rail-line-label">在线演示</span>
+              </button>
+            </div>
+          )}
+        </section>
+
+        <div className="rail-divider" role="separator" />
+
+        {/* 5. 简报 — one entry per cadence; each opens like a conversation. */}
+        <section className="rail-section">
+          <div className="rail-head">
+            <button type="button" className="rail-toggle" onClick={() => toggleSection("briefing")}>
+              <IconChevron size={12} className={`rail-chevron ${sectionCollapsed.briefing ? "" : "open"}`} />
+              <span>简报</span>
+              <span className="rail-count">2</span>
+            </button>
+          </div>
+          {!sectionCollapsed.briefing && (
             <div className="rail-list">
               <button
+                type="button"
                 className={`rail-item ${view === "briefing" && briefingPeriod === "day" ? "active" : ""}`}
                 onClick={() => onSelectBriefing("day")}
-                title="查看每日摘要（日报）"
+                title="打开每日简报"
               >
-                <span className="rail-icon" aria-hidden>☰</span>
-                <span className="rail-label">
-                  <span className="rail-name">日报</span>
-                  <span className="rail-sub">今日与按天汇总</span>
+                <span className="rail-ico" aria-hidden>
+                  <IconBrief size={14} />
+                </span>
+                <span className="rail-label">每日简报</span>
+                <span className={`rail-time ${briefingDailyEnabled ? "" : "is-off"}`}>
+                  {briefingDailyEnabled ? "已开启" : "未开启"}
                 </span>
               </button>
               <button
+                type="button"
                 className={`rail-item ${view === "briefing" && briefingPeriod === "week" ? "active" : ""}`}
                 onClick={() => onSelectBriefing("week")}
-                title="查看每周趋势与成果（周报）"
+                title="打开每周简报"
               >
-                <span className="rail-icon" aria-hidden>▦</span>
-                <span className="rail-label">
-                  <span className="rail-name">周报</span>
-                  <span className="rail-sub">本周进展与趋势</span>
+                <span className="rail-ico" aria-hidden>
+                  <IconBrief size={14} />
+                </span>
+                <span className="rail-label">每周简报</span>
+                <span className={`rail-time ${briefingWeeklyEnabled ? "" : "is-off"}`}>
+                  {briefingWeeklyEnabled ? "已开启" : "未开启"}
                 </span>
               </button>
             </div>
           )}
-        </div>
-
-        {/* 4. 收藏 */}
-        <div className="rail-section">
-          {sectionHead(
-            "saved",
-            "收藏",
-            savedCount > 0 ? <span className="rail-count">{savedCount}</span> : null,
-            savedCount > 0 ? (
-              <button className="text-btn" onClick={onSelectSaved} title="打开收藏夹（可排序与导出）">
-                全部
-              </button>
-            ) : null,
-          )}
-          {!collapsed.saved && (
-            <div className="rail-list">
-              {savedTasks.length === 0 && <p className="rail-empty">还没有收藏的结果</p>}
-              {savedTasks.slice(0, 6).map((task) => (
-                <button
-                  key={task.id}
-                  className="rail-item rail-saved"
-                  onClick={() => onOpenSavedTask(task)}
-                  title={task.title}
-                >
-                  <span className="rail-icon" aria-hidden>★</span>
-                  <span className="rail-label">
-                    <span className="rail-name">{task.title}</span>
-                    <span className="rail-sub">{savedOriginLabel(task)}</span>
-                  </span>
-                </button>
-              ))}
-              {savedCount > 6 && (
-                <button className="text-btn rail-more" onClick={onSelectSaved}>
-                  查看全部 {savedCount} 条
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </nav>
-
-      {/* 第二层：Agent 能力（装备与大脑） */}
-      <div className="rail-tier rail-capabilities" aria-label="Agent 能力">
-        <div className="rail-tier-label">Agent 能力</div>
-        <div className="rail-tier-row">
-          <button className={`rail-item rail-quiet ${view === "workbench" ? "active" : ""}`} onClick={onOpenWorkbenchCatalog}>
-            <span className="rail-icon" aria-hidden>🧰</span>
-            <span className="rail-label">工作台</span>
-          </button>
-          <button className={`rail-item rail-quiet ${view === "plugins" ? "active" : ""}`} onClick={onOpenPlugins}>
-            <span className="rail-icon" aria-hidden>🧩</span>
-            <span className="rail-label">插件</span>
-          </button>
-          <button className={`rail-item rail-quiet ${view === "evolution" ? "active" : ""}`} onClick={onOpenEvolution}>
-            <span className="rail-icon" aria-hidden>🧬</span>
-            <span className="rail-label">自进化</span>
-          </button>
-        </div>
+        </section>
       </div>
 
-      {/* 第三层：系统（运维与配置） */}
-      <div className="rail-foot rail-system" aria-label="系统">
-        <div className="rail-tier-label">系统</div>
-        <div className="rail-tier-row">
-          <button className={`rail-item rail-quiet ${view === "ops" ? "active" : ""}`} onClick={onOpenOps}>
-            <span className="rail-icon" aria-hidden>▤</span>
-            <span className="rail-label">运行台</span>
-          </button>
-          <button className={`rail-item rail-quiet ${view === "settings" ? "active" : ""}`} onClick={onOpenSettings}>
-            <span className="rail-icon" aria-hidden>⚙</span>
-            <span className="rail-label">设置</span>
-          </button>
-        </div>
+      {/* 6. Bottom-aligned user menu */}
+      <div className="rail-footer" ref={footerRef}>
+        {userMenuOpen && (
+          <div className="rail-user-menu" role="menu">
+            <div className="rail-user-menu-head">
+              <strong>{currentProfile}</strong>
+              <small>本地用户</small>
+            </div>
+            <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenSettings)}>
+              <IconUser size={15} />
+              <span>用户配置</span>
+              <small>模型、密钥、工作区与系统</small>
+            </button>
+            <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenUsers)}>
+              <IconSwitch size={15} />
+              <span>切换用户</span>
+              <small>切换、新建或删除用户</small>
+            </button>
+            <div className="rail-user-menu-sep" />
+            <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenEvolution)}>
+              <IconEvolve size={15} />
+              <span>双引擎自进化</span>
+            </button>
+            <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenOps)}>
+              <IconPulse size={15} />
+              <span>运行监控台</span>
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          className={`rail-profile-btn ${userMenuViews.includes(view) ? "active" : ""}`}
+          onClick={() => setUserMenuOpen((v) => !v)}
+          aria-haspopup="menu"
+          aria-expanded={userMenuOpen}
+          title="用户配置 · 切换用户 · 自进化 · 监控台"
+        >
+          <span className="rail-profile-avatar">{(currentProfile || "?").slice(0, 1).toUpperCase()}</span>
+          <span className="rail-profile-copy">
+            <strong>{currentProfile}</strong>
+            <small>用户配置与系统</small>
+          </span>
+          <IconChevron size={12} className={`rail-chevron up ${userMenuOpen ? "open" : ""}`} />
+        </button>
       </div>
     </aside>
   );

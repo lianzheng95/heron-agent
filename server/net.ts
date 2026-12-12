@@ -87,7 +87,39 @@ function isBlockedHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host === "metadata.google.internal" || host.endsWith(".internal")) return true;
+  if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home") || host.endsWith(".corp")) return true;
   return false;
+}
+
+/**
+ * RFC 2544 benchmark block (`198.18.0.0/15`), used by Clash / Mihomo / Surge TUN
+ * mode as virtual Fake-IP DNS responses for public domains.
+ */
+function isBenchmarkFakeIp(rawIp: string): boolean {
+  const ip = unwrapIp(rawIp);
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map(Number);
+    return a === 198 && (b === 18 || b === 19);
+  }
+  const groups = expandIpv6(ip);
+  if (!groups) return false;
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    const a = groups[6] >> 8;
+    const b = groups[6] & 0xff;
+    return a === 198 && (b === 18 || b === 19);
+  }
+  return false;
+}
+
+/** True only for multi-label public domain names (never IP literals or internal/special suffixes). */
+function isRegistrablePublicHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || net.isIP(unwrapIp(host)) || isBlockedHostname(host)) return false;
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1] ?? "";
+  if (["arpa", "test", "invalid", "onion", "localhost", "local", "internal"].includes(tld)) return false;
+  return /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld);
 }
 
 export class SafeFetchError extends Error {}
@@ -119,7 +151,10 @@ export function assertPublicUrlSyntax(raw: string): URL {
 /**
  * Validate a URL for outbound fetches. Checks the protocol, the literal host
  * and the resolved addresses, so a DNS name pointing at 127.0.0.1 or a cloud
- * metadata endpoint is rejected as well.
+ * metadata endpoint is rejected as well. When Clash/Surge TUN Fake-IP DNS is
+ * active on the host machine, `198.18.0.0/15` is permitted solely for valid
+ * multi-label public domain names while literal `198.18.x.x` and all loopback,
+ * RFC1918 LAN, CGNAT, and `169.254/16` metadata ranges remain strictly blocked.
  */
 export async function assertPublicUrl(raw: string): Promise<URL> {
   const url = assertPublicUrlSyntax(raw);
@@ -133,7 +168,8 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
     throw new SafeFetchError(`域名解析失败：${url.hostname}`);
   }
   if (!addresses.length) throw new SafeFetchError(`域名解析失败：${url.hostname}`);
-  if (addresses.some((entry) => isPrivateIp(entry.address))) {
+  const allowTunFakeIp = isRegistrablePublicHostname(url.hostname);
+  if (addresses.some((entry) => isPrivateIp(entry.address) && !(allowTunFakeIp && isBenchmarkFakeIp(entry.address)))) {
     throw new SafeFetchError("拒绝访问本地/私网地址");
   }
   return url;

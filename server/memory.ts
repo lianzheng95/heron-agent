@@ -31,7 +31,7 @@ export type ProfileDimension = (typeof PROFILE_DIMENSIONS)[number]["id"];
  */
 const PROFILE_FILE = "USER.md";
 const LEGACY_PROFILE_FILE = "PROFILE.md";
-const LIMITS = { profile: 2_400, progress: 1_200 } as const;
+const LIMITS = { profile: 3_600, progress: 1_200 } as const;
 const MAX_PROGRESS_LINES = 12;
 /** One durable fact is one sentence. Long entries are rejected, never silently cut. */
 export const MAX_ENTRY_CHARS = 300;
@@ -39,15 +39,15 @@ export const MAX_ENTRY_CHARS = 300;
 export const PROFILE_HISTORY_KEEP = 20;
 /**
  * Per-dimension share of the profile budget. `boundaries` and `output` are what
- * change behaviour, so they keep their quota; a long `interests` list cannot
- * push the user's red lines out of the prompt.
+ * change behaviour, so they keep generous quotas; explicit user rules are also
+ * protected from eviction by supplementary ProfileProbe Q&A entries.
  */
 const DIMENSION_QUOTA: Record<ProfileDimension, number> = {
-  identity: 520,
-  goals: 620,
-  interests: 620,
-  output: 320,
-  boundaries: 320,
+  identity: 560,
+  goals: 780,
+  interests: 780,
+  output: 800,
+  boundaries: 680,
 };
 
 export const PROFILE_TEMPLATE = [
@@ -474,14 +474,31 @@ export function renderProfileForPrompt(raw: string): string {
     const entries = byDimension.get(dimension.id) ?? [];
     if (!entries.length) continue;
     const quota = DIMENSION_QUOTA[dimension.id];
-    const kept: string[] = [];
+    // Protect explicit core rules (entries without the ` → ` probe Q&A separator)
+    // from being evicted when a long-lived profile accumulates many ProfileProbe clicks.
+    const explicitIndices: number[] = [];
+    const probeIndices: number[] = [];
+    entries.forEach((txt, idx) => {
+      if (txt.includes(" → ")) probeIndices.push(idx);
+      else explicitIndices.push(idx);
+    });
+    const selectedSet = new Set<number>();
     let used = 0;
-    for (let index = entries.length - 1; index >= 0; index -= 1) {
-      const cost = Array.from(entries[index]).length + 2;
-      if (used + cost > quota && kept.length > 0) break;
-      kept.unshift(entries[index]);
+    for (let i = explicitIndices.length - 1; i >= 0; i -= 1) {
+      const idx = explicitIndices[i]!;
+      const cost = Array.from(entries[idx]!).length + 2;
+      if (used + cost > quota && selectedSet.size > 0) break;
+      selectedSet.add(idx);
       used += cost;
     }
+    for (let i = probeIndices.length - 1; i >= 0; i -= 1) {
+      const idx = probeIndices[i]!;
+      const cost = Array.from(entries[idx]!).length + 2;
+      if (used + cost > quota && selectedSet.size > 0) break;
+      selectedSet.add(idx);
+      used += cost;
+    }
+    const kept = entries.filter((_, idx) => selectedSet.has(idx));
     const omitted = entries.length - kept.length;
     sections.push(
       [

@@ -1,3 +1,4 @@
+import type { CustomProviderConfig } from "./types.js";
 import { getProvider } from "./providers.js";
 
 /**
@@ -30,9 +31,9 @@ const BASE_KEYS = [
 ];
 
 /** Provider-specific variables the Pi SDK may read for authentication. */
-function providerKeys(providerId: string): string[] {
-  const provider = getProvider(providerId);
-  const keys = [provider.env, "PI_MODEL", "PI_PROVIDER"];
+function providerKeys(providerId: string, customProviders?: readonly CustomProviderConfig[]): string[] {
+  const provider = getProvider(providerId, customProviders);
+  const keys = [provider.env, "PI_MODEL", "PI_PROVIDER", "OLLAMA_BASE_URL"];
   if (provider.id === "anthropic") keys.push("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN");
   return keys;
 }
@@ -41,19 +42,22 @@ export function workerEnv(
   providerId: string,
   base: NodeJS.ProcessEnv = process.env,
   overrideKey?: string,
+  customProviders?: readonly CustomProviderConfig[],
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const key of [...BASE_KEYS, ...providerKeys(providerId)]) {
+  for (const key of [...BASE_KEYS, ...providerKeys(providerId, customProviders)]) {
     const value = base[key];
     if (value !== undefined) env[key] = value;
   }
+  const provider = getProvider(providerId, customProviders);
   if (overrideKey?.trim()) {
-    const provider = getProvider(providerId);
     if (provider.id === "anthropic") {
       delete env.ANTHROPIC_AUTH_TOKEN;
       delete env.ANTHROPIC_OAUTH_TOKEN;
     }
     env[provider.env] = overrideKey.trim();
+  } else if (provider.keyless && !env[provider.env]) {
+    env[provider.env] = "local-no-key";
   }
   return env;
 }

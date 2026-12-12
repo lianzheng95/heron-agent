@@ -4,6 +4,7 @@ import type { Runtime } from "../runtime.js";
 import type { Monitor, Source, SourceType } from "../types.js";
 import { CONNECTORS } from "../connectors.js";
 import { EvolutionService } from "../evolution.js";
+import { PersonalEvolutionService } from "../evolution-personal.js";
 import { buildPluginSourceConfig } from "../plugins/source-config.js";
 import { createWebhookSecret, webhookEndpoint } from "../webhook.js";
 import { answerOnboarding, ensureOnboarding, skipOnboarding, startOnboarding } from "../onboarding.js";
@@ -107,15 +108,49 @@ export function registerPluginOpsRoutes(
 
   // ------------------------------------------------------------- self evolution
 
+  const personalEvolution = new PersonalEvolutionService(store, runtime);
+
   function evolutionStatus() {
     const service = EvolutionService.forStore(store);
     const pluginEnabled = runtime.plugins.enabled("evolution");
-    return { ...service.status(), enabled: pluginEnabled };
+    const repoBound = Boolean(service.status().repo);
+    return { ...service.status(), pluginEnabled, repoBound, enabled: pluginEnabled && repoBound };
   }
 
   app.get("/api/evolution", (_req, res) => {
     const service = EvolutionService.forStore(store);
-    res.json({ ok: true, status: evolutionStatus(), proposals: service.listProposals() });
+    res.json({
+      ok: true,
+      status: evolutionStatus(),
+      proposals: service.listProposals(),
+      radar: service.listRadar(),
+      commits: store.listEvolutionCommits(),
+    });
+  });
+
+  const handleRadarRefresh = async (_req: express.Request, res: express.Response) => {
+    try {
+      const result = await EvolutionService.forStore(store).refreshRadarNow();
+      runtime.events.emit("evolution_updated", { engine: "external", kind: "radar" });
+      res.json({ ok: true, radar: result.items, errors: result.errors, status: evolutionStatus() });
+    } catch (error) {
+      fail(res, 500, "radar_failed", error instanceof Error ? error.message : String(error));
+    }
+  };
+  app.post("/api/evolution/radar", handleRadarRefresh);
+  app.post("/api/evolution/radar/refresh", handleRadarRefresh);
+
+  app.post("/api/evolution/repo", (req, res) => {
+    const rawPath =
+      typeof req.body?.sourceRepoPath === "string"
+        ? req.body.sourceRepoPath.trim()
+        : typeof req.body?.repoPath === "string"
+          ? req.body.repoPath.trim()
+          : "";
+    runtime.updateSettings({ sourceRepoPath: rawPath });
+    const rebound = EvolutionService.forStore(store).rebindRepo(rawPath || undefined);
+    if (!rebound.ok) return fail(res, 400, "bad_repo", rebound.error ?? "不是有效的 Git 仓库");
+    res.json({ ok: true, repo: rebound.repoRoot, repoRoot: rebound.repoRoot, status: evolutionStatus() });
   });
 
   app.post("/api/evolution/run", (_req, res) => {
@@ -123,26 +158,61 @@ export function registerPluginOpsRoutes(
       return fail(res, 409, "plugin_disabled", "自进化插件已停用：先在「插件」里打开");
     }
     const service = EvolutionService.forStore(store);
-    void service.runNow("手动触发").catch((error) => {
-      log.warn("evolution_run_failed", { error: error instanceof Error ? error.message : String(error) });
-    });
+    void service
+      .runNow("手动触发")
+      .then(() => runtime.events.emit("evolution_updated", { engine: "external", kind: "run_finished" }))
+      .catch((error) => {
+        log.warn("evolution_run_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
     res.json({ ok: true, status: evolutionStatus() });
   });
 
   app.post("/api/evolution/proposals/:id/approve", async (req, res) => {
     try {
-      const result = await EvolutionService.forStore(store).approve(req.params.id);
+      const autoCommit = req.body?.autoCommit !== false;
+      const result = await EvolutionService.forStore(store).approve(req.params.id, { autoCommit });
       if (!result.ok) return fail(res, 400, "approve_failed", result.error ?? "合入失败");
-      res.json({ ...result, ok: true });
+      runtime.events.emit("evolution_updated", { engine: "external", proposalId: req.params.id });
+      res.json({ ...result, ok: true, commits: store.listEvolutionCommits() });
     } catch (error) {
       fail(res, 400, "approve_failed", error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  app.post("/api/evolution/proposals/:id/rebase", async (req, res) => {
+    try {
+      const result = await EvolutionService.forStore(store).rebaseProposal(req.params.id);
+      if (!result.ok) return fail(res, 400, "rebase_failed", result.error ?? "消解冲突失败");
+      runtime.events.emit("evolution_updated", { engine: "external", proposalId: req.params.id });
+      res.json({ ...result, ok: true });
+    } catch (error) {
+      fail(res, 400, "rebase_failed", error instanceof Error ? error.message : String(error));
     }
   });
 
   app.post("/api/evolution/proposals/:id/reject", (req, res) => {
     const result = EvolutionService.forStore(store).reject(req.params.id);
     if (!result.ok) return fail(res, 400, "reject_failed", result.error ?? "拒绝失败");
+    runtime.events.emit("evolution_updated", { engine: "external", proposalId: req.params.id });
     res.json({ ...result, ok: true });
+  });
+
+  app.post("/api/evolution/commits/:id/rollback", (req, res) => {
+    const result = EvolutionService.forStore(store).rollbackCommit(req.params.id);
+    if (!result.ok) return fail(res, 400, "rollback_failed", result.error ?? "回滚失败");
+    runtime.events.emit("evolution_updated", { engine: "external", commitId: req.params.id });
+    res.json({ ok: true, revertSha: result.revertSha, commits: store.listEvolutionCommits() });
+  });
+
+  app.get("/api/evolution/build", (_req, res) => {
+    res.json({ ok: true, build: EvolutionService.forStore(store).getBuildStatus() });
+  });
+
+  app.post("/api/evolution/build", (req, res) => {
+    const mode = req.body?.mode === "web_server" ? "web_server" : "desktop_pack";
+    const result = EvolutionService.forStore(store).startBuild(mode);
+    if (!result.ok) return fail(res, 409, "build_busy", result.error ?? "无法启动构建");
+    res.json({ ok: true, build: result.status });
   });
 
   app.post("/api/evolution/merge", async (req, res) => {
@@ -151,10 +221,167 @@ export function registerPluginOpsRoutes(
     if (ids.length > 20) return fail(res, 400, "bad_request", "一次最多合入 20 条");
     try {
       const result = await EvolutionService.forStore(store).merge(ids);
-      res.json({ ...result, ok: true });
+      res.json({ ...result, ok: true, commits: store.listEvolutionCommits() });
     } catch (error) {
       fail(res, 400, "merge_failed", error instanceof Error ? error.message : String(error));
     }
+  });
+
+  // -------------------------------------- Engine B: Personal & Skill Evolution
+
+  app.get("/api/evolution/personal", (_req, res) => {
+    const dynamicPlugins = runtime
+      .pluginViews()
+      .filter((p) => p.dynamic)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        enabled: p.enabled,
+        tools: p.tools.map((t) => t.name),
+      }));
+    res.json({
+      ok: true,
+      telemetry: personalEvolution.diagnoseTelemetry(),
+      proposals: store.listInternalProposals(),
+      skills: store.listCustomSkills(),
+      playbooks: store.listPlaybooks(),
+      dynamicPlugins,
+    });
+  });
+
+  app.post("/api/evolution/personal/analyze", async (_req, res) => {
+    try {
+      const result = await personalEvolution.analyzeNow();
+      res.json({
+        ...result,
+        proposals: store.listInternalProposals(),
+        skills: store.listCustomSkills(),
+        playbooks: store.listPlaybooks(),
+      });
+    } catch (error) {
+      fail(res, 500, "personal_evolution_failed", error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  app.post("/api/evolution/personal/proposals/:id/approve", async (req, res) => {
+    const result = await personalEvolution.approveProposal(req.params.id);
+    if (!result.ok) return fail(res, 400, "approve_failed", result.error ?? "激活失败");
+    res.json({
+      ok: true,
+      proposal: result.proposal,
+      resource: result.resource,
+      skills: store.listCustomSkills(),
+      playbooks: store.listPlaybooks(),
+    });
+  });
+
+  app.post("/api/evolution/personal/proposals/:id/reject", (req, res) => {
+    const result = personalEvolution.rejectProposal(req.params.id);
+    if (!result.ok) return fail(res, 400, "reject_failed", result.error ?? "忽略失败");
+    res.json({ ok: true, proposal: result.proposal });
+  });
+
+  app.post("/api/evolution/personal/proposals/:id/rollback", async (req, res) => {
+    const result = await personalEvolution.rollbackProposal(req.params.id);
+    if (!result.ok) return fail(res, 400, "rollback_failed", result.error ?? "回滚失败");
+    res.json({
+      ok: true,
+      proposal: result.proposal,
+      skills: store.listCustomSkills(),
+      playbooks: store.listPlaybooks(),
+    });
+  });
+
+  app.post("/api/evolution/personal/skills", (req, res) => {
+    const name = String(req.body?.name ?? "").trim();
+    const instructions = String(req.body?.instructions ?? req.body?.prompt ?? "").trim();
+    if (!name || !instructions) return fail(res, 400, "bad_request", "需要技能名称 name 和执行规则 instructions");
+    const skill = store.upsertCustomSkill({
+      id: typeof req.body?.id === "string" ? req.body.id : undefined,
+      name,
+      summary: String(req.body?.summary ?? req.body?.description ?? name).trim(),
+      instructions,
+      promptTemplate: typeof req.body?.promptTemplate === "string" ? req.body.promptTemplate : undefined,
+      enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : true,
+      origin: "manual",
+    });
+    res.json({ ok: true, skill, skills: store.listCustomSkills() });
+  });
+
+  app.patch("/api/evolution/personal/skills/:id", (req, res) => {
+    const existing = store.getCustomSkill(req.params.id);
+    if (!existing) return fail(res, 404, "not_found", "技能不存在");
+    const nextSummary = req.body?.summary ?? req.body?.description;
+    const nextInstructions = req.body?.instructions ?? req.body?.prompt;
+    const skill = store.upsertCustomSkill({
+      id: existing.id,
+      name: typeof req.body?.name === "string" ? req.body.name : existing.name,
+      summary: typeof nextSummary === "string" ? nextSummary : existing.summary,
+      instructions: typeof nextInstructions === "string" ? nextInstructions : existing.instructions,
+      promptTemplate: typeof req.body?.promptTemplate === "string" ? req.body.promptTemplate : existing.promptTemplate,
+      enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : existing.enabled,
+      origin: existing.origin,
+    });
+    res.json({ ok: true, skill, skills: store.listCustomSkills() });
+  });
+
+  app.delete("/api/evolution/personal/skills/:id", (req, res) => {
+    if (!store.deleteCustomSkill(req.params.id)) return fail(res, 404, "not_found", "技能不存在");
+    res.json({ ok: true, skills: store.listCustomSkills() });
+  });
+
+  app.post("/api/evolution/personal/playbooks", (req, res) => {
+    const title = String(req.body?.title ?? "").trim();
+    const guidance = String(req.body?.guidance ?? req.body?.rule ?? "").trim();
+    if (!title || !guidance) return fail(res, 400, "bad_request", "需要标题 title 和应对策略 guidance");
+    const playbook = store.upsertPlaybook({
+      id: typeof req.body?.id === "string" ? req.body.id : undefined,
+      pluginId: String(req.body?.pluginId ?? "core").trim(),
+      title,
+      symptom: String(req.body?.symptom ?? req.body?.failurePattern ?? title).trim(),
+      guidance,
+      enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : true,
+    });
+    res.json({ ok: true, playbook, playbooks: store.listPlaybooks() });
+  });
+
+  app.patch("/api/evolution/personal/playbooks/:id", (req, res) => {
+    const existing = store.listPlaybooks().find((p) => p.id === req.params.id);
+    if (!existing) return fail(res, 404, "not_found", "手册不存在");
+    const nextSymptom = req.body?.symptom ?? req.body?.failurePattern;
+    const nextGuidance = req.body?.guidance ?? req.body?.rule;
+    const playbook = store.upsertPlaybook({
+      id: existing.id,
+      pluginId: typeof req.body?.pluginId === "string" ? req.body.pluginId : existing.pluginId,
+      title: typeof req.body?.title === "string" ? req.body.title : existing.title,
+      symptom: typeof nextSymptom === "string" ? nextSymptom : existing.symptom,
+      guidance: typeof nextGuidance === "string" ? nextGuidance : existing.guidance,
+      enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : existing.enabled,
+    });
+    res.json({ ok: true, playbook, playbooks: store.listPlaybooks() });
+  });
+
+  app.delete("/api/evolution/personal/playbooks/:id", (req, res) => {
+    if (!store.deletePlaybook(req.params.id)) return fail(res, 404, "not_found", "手册不存在");
+    res.json({ ok: true, playbooks: store.listPlaybooks() });
+  });
+
+  app.post("/api/evolution/personal/dynamic-plugin", async (req, res) => {
+    const result = await personalEvolution.createDynamicPluginProposal({
+      pluginId: String(req.body?.pluginId ?? ""),
+      name: String(req.body?.name ?? ""),
+      description: String(req.body?.description ?? ""),
+      code: String(req.body?.code ?? ""),
+      autoApprove: Boolean(req.body?.autoApprove),
+    });
+    if (!result.ok) return fail(res, 400, "bad_dynamic_plugin", result.error ?? "创建动态插件失败");
+    res.json({ ...result, ok: true, plugins: runtime.pluginViews() });
+  });
+
+  app.post("/api/plugins/reload-dynamic", async (_req, res) => {
+    const reloaded = await runtime.plugins.reloadDynamicPlugins();
+    res.json({ ok: true, ...reloaded, plugins: runtime.pluginViews() });
   });
 
   // ------------------------------------------------- periodic profile questions

@@ -70,12 +70,19 @@ export interface NotifierOptions {
    * the token cache live in the Feishu service, not in the notifier.
    */
   feishu?: (chatId: string, text: string, options?: { replyTo?: string }) => Promise<void>;
+  /** Generic IM plugin delivery (dingtalk_app, wecom_app, telegram, slack_app, or dynamic plugins). */
+  pluginChannel?: (channel: string, message: OutboxMessage) => Promise<void>;
+  /** Fired whenever a message is delivered (e.g. for SSE & Electron native notification bell). */
+  onDelivered?: (message: OutboxMessage) => void;
 }
+
+const PLUGIN_DELIVERY_CHANNELS = new Set(["dingtalk_app", "wecom_app", "telegram", "slack_app"]);
 
 /**
  * Delivery dispatcher: `local` writes the in-app log, `webhook` POSTs the
  * message to the URL configured on the Monitor (Slack-style incoming
- * webhooks), `feishu` sends it through the configured app into a chat.
+ * webhooks), `feishu` sends it through the configured app into a chat, and
+ * IM channel plugins dispatch through `pluginChannel`.
  * Failures bubble up so the outbox retries.
  */
 export function createNotifier(options: NotifierOptions): Notifier {
@@ -89,10 +96,18 @@ export function createNotifier(options: NotifierOptions): Notifier {
         await options.feishu(message.target, `${message.title}\n${message.body}`, {
           ...(message.replyTo ? { replyTo: message.replyTo } : {}),
         });
+        options.onDelivered?.(message);
+        return;
+      }
+      if (PLUGIN_DELIVERY_CHANNELS.has(message.channel) || message.channel.startsWith("custom_")) {
+        if (!options.pluginChannel) throw new Error(`插件投递通道 ${message.channel} 不可用`);
+        await options.pluginChannel(message.channel, message);
+        options.onDelivered?.(message);
         return;
       }
       if (message.channel !== "webhook") {
         local.send(message);
+        options.onDelivered?.(message);
         return;
       }
       if (!message.target) throw new Error("webhook channel without a target URL");
@@ -110,10 +125,12 @@ export function createNotifier(options: NotifierOptions): Notifier {
           signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
         });
         if (!response.ok) throw new Error(`webhook HTTP ${response.status}`);
+        options.onDelivered?.(message);
         return;
       }
       // Real deliveries go through the SSRF guard, hop by hop.
       await safePostJson(message.target, payload);
+      options.onDelivered?.(message);
     },
   };
 }
@@ -135,6 +152,7 @@ interface OutboxRow {
   next_attempt_at: string | null;
   created_at: string;
   sent_at: string | null;
+  read_at: string | null;
 }
 
 function outboxFromRow(row: OutboxRow): OutboxRecord {
@@ -155,6 +173,7 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
     createdAt: row.created_at,
     sentAt: row.sent_at ?? undefined,
     nextAttemptAt: row.next_attempt_at ?? undefined,
+    readAt: row.read_at ?? undefined,
   };
 }
 
@@ -226,14 +245,19 @@ export function recordTaskResult(
   const now = options.now ?? new Date();
   const windowMs = options.windowMs ?? AGGREGATE_WINDOW_MS;
   const monitor = task.monitorId ? store.getMonitor(task.monitorId) : undefined;
-  const output = monitor?.output ?? DEFAULT_MONITOR_OUTPUT;
-  const title = monitor ? monitor.name : "任务结果";
+  const schedule = task.scheduleId ? store.getSchedule(task.scheduleId) : undefined;
+  const output = monitor?.output ?? schedule?.output ?? DEFAULT_MONITOR_OUTPUT;
+  const title = monitor ? monitor.name : schedule?.name ? schedule.name : "任务结果";
   const line = `- ${task.title}：${task.summary}`;
   const windowStart = new Date(now.getTime() - windowMs).toISOString();
   const requiresApproval = output.notify === "approval";
-  // The same Monitor output row carries either a URL or a chat id; the channel
-  // decides which one is the target.
-  const target = output.channel === "feishu" ? output.chatId : output.webhookUrl;
+  // The same Monitor/Schedule output row carries a URL, chatId, or IM target.
+  const target =
+    output.channel === "feishu"
+      ? output.chatId
+      : output.channel === "webhook"
+        ? output.webhookUrl
+        : output.target;
   // A Feishu task that came from a message can answer in that message's thread
   // instead of posting a loose message into the group.
   const replyTo = output.channel === "feishu" && /^om_/.test(task.externalId) ? task.externalId : undefined;
@@ -430,11 +454,43 @@ export function listOutbox(store: Store, limit = 20, status?: OutboxRecord["stat
   return rows.map(outboxFromRow);
 }
 
-export function outboxStats(store: Store): { draft: number; pendingApproval: number; sentLastHour: number } {
+export function outboxStats(store: Store): { draft: number; pendingApproval: number; sentLastHour: number; unread: number } {
   const anHourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
   return {
     draft: store.db.count("outbox", "status IN ('draft', 'sending')"),
     pendingApproval: store.db.count("outbox", "status = 'pending_approval'"),
     sentLastHour: store.db.count("outbox", "status = 'sent' AND sent_at >= ?", anHourAgo),
+    unread: store.db.count("outbox", "read_at IS NULL AND status IN ('sent', 'pending_approval', 'failed')"),
   };
+}
+
+export function listNotifications(store: Store, limit = 30): {
+  items: OutboxRecord[];
+  unreadCount: number;
+  pendingApprovalCount: number;
+} {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const rows = store.db.all<OutboxRow>(
+    "SELECT * FROM outbox WHERE status IN ('sent', 'pending_approval', 'failed', 'draft') ORDER BY created_at DESC LIMIT ?",
+    safeLimit,
+  );
+  return {
+    items: rows.map(outboxFromRow),
+    unreadCount: store.db.count("outbox", "read_at IS NULL AND status IN ('sent', 'pending_approval', 'failed')"),
+    pendingApprovalCount: store.db.count("outbox", "status = 'pending_approval'"),
+  };
+}
+
+export function markNotificationsRead(store: Store, ids?: string[]): number {
+  const at = nowIso();
+  if (ids?.length) {
+    let changed = 0;
+    store.db.transaction(() => {
+      for (const id of ids) {
+        changed += store.db.run("UPDATE outbox SET read_at = COALESCE(read_at, ?) WHERE id = ?", at, id).changes;
+      }
+    });
+    return changed;
+  }
+  return store.db.run("UPDATE outbox SET read_at = ? WHERE read_at IS NULL", at).changes;
 }

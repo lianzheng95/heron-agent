@@ -30,6 +30,7 @@ interface WorkbenchRow {
   instructions: string;
   skill_ids_json: string;
   chat_session_id: string | null;
+  workspace_dir: string | null;
   pinned: number;
   created_at: string;
   updated_at: string;
@@ -86,8 +87,26 @@ export class WorkbenchService {
     this.fileRoot = path.join(store.dir, "workbench-files");
   }
 
+  customSkillsAsWorkbenchSkills() {
+    return this.store
+      .listCustomSkills()
+      .filter((s) => s.enabled)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        icon: s.origin === "evolution" ? "🧬" : "✨",
+        description: s.summary,
+        prompt: s.instructions,
+        custom: true,
+      }));
+  }
+
   catalog(): WorkbenchCatalog {
-    return getWorkbenchCatalog();
+    const base = getWorkbenchCatalog();
+    return {
+      ...base,
+      skills: [...this.customSkillsAsWorkbenchSkills(), ...base.skills],
+    };
   }
 
   list(): WorkbenchSummary[] {
@@ -152,7 +171,9 @@ export class WorkbenchService {
       const existing = this.store.getChatSession(workbench.chatSessionId);
       if (existing) return existing;
     }
-    const session = this.store.createChatSession(workbench.name);
+    const session = this.store.createChatSession(workbench.name, {
+      workspaceDir: workbench.workspaceDir,
+    });
     this.store.db.run(
       "UPDATE workbenches SET chat_session_id = ?, updated_at = ? WHERE id = ?",
       session.id,
@@ -175,8 +196,18 @@ export class WorkbenchService {
         workbench: detail.workbench,
         scenario: detail.scenario,
         skillIds: detail.workbench.skillIds,
+        extraSkills: this.customSkillsAsWorkbenchSkills(),
       }),
     };
+  }
+
+  private resolveAllowedSkillIds(input: unknown, fallback: string[]): string[] {
+    const customIds = new Set(this.customSkillsAsWorkbenchSkills().map((s) => s.id));
+    if (!Array.isArray(input)) return fallback;
+    const builtins = normalizeSkillIds(input, []);
+    const customs = input.map((v) => String(v)).filter((id) => customIds.has(id));
+    const merged = [...new Set([...customs, ...builtins])].slice(0, 12);
+    return merged;
   }
 
   create(input: CreateWorkbenchInput): Workbench {
@@ -186,20 +217,22 @@ export class WorkbenchService {
     if (count >= MAX_WORKBENCHES) throw new Error(`最多创建 ${MAX_WORKBENCHES} 个工作台`);
     const name = cleanText(input.name, 80) || scenario.name;
     const instructions = cleanText(input.instructions, MAX_INSTRUCTIONS) || scenario.instructions;
-    const skillIds = normalizeSkillIds(input.skillIds, scenario.skillIds);
+    const skillIds = this.resolveAllowedSkillIds(input.skillIds, scenario.skillIds);
+    const workspaceDir = cleanText(input.workspaceDir, 500) || undefined;
     const id = uid("wb");
     const now = nowIso();
-    const session = this.store.createChatSession(name);
+    const session = this.store.createChatSession(name, { workspaceDir });
     try {
       this.store.db.run(
-        `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, chat_session_id, pinned, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, chat_session_id, workspace_dir, pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         id,
         name,
         scenario.id,
         instructions,
         JSON.stringify(skillIds),
         session.id,
+        session.workspaceDir ?? workspaceDir ?? null,
         now,
         now,
       );
@@ -214,7 +247,7 @@ export class WorkbenchService {
 
   update(
     id: string,
-    patch: { name?: unknown; instructions?: unknown; skillIds?: unknown; pinned?: unknown },
+    patch: { name?: unknown; instructions?: unknown; skillIds?: unknown; pinned?: unknown; workspaceDir?: unknown },
   ): Workbench {
     const current = this.get(id);
     if (!current) throw new Error("工作台不存在");
@@ -227,13 +260,18 @@ export class WorkbenchService {
     const skillIds =
       patch.skillIds === undefined
         ? current.skillIds
-        : normalizeSkillIds(patch.skillIds, scenario?.skillIds ?? current.skillIds);
+        : this.resolveAllowedSkillIds(patch.skillIds, scenario?.skillIds ?? current.skillIds);
     const pinned = patch.pinned === undefined ? (current.pinned ? 1 : 0) : patch.pinned ? 1 : 0;
+    const workspaceDir =
+      patch.workspaceDir === undefined
+        ? (current.workspaceDir ?? null)
+        : (cleanText(patch.workspaceDir, 500) || null);
     this.store.db.run(
-      "UPDATE workbenches SET name = ?, instructions = ?, skill_ids_json = ?, pinned = ?, updated_at = ? WHERE id = ?",
+      "UPDATE workbenches SET name = ?, instructions = ?, skill_ids_json = ?, workspace_dir = ?, pinned = ?, updated_at = ? WHERE id = ?",
       name,
       instructions,
       JSON.stringify(skillIds),
+      workspaceDir,
       pinned,
       nowIso(),
       id,
@@ -242,6 +280,9 @@ export class WorkbenchService {
     if (!updated) throw new Error("工作台更新失败");
     if (updated.chatSessionId && updated.name !== current.name) {
       this.store.renameChatSession(updated.chatSessionId, updated.name);
+    }
+    if (updated.chatSessionId && workspaceDir) {
+      this.store.setChatSessionWorkspace(updated.chatSessionId, workspaceDir);
     }
     return updated;
   }
@@ -256,6 +297,7 @@ export class WorkbenchService {
       name: `${source.name} 副本`.slice(0, 80),
       instructions: source.instructions,
       skillIds: source.skillIds,
+      workspaceDir: source.workspaceDir,
     });
   }
 
@@ -456,6 +498,9 @@ export class WorkbenchService {
 
   private mapWorkbench(row: WorkbenchRow): Workbench {
     const scenario = findScenario(row.scenario_id);
+    const sessionWorkspace = row.chat_session_id
+      ? this.store.getChatSession(row.chat_session_id)?.workspaceDir
+      : undefined;
     return {
       id: row.id,
       name: row.name,
@@ -466,6 +511,7 @@ export class WorkbenchService {
       instructions: row.instructions,
       skillIds: parseIds(row.skill_ids_json),
       chatSessionId: row.chat_session_id ?? undefined,
+      workspaceDir: row.workspace_dir || sessionWorkspace,
       pinned: Boolean(row.pinned),
       createdAt: row.created_at,
       updatedAt: row.updated_at,

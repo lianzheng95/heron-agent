@@ -5,6 +5,8 @@ import type { Store } from "../store.js";
 import { findArtifactKind, findScenario, normalizeSkillIds } from "../workbench/catalog.js";
 import { buildWorkbenchInstruction } from "../workbench/prompt.js";
 import { WorkbenchService } from "../workbench/service.js";
+import { recordMemoryItem } from "../memory-rsi.js";
+import { validateWorkspaceDir } from "../workspace.js";
 import type { WorkbenchArtifactKind } from "../workbench/types.js";
 
 const MAX_PROMPT = 8_000;
@@ -45,12 +47,19 @@ export function registerWorkbenchRoutes(
     const name = clean(req.body?.name, 80);
     const instructions = clean(req.body?.instructions, 8_000);
     const skillIds = req.body?.skillIds;
+    let workspaceDir: string | undefined;
+    if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+      const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      workspaceDir = check.path;
+    }
     try {
       const workbench = workbenches.create({
         scenarioId,
         name: name || undefined,
         instructions: instructions || undefined,
         skillIds: Array.isArray(skillIds) ? skillIds.map(String) : undefined,
+        workspaceDir,
       });
       res.status(201).json({ ok: true, workbench });
     } catch (error) {
@@ -70,6 +79,15 @@ export function registerWorkbenchRoutes(
     if (req.body?.instructions !== undefined) patch.instructions = req.body.instructions;
     if (req.body?.skillIds !== undefined) patch.skillIds = req.body.skillIds;
     if (req.body?.pinned !== undefined) patch.pinned = Boolean(req.body.pinned);
+    if (req.body?.workspaceDir !== undefined) {
+      if (req.body.workspaceDir === null || req.body.workspaceDir === "") {
+        patch.workspaceDir = "";
+      } else {
+        const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+        if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+        patch.workspaceDir = check.path;
+      }
+    }
     if (!Object.keys(patch).length) return fail(res, 400, "bad_request", "没有需要更新的字段");
     try {
       const workbench = workbenches.update(req.params.id, patch);
@@ -112,13 +130,23 @@ export function registerWorkbenchRoutes(
     if (workbenches.activeRunCount(workbench.id) >= 5) {
       return fail(res, 429, "too_many_runs", "这个工作台同时最多运行 5 个任务，请等待或取消一个");
     }
-    const skillIds = normalizeSkillIds(req.body?.skillIds, workbench.skillIds);
-    const instruction = buildWorkbenchInstruction({ workbench, scenario, prompt, skillIds });
+    const extraSkills = workbenches.customSkillsAsWorkbenchSkills();
+    const rawSkillIds = Array.isArray(req.body?.skillIds) ? req.body.skillIds.map(String) : workbench.skillIds;
+    const customSet = new Set(extraSkills.map((s) => s.id));
+    const skillIds = [
+      ...rawSkillIds.filter((id: string) => customSet.has(id)),
+      ...normalizeSkillIds(rawSkillIds, []),
+    ];
+    for (const sid of skillIds) {
+      if (customSet.has(sid)) store.incrementSkillUsage(sid);
+    }
+    const instruction = buildWorkbenchInstruction({ workbench, scenario, prompt, skillIds, extraSkills });
     try {
       const task = store.createManualTask({
         instruction,
         title: `${scenario.name} · ${prompt.replace(/\s+/g, " ").slice(0, 40)}`,
         triggerKind: "manual",
+        workspaceDir: workbench.workspaceDir,
         provenanceTags: ["workbench", workbench.id, scenario.id],
       });
       const run = workbenches.createRun(workbench.id, { prompt, skillIds, taskId: task.id });
@@ -185,6 +213,20 @@ export function registerWorkbenchRoutes(
         spec,
         source: "manual",
       });
+      try {
+        recordMemoryItem(store, {
+          content: `用户在工作台「${workbench.name}」沉淀了高质量交付产物《${artifact.name}》（格式：${artifact.kind}）`,
+          dimension: "output",
+          layer: "episodic",
+          sourceKind: "artifact_saved",
+          originChatSessionId: workbench.chatSessionId,
+          provenanceTags: ["workbench", workbench.id, `artifact:${artifact.kind}`],
+          salience: 0.8,
+          confidence: 0.82,
+        });
+      } catch {
+        // non-fatal implicit feedback
+      }
       res.status(201).json({ ok: true, artifact });
     } catch (error) {
       fail(res, 400, "artifact_failed", error instanceof Error ? error.message : String(error));

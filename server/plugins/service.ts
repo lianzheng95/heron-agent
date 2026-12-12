@@ -6,6 +6,9 @@
  * belongs to this task?". Because state is read from config.json on every call,
  * toggling a plugin takes effect on the next scheduler tick without a restart.
  */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Source, SourceItem, SourceType } from "../types.js";
 import type { Store } from "../store.js";
 import type {
@@ -37,13 +40,70 @@ function present(value: unknown): boolean {
 
 export class PluginService {
   readonly store: Store;
-  private readonly manifests: PluginManifest[];
-  private readonly byId: Map<string, PluginManifest>;
+  private readonly builtinManifests: PluginManifest[];
+  private manifests: PluginManifest[];
+  private byId: Map<string, PluginManifest>;
 
   constructor(store: Store, manifests: PluginManifest[]) {
     this.store = store;
-    this.manifests = manifests;
+    this.builtinManifests = manifests;
+    this.manifests = [...manifests];
     this.byId = new Map(manifests.map((manifest) => [manifest.id, manifest]));
+  }
+
+  /** Hot-load user-space dynamic plugins from `<store.dir>/custom-plugins/*.mjs`. */
+  async reloadDynamicPlugins(): Promise<{ loaded: string[]; errors: Array<{ file: string; error: string }> }> {
+    const dir = path.join(this.store.systemDir, "custom-plugins");
+    const loaded: string[] = [];
+    const errors: Array<{ file: string; error: string }> = [];
+    const dynamicManifests: PluginManifest[] = [];
+    const builtinIds = new Set(this.builtinManifests.map((m) => m.id));
+
+    if (fs.existsSync(dir)) {
+      const files = fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith(".mjs") || f.endsWith(".js"))
+        .sort();
+      for (const file of files) {
+        const fullPath = path.join(dir, file);
+        try {
+          const stat = fs.statSync(fullPath);
+          const url = `${pathToFileURL(fullPath).href}?v=${Math.trunc(stat.mtimeMs)}`;
+          const mod = (await import(url)) as { default?: PluginManifest; plugin?: PluginManifest };
+          const manifest = mod.default ?? mod.plugin;
+          if (!manifest || typeof manifest.id !== "string" || typeof manifest.name !== "string" || !Array.isArray(manifest.tools)) {
+            errors.push({ file, error: "缺少合法的 PluginManifest 导出（需包含 id、name、tools）" });
+            continue;
+          }
+          if (builtinIds.has(manifest.id)) {
+            errors.push({ file, error: `插件 ID "${manifest.id}" 与内置插件冲突` });
+            continue;
+          }
+          dynamicManifests.push({
+            ...manifest,
+            dynamic: true,
+            fields: Array.isArray(manifest.fields) ? manifest.fields : [],
+            tools: manifest.tools.map((tool) => ({
+              ...tool,
+              label: tool.label || tool.name,
+              description: tool.description || tool.name,
+              risk: tool.risk || "read",
+              parameters:
+                tool.parameters && typeof tool.parameters === "object"
+                  ? tool.parameters
+                  : { type: "object", properties: {} },
+            })),
+          });
+          loaded.push(manifest.id);
+        } catch (error) {
+          errors.push({ file, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+
+    this.manifests = [...this.builtinManifests, ...dynamicManifests];
+    this.byId = new Map(this.manifests.map((m) => [m.id, m]));
+    return { loaded, errors };
   }
 
   all(): PluginManifest[] {
@@ -156,32 +216,52 @@ export class PluginService {
     toolNames: string[],
     options: { explicitTools?: boolean } = {},
   ): string[] {
-    const ids = new Set<string>();
-    const sourcePlugin = pluginForSourceType(sourceType);
+    const ids = new Set<string>(["core"]);
+    const sourcePlugin = this.sourcePluginFor(sourceType);
     if (sourcePlugin && this.enabled(sourcePlugin.id)) ids.add(sourcePlugin.id);
     if (options.explicitTools) {
       for (const name of toolNames) {
         const owner = this.toolOwner(name);
-        if (owner && owner.workerInstructions && this.enabled(owner.id)) ids.add(owner.id);
+        if (owner && this.enabled(owner.id)) ids.add(owner.id);
       }
     }
-    return [...ids]
-      .map((id) => this.byId.get(id)?.workerInstructions)
-      .filter((text): text is string => Boolean(text?.trim()));
+    const fragments: string[] = [];
+    for (const id of ids) {
+      const manifest = this.byId.get(id);
+      if (manifest?.workerInstructions?.trim()) {
+        fragments.push(manifest.workerInstructions.trim());
+      }
+      const playbooks = this.store.listPlaybooks(id).filter((p) => p.enabled);
+      if (playbooks.length) {
+        fragments.push(
+          `【自进化工具避坑手册 · ${manifest?.name ?? id}】\n` +
+            playbooks.map((p) => `- 症状：${p.symptom} → 应对：${p.guidance}`).join("\n"),
+        );
+      }
+    }
+    return fragments;
   }
 
   chatHints(): string[] {
-    return this.manifests
+    const hints = this.manifests
       .filter((manifest) => this.enabled(manifest.id) && manifest.chatHint?.trim())
       .map((manifest) => `- ${manifest.name}：${manifest.chatHint!.trim()}`);
+    const activePlaybooks = this.store.listPlaybooks().filter((p) => p.enabled && this.enabled(p.pluginId)).slice(0, 6);
+    for (const pb of activePlaybooks) {
+      hints.push(`- [经验手册/${pb.pluginId}] ${pb.title}：${pb.guidance}`);
+    }
+    return hints;
   }
 
   sourcePluginFor(type: SourceType): PluginManifest | undefined {
-    return pluginForSourceType(type);
+    return (
+      this.manifests.find((manifest) => manifest.source?.types.includes(type)) ??
+      pluginForSourceType(type)
+    );
   }
 
   sourceEnabled(type: SourceType): boolean {
-    const plugin = pluginForSourceType(type);
+    const plugin = this.sourcePluginFor(type);
     // The synthetic demo source has no plugin by design.
     if (!plugin) return type === "demo";
     return this.enabled(plugin.id);
@@ -193,11 +273,69 @@ export class PluginService {
       const { demoItems } = await import("../sources.js");
       return demoItems();
     }
-    const plugin = pluginForSourceType(source.type);
+    const plugin = this.sourcePluginFor(source.type);
     if (!plugin) throw new Error(`没有插件提供 source 类型 ${source.type}`);
     if (!this.enabled(plugin.id)) throw new Error(`插件「${plugin.name}」已停用`);
     if (!plugin.source?.fetch) return [];
     return plugin.source.fetch({ source, config: this.config(plugin.id), store: this.store });
+  }
+
+  /** Deliver an outbound notification or automation result through an enabled channel plugin. */
+  async deliverChannel(
+    channel: string,
+    message: { target?: string; title: string; body: string; replyTo?: string },
+  ): Promise<void> {
+    const manifest = this.byId.get(channel);
+    if (!manifest) throw new Error(`未知投递通道插件：${channel}`);
+    if (!this.enabled(channel)) throw new Error(`投递插件「${manifest.name}」已停用`);
+    const ctx = this.toolContext(channel);
+    if (manifest.deliver) {
+      await manifest.deliver(ctx, message);
+      return;
+    }
+    const fullText = `${message.title}\n${message.body}`.trim();
+    if (channel === "telegram") {
+      const res = await this.executeTool("telegram_send_message", ctx, {
+        ...(message.target ? { chatId: message.target } : {}),
+        text: fullText,
+      });
+      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
+      return;
+    }
+    if (channel === "slack_app") {
+      const res = await this.executeTool("slack_post_message", ctx, {
+        ...(message.target ? { channelId: message.target } : {}),
+        ...(message.replyTo ? { threadTs: message.replyTo } : {}),
+        text: fullText,
+      });
+      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
+      return;
+    }
+    if (channel === "dingtalk_app") {
+      const res = await this.executeTool("dingtalk_send", ctx, {
+        title: message.title,
+        text: fullText,
+        ...(message.target && /^https?:\/\//i.test(message.target) ? { webhookUrl: message.target } : {}),
+      });
+      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
+      return;
+    }
+    if (channel === "wecom_app") {
+      const cfg = this.config("wecom_app");
+      const hasAppCreds = Boolean(cfg.corpId && (cfg.corpSecret || process.env.WECOM_CORP_SECRET) && cfg.agentId);
+      const res = hasAppCreds
+        ? await this.executeTool("wecom_send_message", ctx, {
+            ...(message.target ? { toUser: message.target } : {}),
+            content: fullText,
+          })
+        : await this.executeTool("wecom_robot_send", ctx, {
+            ...(message.target && /^https?:\/\//i.test(message.target) ? { webhookUrl: message.target } : {}),
+            content: fullText,
+          });
+      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
+      return;
+    }
+    throw new Error(`插件「${manifest.name}」未实现主动消息投递`);
   }
 
   async executeTool(name: string, context: PluginToolContext, args: Record<string, unknown>): Promise<ToolExecutionResult> {
@@ -217,11 +355,36 @@ export class PluginService {
     }
     if (!found.tool.execute) return { content: [{ type: "text", text: `工具 ${name} 未实现` }], isError: true };
     try {
-      const result = await found.tool.execute(
+      const rawResult: unknown = await found.tool.execute(
         { ...context, pluginId: found.manifest.id, config: this.config(found.manifest.id) },
         args,
       );
-      return { content: result.content, isError: Boolean(result.isError) };
+      if (typeof rawResult === "string") {
+        return { content: [{ type: "text", text: rawResult }], isError: false };
+      }
+      if (rawResult && typeof rawResult === "object") {
+        const obj = rawResult as { content?: unknown; output?: unknown; text?: unknown; isError?: unknown };
+        if (Array.isArray(obj.content)) {
+          return {
+            content: obj.content.map((item: any) => ({
+              type: "text" as const,
+              text: typeof item?.text === "string" ? item.text : JSON.stringify(item ?? ""),
+            })),
+            isError: Boolean(obj.isError),
+          };
+        }
+        if (obj.output !== undefined) {
+          return {
+            content: [{ type: "text", text: typeof obj.output === "string" ? obj.output : JSON.stringify(obj.output, null, 2) }],
+            isError: Boolean(obj.isError),
+          };
+        }
+        if (typeof obj.text === "string") {
+          return { content: [{ type: "text", text: obj.text }], isError: Boolean(obj.isError) };
+        }
+        return { content: [{ type: "text", text: JSON.stringify(rawResult, null, 2) }], isError: Boolean(obj.isError) };
+      }
+      return { content: [{ type: "text", text: String(rawResult ?? "") }], isError: false };
     } catch (error) {
       return {
         content: [{ type: "text", text: `工具执行失败：${error instanceof Error ? error.message : String(error)}` }],
@@ -252,6 +415,7 @@ export class PluginService {
         setupHint: manifest.setupHint,
         defaultEnabled: manifest.defaultEnabled,
         locked: Boolean(manifest.locked),
+        dynamic: Boolean(manifest.dynamic),
         enabled,
         configured,
         canTest: Boolean(manifest.test) || manifest.id === "feishu",

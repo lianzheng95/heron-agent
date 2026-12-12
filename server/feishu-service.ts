@@ -14,6 +14,7 @@ import { FeishuClient, FeishuUnavailable, messageToItem, type FeishuMessage } fr
 import { bindingOf, displayNameFor } from "./identity.js";
 import { FeishuWatcher } from "./feishu-watch.js";
 import { FeishuWsClient, type FeishuWsOptions, type FeishuWsTransport } from "./feishu-ws.js";
+import { recordActivity } from "./activity-journal.js";
 import { log } from "./logger.js";
 
 /** Stable id so a restart adopts the same inbox instead of creating duplicates. */
@@ -260,6 +261,18 @@ export class FeishuService {
         ingest: (sourceId, items) => {
           const result = this.ingest(sourceId, items);
           this.store.recordSourcePoll(sourceId, { at: new Date().toISOString() });
+          for (const item of items) {
+            recordActivity(this.store, {
+              kind: "feishu_chat",
+              source: "飞书消息",
+              title: item.title || "收到飞书新消息",
+              summary: item.abstract?.slice(0, 180),
+              targetRef: item.externalId,
+              url: item.url || undefined,
+              dedupeKey: `feishu_msg:${item.externalId}`,
+              occurredAt: item.publishedAt,
+            });
+          }
           return result;
         },
         onPoll: (result) => {

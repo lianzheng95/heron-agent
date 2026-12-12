@@ -1,10 +1,11 @@
 import type express from "express";
-import type { Store } from "../store.js";
+import { nowIso, uid, type Store } from "../store.js";
 import type { Runtime } from "../runtime.js";
-import type { AppSettings, ScheduleFrequency, Task } from "../types.js";
+import type { AppSettings, ChatEntityRef, ScheduleFrequency, Task } from "../types.js";
 import { appendHistoryJournal } from "../memory.js";
 import { assertPublicUrlSyntax } from "../net.js";
 import { parseTimeOfDay } from "../schedules.js";
+import { validateWorkspaceDir } from "../workspace.js";
 import { WorkbenchService } from "../workbench/service.js";
 
 const MAX_CHAT_MESSAGE_CHARS = 32_000;
@@ -42,6 +43,61 @@ export function registerChatTaskRoutes(
   });
 
   // ------------------------------------------------------- one-off and scheduled work
+
+  /** Paginated task query so the frontend is no longer capped at 200 items in memory. */
+  app.get("/api/tasks", (req, res) => {
+    const monitorId = typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
+    const scheduleId = typeof req.query.scheduleId === "string" && req.query.scheduleId.trim() ? req.query.scheduleId.trim() : undefined;
+    const status = typeof req.query.status === "string" && req.query.status.trim() ? req.query.status.trim() : undefined;
+    const triggerKind = typeof req.query.triggerKind === "string" && req.query.triggerKind.trim() ? req.query.triggerKind.trim() : undefined;
+    const bookmarked =
+      req.query.bookmarked === "1" || req.query.bookmarked === "true"
+        ? true
+        : req.query.bookmarked === "0" || req.query.bookmarked === "false"
+          ? false
+          : undefined;
+    const q = typeof req.query.q === "string" ? req.query.q : undefined;
+    const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const page = store.queryTasks({ monitorId, scheduleId, status, bookmarked, triggerKind, q, limit, offset });
+    res.json({ ok: true, tasks: page.tasks, total: page.total, limit, offset });
+  });
+
+  app.get("/api/tasks/:id", (req, res) => {
+    const task = store.getTask(req.params.id);
+    if (!task) return fail(res, 404, "not_found", "任务不存在");
+    const runRows = store.db.all<{
+      id: string;
+      task_id: string;
+      status: string;
+      provider: string | null;
+      model: string | null;
+      steps: number;
+      input_tokens: number;
+      output_tokens: number;
+      cost_usd: number;
+      error: string | null;
+      trace_path: string | null;
+      started_at: string;
+      ended_at: string | null;
+    }>("SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 20", task.id);
+    const runs = runRows.map((row) => ({
+      id: row.id,
+      taskId: row.task_id,
+      status: row.status,
+      provider: row.provider ?? undefined,
+      model: row.model ?? undefined,
+      steps: row.steps,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      costUsd: row.cost_usd,
+      error: row.error ?? undefined,
+      tracePath: row.trace_path ?? undefined,
+      startedAt: row.started_at,
+      endedAt: row.ended_at ?? undefined,
+    }));
+    res.json({ ok: true, task, runs });
+  });
 
   /** Queue one piece of work with its own instruction, without creating a Monitor. */
   app.post("/api/tasks", (req, res) => {
@@ -90,8 +146,17 @@ export function registerChatTaskRoutes(
 
   app.post("/api/schedules", (req, res) => {
     const instruction = typeof req.body?.instruction === "string" ? req.body.instruction : "";
+    let workspaceDir: string | undefined;
+    if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+      const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      workspaceDir = check.path;
+      store.rememberWorkspace(workspaceDir);
+    }
     try {
       const schedule = store.addSchedule({
+        name: typeof req.body?.name === "string" ? req.body.name : undefined,
+        group: typeof req.body?.group === "string" ? req.body.group : undefined,
         instruction,
         timeOfDay: String(req.body?.timeOfDay ?? req.body?.time ?? ""),
         frequency: String(req.body?.frequency ?? "daily") as ScheduleFrequency,
@@ -99,12 +164,15 @@ export function registerChatTaskRoutes(
           req.body?.weekday === undefined || req.body?.weekday === null || req.body?.weekday === ""
             ? undefined
             : Number(req.body.weekday),
+        tools: Array.isArray(req.body?.tools) ? req.body.tools.map(String) : undefined,
+        output: req.body?.output,
+        workspaceDir,
         originType: "manual",
       });
       try {
         appendHistoryJournal(store, {
           kind: "schedule_created",
-          title: `手动创建定时计划：${schedule.instruction.slice(0, 80)}`,
+          title: `手动创建定时计划：${(schedule.name || schedule.instruction).slice(0, 80)}`,
           detail: `${schedule.timeOfDay} (${schedule.frequency})`,
           scheduleId: schedule.id,
           provenanceTags: schedule.provenanceTags,
@@ -119,10 +187,37 @@ export function registerChatTaskRoutes(
   });
 
   app.patch("/api/schedules/:id", (req, res) => {
-    if (typeof req.body?.enabled !== "boolean") return fail(res, 400, "bad_request", "需要 enabled");
-    const schedule = store.setScheduleEnabled(req.params.id, req.body.enabled);
-    if (!schedule) return fail(res, 404, "not_found", "没有这个计划");
-    res.json({ ok: true, schedule });
+    const current = store.getSchedule(req.params.id);
+    if (!current) return fail(res, 404, "not_found", "没有这个计划");
+    const body = req.body ?? {};
+    let workspaceDir: string | null | undefined;
+    if (body.workspaceDir !== undefined) {
+      if (body.workspaceDir === null || body.workspaceDir === "") {
+        workspaceDir = null;
+      } else {
+        const check = validateWorkspaceDir(body.workspaceDir, Boolean(body.createWorkspace));
+        if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+        workspaceDir = check.path;
+        store.rememberWorkspace(workspaceDir);
+      }
+    }
+    try {
+      const schedule = store.updateSchedule(req.params.id, {
+        name: typeof body.name === "string" ? body.name : undefined,
+        group: typeof body.group === "string" ? body.group : undefined,
+        instruction: typeof body.instruction === "string" ? body.instruction : undefined,
+        timeOfDay: typeof body.timeOfDay === "string" ? body.timeOfDay : undefined,
+        frequency: typeof body.frequency === "string" ? (body.frequency as ScheduleFrequency) : undefined,
+        weekday: body.weekday === null ? null : body.weekday !== undefined ? Number(body.weekday) : undefined,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined,
+        output: body.output,
+        workspaceDir,
+      });
+      res.json({ ok: true, schedule });
+    } catch (error) {
+      fail(res, 400, "schedule_update_failed", error instanceof Error ? error.message : String(error));
+    }
   });
 
   app.delete("/api/schedules/:id", (req, res) => {
@@ -201,7 +296,15 @@ export function registerChatTaskRoutes(
 
   app.post("/api/chat/sessions", (req, res) => {
     const title = typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim().slice(0, 60) : "新对话";
-    res.json({ ok: true, session: store.createChatSession(title) });
+    const automationId = typeof req.body?.automationId === "string" && req.body.automationId.trim() ? req.body.automationId.trim() : undefined;
+    let workspaceDir: string | undefined;
+    if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+      const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      workspaceDir = check.path;
+      store.rememberWorkspace(workspaceDir);
+    }
+    res.json({ ok: true, session: store.createChatSession(title, { workspaceDir, automationId }) });
   });
 
   app.patch("/api/chat/sessions/:id", (req, res) => {
@@ -209,9 +312,17 @@ export function registerChatTaskRoutes(
     if (!session) return fail(res, 404, "session_not_found", "对话不存在");
     const hasPinned = typeof req.body?.pinned === "boolean";
     const hasTitle = typeof req.body?.title === "string";
-    if (!hasPinned && !hasTitle) return fail(res, 400, "bad_request", "需要 pinned 或 title");
+    const hasWorkspace = typeof req.body?.workspaceDir === "string";
+    if (!hasPinned && !hasTitle && !hasWorkspace) {
+      return fail(res, 400, "bad_request", "需要 pinned、title 或 workspaceDir");
+    }
     if (hasTitle && !req.body.title.replace(/\s+/g, " ").trim()) {
       return fail(res, 400, "bad_title", "对话标题不能为空");
+    }
+    if (hasWorkspace) {
+      const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
+      if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      session = store.setChatSessionWorkspace(req.params.id, check.path) ?? session;
     }
     if (hasPinned) session = store.setChatSessionPinned(req.params.id, req.body.pinned) ?? session;
     if (hasTitle) session = store.renameChatSession(req.params.id, req.body.title) ?? session;
@@ -227,6 +338,70 @@ export function registerChatTaskRoutes(
   app.get("/api/chat/sessions/:id/messages", (req, res) => {
     if (!store.getChatSession(req.params.id)) return fail(res, 404, "session_not_found", "对话不存在");
     res.json({ ok: true, messages: store.listChat(200, req.params.id) });
+  });
+
+  /**
+   * Branch a conversation at any message. The new session copies every message
+   * up to and including `messageId`, so the user can continue from that point
+   * without touching the original history.
+   */
+  app.post("/api/chat/sessions/:id/fork", (req, res) => {
+    const messageId = typeof req.body?.messageId === "string" ? req.body.messageId.trim() : "";
+    if (!messageId) return fail(res, 400, "bad_request", "需要 messageId");
+    const title = typeof req.body?.title === "string" ? req.body.title : undefined;
+    const result = store.forkChatSession(req.params.id, messageId, title ? { title } : undefined);
+    if (!result) return fail(res, 404, "message_not_found", "源对话或消息不存在");
+    runtime.events.emit("chat_updated", { sessionId: result.session.id });
+    res.json({ ok: true, session: result.session, messages: result.messages });
+  });
+
+  app.post("/api/chat/messages/:id/bookmark", (req, res) => {
+    const value = req.body?.bookmarked !== false;
+    const updated = store.setChatMessageBookmarked(req.params.id, value);
+    if (!updated) return fail(res, 404, "message_not_found", "对话消息不存在");
+    runtime.events.emit("chat_updated", { sessionId: updated.sessionId, messageId: updated.id });
+    res.json({ ok: true, message: updated });
+  });
+
+  app.get("/api/bookmarks", (_req, res) => {
+    const messages = store.listBookmarkedChatMessages(200);
+    const tasks = store.queryTasks({ bookmarked: true, limit: 200 }).tasks;
+    res.json({ ok: true, messages, tasks });
+  });
+
+  /** Persist a zero-token local slash command Q&A so it never vanishes on refresh or next chat turn. */
+  app.post("/api/chat/sessions/:id/slash", (req, res) => {
+    const command = typeof req.body?.command === "string" ? req.body.command.trim().slice(0, 200) : "";
+    const reply = typeof req.body?.reply === "string" ? req.body.reply.trim().slice(0, 8_000) : "";
+    if (!command || !reply) return fail(res, 400, "bad_request", "需要 command 与 reply");
+    let session = req.params.id && req.params.id !== "current" ? store.getChatSession(req.params.id) : undefined;
+    if (!session) {
+      let wsDir: string | undefined;
+      if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+        const check = validateWorkspaceDir(req.body.workspaceDir, false);
+        if (check.ok) wsDir = check.path;
+      }
+      session = store.latestChatSession() ?? store.createChatSession("新对话", { workspaceDir: wsDir });
+    }
+    const userMsg = {
+      id: uid("msg"),
+      sessionId: session.id,
+      role: "user" as const,
+      text: command,
+      createdAt: nowIso(),
+      context: { localSlash: true } as any,
+    };
+    const assistantMsg = {
+      id: uid("msg"),
+      sessionId: session.id,
+      role: "assistant" as const,
+      text: reply,
+      createdAt: nowIso(),
+      context: { localSlash: true } as any,
+    };
+    store.addChat(userMsg);
+    store.addChat(assistantMsg);
+    res.json({ ok: true, sessionId: session.id, messages: [userMsg, assistantMsg] });
   });
 
   app.post("/api/chat", async (req, res) => {
@@ -259,11 +434,36 @@ export function registerChatTaskRoutes(
       clearInterval(keepAlive);
     });
 
+    let workspaceOverride: string | undefined;
+    if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+      const check = validateWorkspaceDir(req.body.workspaceDir, false);
+      if (check.ok) workspaceOverride = check.path;
+    }
+    const references: ChatEntityRef[] | undefined = Array.isArray(req.body?.references)
+      ? req.body.references
+          .filter(
+            (r: any) =>
+              r &&
+              typeof r.id === "string" &&
+              typeof r.label === "string" &&
+              ["session", "monitor", "schedule", "source", "task", "skill", "workbench", "file"].includes(String(r.kind)),
+          )
+          .slice(0, 12)
+          .map((r: any) => ({
+            kind: r.kind as ChatEntityRef["kind"],
+            id: String(r.id),
+            label: String(r.label).slice(0, 80),
+          }))
+      : undefined;
+
     try {
       const sessionId =
         workbenchChat?.sessionId ??
         (typeof req.body?.sessionId === "string" ? req.body.sessionId : undefined);
-      await runtime.chat(message, emit, sessionId, workbenchChat?.context);
+      await runtime.chat(message, emit, sessionId, workbenchChat?.context, {
+        workspaceDir: workspaceOverride,
+        references,
+      });
     } catch (error) {
       emit({ type: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {

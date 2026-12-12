@@ -29,7 +29,7 @@
  * `research`, `experiment`) so tests can exercise the git and state machine
  * without a model or the network.
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
@@ -85,6 +85,28 @@ export interface EvolutionProposal {
   conflicts?: string[];
 }
 
+export interface RadarPaperItem {
+  id: string;
+  title: string;
+  url: string;
+  source: "arxiv" | "huggingface" | "web";
+  abstract: string;
+  fitScore: number;
+  targetModule: string;
+  discoveredAt: string;
+}
+
+export interface EvolutionBuildStatus {
+  running: boolean;
+  mode?: "web_server" | "desktop_pack";
+  startedAt?: string;
+  finishedAt?: string;
+  ok?: boolean;
+  exitCode?: number | null;
+  artifactPath?: string;
+  log: string;
+}
+
 export interface EvolutionStatus {
   enabled: boolean;
   running: boolean;
@@ -96,6 +118,9 @@ export interface EvolutionStatus {
   repo: string;
   branch?: string;
   worktrees: number;
+  radarCount?: number;
+  commitCount?: number;
+  build?: EvolutionBuildStatus;
 }
 
 /** The isolated workspace handed to an experiment (real or injected). */
@@ -142,7 +167,7 @@ const DEFAULT_INTERVAL_HOURS = 24;
 const DEFAULT_MAX_PROPOSALS = 10;
 const PRECONDITION_BLOCK_MS = 5 * 60_000;
 const KEEP_WORKTREES = 5;
-const MAX_EXPERIMENT_STEPS = 25;
+const MAX_EXPERIMENT_STEPS = 40;
 const MAX_EXPERIMENT_MS = 240_000;
 const MAX_STORED_DIFF_CHARS = 400_000;
 const MAX_PROPOSAL_FILES = 40;
@@ -152,7 +177,11 @@ const TYPECHECK_TIMEOUT_MS = 60_000;
 const BUILD_TIMEOUT_MS = 60_000;
 const TEST_TIMEOUT_MS = 90_000;
 
-const FALLBACK_ARXIV_QUERIES = ["self-improving agents", "self-refine language models", "training-free adaptation"];
+const FALLBACK_ARXIV_QUERIES = [
+  "self-evolving LLM agents harness memory context",
+  "training-free agent self-improvement tool learning",
+  "context engineering test-time compute agentic workflow",
+];
 
 const SKIP_TREE_ENTRIES = new Set([
   "node_modules",
@@ -841,7 +870,13 @@ function grepRepo(root: string, pattern: string, relative = ".", limit = 100): s
   return matches.length ? matches.join("\n") : "没有匹配结果";
 }
 
-function readRepoFile(root: string, relative: string, maxChars = 12_000): string {
+function readRepoFile(
+  root: string,
+  relative: string,
+  maxChars = 14_000,
+  startLine?: number,
+  endLine?: number,
+): string {
   const resolved = resolveInside(root, relative);
   if (!resolved.abs) return `无法读取：${resolved.error ?? "路径无效"}`;
   try {
@@ -850,10 +885,62 @@ function readRepoFile(root: string, relative: string, maxChars = 12_000): string
     const buffer = fs.readFileSync(resolved.abs);
     if (isProbablyBinary(buffer)) return "这是二进制文件，不能读取。";
     const text = buffer.toString("utf8");
-    const cap = Math.min(40_000, Math.max(1_000, Number(maxChars) || 12_000));
-    return text.length > cap ? `${text.slice(0, cap)}\n…（已截断）` : text;
+    const cap = Math.min(40_000, Math.max(1_000, Number(maxChars) || 14_000));
+    if (startLine !== undefined || endLine !== undefined) {
+      const lines = text.split(/\r?\n/);
+      const from = Math.max(1, Math.trunc(Number(startLine) || 1));
+      const to = Math.min(lines.length, Math.max(from, Math.trunc(Number(endLine) || from + 220)));
+      const sliced = lines
+        .slice(from - 1, to)
+        .map((line, idx) => `${from + idx}: ${line}`)
+        .join("\n");
+      const header = `文件 ${relative}（共 ${lines.length} 行，当前显示第 ${from}-${to} 行）：\n`;
+      return sliced.length > cap ? `${header}${sliced.slice(0, cap)}\n…（已截断）` : `${header}${sliced}`;
+    }
+    return text.length > cap ? `${text.slice(0, cap)}\n…（已截断，可传 startLine/endLine 分段读取）` : text;
   } catch (error) {
     return `无法读取：${errorMessage(error)}`;
+  }
+}
+
+function editRepoFile(
+  root: string,
+  relative: string,
+  target: string,
+  replacement: string,
+): { ok: boolean; text: string } {
+  const resolved = resolveInside(root, relative);
+  if (!resolved.abs) return { ok: false, text: `无法编辑：${resolved.error ?? "路径无效"}` };
+  if (!target) return { ok: false, text: "无法编辑：target 不能为空。" };
+  try {
+    if (!fs.existsSync(resolved.abs)) return { ok: false, text: `文件不存在：${relative}（新建文件请用 repo_write）` };
+    const raw = fs.readFileSync(resolved.abs, "utf8");
+    const normalizedRaw = raw.replace(/\r\n/g, "\n");
+    const normalizedTarget = target.replace(/\r\n/g, "\n");
+    const normalizedReplacement = replacement.replace(/\r\n/g, "\n");
+    const idx = normalizedRaw.indexOf(normalizedTarget);
+    if (idx === -1) {
+      return {
+        ok: false,
+        text: `未能在 ${relative} 中精确匹配到 target 片段。请先用 repo_read 读取最新内容确认缩进与上下文。`,
+      };
+    }
+    const secondIdx = normalizedRaw.indexOf(normalizedTarget, idx + normalizedTarget.length);
+    if (secondIdx !== -1) {
+      return {
+        ok: false,
+        text: `target 在 ${relative} 中出现了多次，请补充前后几行上下文使其唯一后再替换。`,
+      };
+    }
+    const next =
+      normalizedRaw.slice(0, idx) +
+      normalizedReplacement +
+      normalizedRaw.slice(idx + normalizedTarget.length);
+    if (next.length > 250_000) return { ok: false, text: "替换后文件超过 250000 字符上限。" };
+    fs.writeFileSync(resolved.abs, next, "utf8");
+    return { ok: true, text: `已精准修改 ${relative}（替换 ${normalizedTarget.length} -> ${normalizedReplacement.length} 字符）。` };
+  } catch (error) {
+    return { ok: false, text: `编辑失败：${errorMessage(error)}` };
   }
 }
 
@@ -920,51 +1007,173 @@ interface ResearchOutcome {
   fallback: boolean;
 }
 
-async function collectResearch(store: Store, queries: string[]): Promise<ResearchOutcome> {
+function scoreArchitecturalFit(title: string, text: string): { score: number; targetModule: string } {
+  const hay = `${title} ${text}`.toLowerCase();
+  let score = 45;
+  let targetModule = "server/core.ts · Worker 推理与执行策略";
+  if (/memory|episodic|semantic|consolidation|retrieval|forgetting|profile/.test(hay)) {
+    score += 26;
+    targetModule = "server/memory-rsi.ts · 四层记忆巩固与检索";
+  } else if (/context|compression|sliding window|token budget|prompt|kv|summary/.test(hay)) {
+    score += 24;
+    targetModule = "server/pi.ts · 多轮上下文压缩与编排";
+  } else if (/tool|reflection|retry|error recovery|self-healing|planning/.test(hay)) {
+    score += 23;
+    targetModule = "server/gateway.ts / server/task-worker.ts · 工具自愈与调度";
+  } else if (/self-evol|self-improv|agentic|harness|workflow|benchmark/.test(hay)) {
+    score += 25;
+    targetModule = "server/runtime.ts / server/evolution.ts · 双平面架构与自进化";
+  }
+  if (/training-free|inference-time|test-time|in-context|prompt/.test(hay)) score += 14;
+  if (/fine-tun|rlhf|grpo|lora|gradient|pretrain/.test(hay) && !/training-free/.test(hay)) score -= 18;
+  return { score: Math.max(10, Math.min(99, score)), targetModule };
+}
+
+async function fetchHuggingFaceDailyPapers(limit = 8): Promise<ResearchSnippet[]> {
+  try {
+    const { fetchWithSafeRedirects, readBoundedResponseText } = await import("./plugins/http-kit.js");
+    const { response } = await fetchWithSafeRedirects("https://huggingface.co/api/daily_papers?limit=15", {
+      timeoutMs: 12_000,
+      providerLabel: "HuggingFace Daily Papers",
+    });
+    if (!response.ok) return [];
+    const { text } = await readBoundedResponseText(response, 1_500_000);
+    const items = JSON.parse(text) as Array<{
+      paper?: { id?: string; title?: string; summary?: string };
+    }>;
+    const out: ResearchSnippet[] = [];
+    for (const entry of items) {
+      const id = entry.paper?.id?.trim();
+      const title = entry.paper?.title?.replace(/\s+/g, " ").trim();
+      const summary = entry.paper?.summary?.replace(/\s+/g, " ").trim() ?? "";
+      if (!title) continue;
+      if (!/agent|memory|context|tool|reason|prompt|self-|evol|plan|retriev|llm/i.test(`${title} ${summary}`)) {
+        continue;
+      }
+      out.push({
+        title: `[HF Daily] ${title}`.slice(0, 300),
+        url: id ? `https://arxiv.org/abs/${id}` : "https://huggingface.co/papers",
+        text: summary.slice(0, 600),
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function collectResearch(
+  store: Store,
+  queries: string[],
+  seenUrls?: Set<string>,
+): Promise<ResearchOutcome & { radarItems: RadarPaperItem[] }> {
   const { executeTool } = await import("./gateway.js");
   const context = { allowedTools: ["web_search", "arxiv_search"] };
   const errors: string[] = [];
-  const snippets: ResearchSnippet[] = [];
+  const rawTagged: Array<{ snippet: ResearchSnippet; sourceKind: "arxiv" | "huggingface" | "web" }> = [];
 
-  for (const query of queries.slice(0, 4)) {
-    try {
-      const result = await executeTool(store, context, "web_search", { query, limit: 5 });
-      if (result.isError) {
-        errors.push(`web_search「${query}」：${tail(textOf(result), 300)}`);
-        continue;
-      }
-      const parsed = parseSnippets(textOf(result));
-      if (!parsed.length) errors.push(`web_search「${query}」没有解析到结果`);
-      snippets.push(...parsed);
-    } catch (error) {
-      errors.push(`web_search「${query}」失败：${errorMessage(error)}`);
-    }
-  }
+  const withRaceTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
-  let fallback = false;
-  if (snippets.length === 0) {
-    fallback = true;
-    for (const query of FALLBACK_ARXIV_QUERIES) {
+  // Run 2 focused arXiv queries + Hugging Face Daily Papers + optional web_search concurrently
+  // with a 10s per-source ceiling so radar refresh finishes in ~3–8s without hitting arXiv 429.
+  const arxivQueries = [...new Set([...FALLBACK_ARXIV_QUERIES.slice(0, 1), ...queries.slice(0, 1)])].slice(0, 2);
+  const tasks: Array<Promise<void>> = [
+    ...arxivQueries.map(async (query) => {
       try {
-        const result = await executeTool(store, context, "arxiv_search", { query, limit: 5 });
-        if (result.isError) {
-          errors.push(`arxiv_search「${query}」：${tail(textOf(result), 300)}`);
-          continue;
+        const result = await withRaceTimeout(
+          executeTool(store, context, "arxiv_search", { query, limit: 6 }),
+          10_000,
+          { content: [{ type: "text" as const, text: "arXiv timeout" }], isError: true },
+        );
+        if (!result.isError) {
+          for (const s of parseSnippets(textOf(result))) {
+            rawTagged.push({ snippet: s, sourceKind: "arxiv" });
+          }
+        } else {
+          errors.push(`arxiv_search「${query}」：${tail(textOf(result), 200)}`);
         }
-        const parsed = parseSnippets(textOf(result));
-        if (!parsed.length) errors.push(`arxiv_search「${query}」没有解析到结果`);
-        snippets.push(...parsed);
       } catch (error) {
         errors.push(`arxiv_search「${query}」失败：${errorMessage(error)}`);
       }
+    }),
+    (async () => {
+      const hfSnippets = await withRaceTimeout(fetchHuggingFaceDailyPapers(8), 8_000, []);
+      for (const s of hfSnippets) {
+        rawTagged.push({ snippet: s, sourceKind: "huggingface" });
+      }
+    })(),
+    ...queries.slice(0, 2).map(async (query) => {
+      try {
+        const result = await withRaceTimeout(
+          executeTool(store, context, "web_search", { query, limit: 4 }),
+          8_000,
+          { content: [{ type: "text" as const, text: "" }], isError: true },
+        );
+        if (!result.isError) {
+          for (const s of parseSnippets(textOf(result))) {
+            rawTagged.push({ snippet: s, sourceKind: "web" });
+          }
+        }
+      } catch {
+        // optional when Tavily/Brave key is unconfigured
+      }
+    }),
+  ];
+  await Promise.allSettled(tasks);
+
+  const nowAt = nowIso();
+  const radarItems: RadarPaperItem[] = [];
+  const unseenScored: Array<{ snippet: ResearchSnippet; fitScore: number }> = [];
+  const localSeen = new Set<string>();
+
+  for (const { snippet, sourceKind } of rawTagged) {
+    const key = (snippet.url || snippet.title).toLowerCase().trim();
+    if (!key || localSeen.has(key)) continue;
+    localSeen.add(key);
+    const { score, targetModule } = scoreArchitecturalFit(snippet.title, snippet.text);
+    radarItems.push({
+      id: uid("rad"),
+      title: snippet.title,
+      url: snippet.url,
+      source: sourceKind,
+      abstract: snippet.text,
+      fitScore: score,
+      targetModule,
+      discoveredAt: nowAt,
+    });
+    if (!seenUrls?.has(key)) {
+      unseenScored.push({
+        snippet: {
+          ...snippet,
+          text: `[架构契合度 ${score}/100 · 推荐落点: ${targetModule}] ${snippet.text}`,
+        },
+        fitScore: score,
+      });
     }
   }
 
+  // Sort unseen candidates by architectural fit score descending; if all were seen, reuse top radar items
+  unseenScored.sort((a, b) => b.fitScore - a.fitScore);
+  const chosenSnippets =
+    unseenScored.length > 0
+      ? unseenScored.slice(0, 10).map((x) => x.snippet)
+      : radarItems
+          .sort((a, b) => b.fitScore - a.fitScore)
+          .slice(0, 8)
+          .map((r) => ({
+            title: r.title,
+            url: r.url,
+            text: `[架构契合度 ${r.fitScore}/100 · 推荐落点: ${r.targetModule}] ${r.abstract}`,
+          }));
+
   return {
-    snippets: dedupeSnippets(snippets),
+    snippets: dedupeSnippets(chosenSnippets, 10),
+    radarItems: radarItems.sort((a, b) => b.fitScore - a.fitScore).slice(0, 24),
     errors,
-    queries: fallback ? [...queries, ...FALLBACK_ARXIV_QUERIES] : queries,
-    fallback,
+    queries: [...queries, ...FALLBACK_ARXIV_QUERIES],
+    fallback: false,
   };
 }
 
@@ -1075,19 +1284,54 @@ function experimentTools(context: ExperimentToolContext): AgentTool<any>[] {
     tool(
       "repo_read",
       "Read a repo file",
-      "Read a UTF-8 text file from the isolated worktree. Paths must stay inside the worktree.",
+      "Read a UTF-8 text file from the isolated worktree. Supports optional startLine/endLine for large files.",
       {
         type: "object",
         properties: {
           path: { type: "string", description: "Relative path" },
-          maxChars: { type: "number", description: "Max characters, default 12000" },
+          startLine: { type: "number", description: "Optional 1-based start line" },
+          endLine: { type: "number", description: "Optional 1-based inclusive end line" },
+          maxChars: { type: "number", description: "Max characters, default 14000" },
         },
         required: ["path"],
         additionalProperties: false,
       },
       async (_id, params: any) => {
-        const result = readRepoFile(worktree, String(params?.path ?? ""), Number(params?.maxChars) || 12_000);
+        const result = readRepoFile(
+          worktree,
+          String(params?.path ?? ""),
+          Number(params?.maxChars) || 14_000,
+          params?.startLine !== undefined ? Number(params.startLine) : undefined,
+          params?.endLine !== undefined ? Number(params.endLine) : undefined,
+        );
         return experimentText(result, result.startsWith("无法") || result.startsWith("这是"));
+      },
+    ),
+    tool(
+      "repo_edit",
+      "Surgically edit a repo file",
+      "Replace one exact unique code block (`target` -> `replacement`) inside an existing file in the isolated worktree. Strongly preferred over repo_write for modifying existing files.",
+      {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path" },
+          target: { type: "string", description: "Exact existing snippet to replace (include 2-4 surrounding lines for uniqueness)" },
+          replacement: { type: "string", description: "Complete drop-in replacement snippet" },
+        },
+        required: ["path", "target", "replacement"],
+        additionalProperties: false,
+      },
+      async (_id, params: any) => {
+        const relative = String(params?.path ?? "");
+        const unsafe = unsafePathReason(relative);
+        if (unsafe) return experimentText(`不能改这个路径：${unsafe}`, true);
+        const result = editRepoFile(
+          worktree,
+          relative,
+          String(params?.target ?? ""),
+          String(params?.replacement ?? ""),
+        );
+        return experimentText(result.text, !result.ok);
       },
     ),
     tool(
@@ -1253,8 +1497,19 @@ async function defaultExperiment(context: ExperimentContext): Promise<ProposalDr
   let models: any;
   try {
     const pi = await import("./pi.js");
-    models = pi.getModels();
-    model = pi.resolveModel(models, settings.provider, settings.model);
+    models = pi.getModels({
+      customProviders: settings.customProviders,
+      ollamaBaseUrl: store.config.ollamaBaseUrl,
+      ensureProviderId: settings.provider,
+      ensureModelId: settings.model,
+    });
+    model = pi.resolveModel(
+      models,
+      settings.provider,
+      settings.model,
+      settings.customProviders,
+      store.config.ollamaBaseUrl,
+    );
   } catch {
     return undefined;
   }
@@ -1264,7 +1519,7 @@ async function defaultExperiment(context: ExperimentContext): Promise<ProposalDr
   let steps = 0;
   const agent = new Agent({
     initialState: {
-      systemPrompt: EXPERIMENT_SYSTEM_PROMPT,
+      systemPrompt: EXPERIMENT_SYSTEM_PROMPT + "\n- 修改已有大文件时优先使用 repo_edit 做行级精准替换，避免整文件重写截断。",
       model,
       tools: experimentTools({
         store,
@@ -1274,7 +1529,7 @@ async function defaultExperiment(context: ExperimentContext): Promise<ProposalDr
           draft = submitted;
         },
       }),
-      thinkingLevel: "off",
+      thinkingLevel: model.reasoning ? "low" : "off",
     },
     streamFn: models.streamSimple.bind(models),
     getApiKey: (provider: string) => store.apiKeyFor(provider),
@@ -1313,8 +1568,9 @@ export class EvolutionService {
   readonly store: Store;
   /** `<store.dir>/evolution` — state, proposals, research notes, worktrees. */
   readonly dir: string;
-  private readonly repoRoot?: string;
-  private readonly repositoryError?: string;
+  private readonly explicitRepoRoot?: string;
+  private repoRoot?: string;
+  private repositoryError?: string;
   private readonly customResearch?: (queries: string[]) => Promise<ResearchSnippet[]>;
   private readonly customExperiment?: (context: ExperimentContext) => Promise<ProposalDraft | undefined>;
   private readonly nowFn: () => Date;
@@ -1325,12 +1581,14 @@ export class EvolutionService {
   private blockedUntil = 0;
   private branchCache?: { at: number; value?: string };
   private lastExperimentError?: string;
+  private buildState: EvolutionBuildStatus = { running: false, log: "" };
 
   private static readonly instances = new Map<string, EvolutionService>();
 
   constructor(store: Store, options: EvolutionServiceOptions = {}) {
     this.store = store;
-    this.dir = path.join(store.dir, "evolution");
+    this.dir = path.join(store.systemDir, "evolution");
+    this.explicitRepoRoot = options.repoRoot;
     this.customResearch = options.research;
     this.customExperiment = options.experiment;
     this.nowFn = options.now ?? (() => new Date());
@@ -1338,16 +1596,28 @@ export class EvolutionService {
     fs.mkdirSync(path.join(this.dir, "research"), { recursive: true });
     fs.mkdirSync(path.join(this.dir, "worktrees"), { recursive: true });
 
-    const info = checkGitRepository(options.repoRoot ?? process.cwd());
-    if (info.ok && info.root) {
-      this.repoRoot = info.root;
-    } else {
-      this.repositoryError = info.message;
-    }
+    this.rebindRepo(options.repoRoot);
     this.state = readJson<EvolutionState>(this.statePath()) ?? {
       explorationsToday: 0,
     };
     if (!Number.isFinite(this.state.explorationsToday)) this.state.explorationsToday = 0;
+    const savedBuild = readJson<EvolutionBuildStatus>(path.join(this.dir, "build-state.json"));
+    if (savedBuild && !savedBuild.running) this.buildState = savedBuild;
+  }
+
+  /** Re-evaluate the Git repository binding (supports configuring `sourceRepoPath` in UI). */
+  rebindRepo(overridePath?: string): { ok: boolean; repoRoot?: string; error?: string } {
+    const candidate = overridePath?.trim() || this.explicitRepoRoot || this.store.getSettings().sourceRepoPath?.trim() || process.cwd();
+    const info = checkGitRepository(candidate);
+    if (info.ok && info.root) {
+      this.repoRoot = info.root;
+      this.repositoryError = undefined;
+      this.branchCache = undefined;
+      return { ok: true, repoRoot: info.root };
+    }
+    this.repoRoot = undefined;
+    this.repositoryError = info.message;
+    return { ok: false, error: info.message };
   }
 
   /** One service per user data directory; the plugin and the HTTP API share it. */
@@ -1428,12 +1698,11 @@ export class EvolutionService {
   // ------------------------------------------------------------- read model
 
   status(): EvolutionStatus {
+    if (!this.explicitRepoRoot) this.rebindRepo();
     const now = this.nowFn();
     const config = this.resolveConfig();
     const lastRunMs = this.state.lastRunAt ? Date.parse(this.state.lastRunAt) : Number.NaN;
     const lastError = this.state.lastError ?? this.repositoryError;
-    // "pending" is what the user still has to decide: fresh proposals plus
-    // proposals whose apply hit a conflict (they need a decision/retry too).
     const pending = this.proposalsNeedingAttention().length;
     return {
       enabled: Boolean(this.repoRoot),
@@ -1449,7 +1718,45 @@ export class EvolutionService {
       repo: this.repoRoot ?? "",
       branch: this.currentBranch(),
       worktrees: countWorktreeDirs(path.join(this.dir, "worktrees")),
+      radarCount: this.listRadar().length,
+      commitCount: this.store.listEvolutionCommits().length,
+      build: this.buildState,
     };
+  }
+
+  listRadar(): RadarPaperItem[] {
+    return readJson<RadarPaperItem[]>(path.join(this.dir, "radar.json")) ?? [];
+  }
+
+  private seenUrlsSet(): Set<string> {
+    const arr = readJson<string[]>(path.join(this.dir, "seen-papers.json")) ?? [];
+    return new Set(arr.map((u) => u.toLowerCase().trim()));
+  }
+
+  private recordRadarAndSeen(items: RadarPaperItem[]): void {
+    if (!items.length) return;
+    const existingRadar = this.listRadar();
+    const byKey = new Map<string, RadarPaperItem>();
+    for (const item of [...items, ...existingRadar]) {
+      const k = (item.url || item.title).toLowerCase().trim();
+      if (k && !byKey.has(k)) byKey.set(k, item);
+    }
+    writeJson(path.join(this.dir, "radar.json"), [...byKey.values()].slice(0, 40));
+
+    const seen = this.seenUrlsSet();
+    for (const item of items.slice(0, 8)) {
+      const k = (item.url || item.title).toLowerCase().trim();
+      if (k) seen.add(k);
+    }
+    writeJson(path.join(this.dir, "seen-papers.json"), [...seen].slice(-400));
+  }
+
+  /** Refresh SOTA paper radar without running a worktree code experiment. */
+  async refreshRadarNow(): Promise<{ ok: boolean; items: RadarPaperItem[]; errors: string[] }> {
+    const config = this.resolveConfig();
+    const collected = await collectResearch(this.store, config.researchQueries, this.seenUrlsSet());
+    this.recordRadarAndSeen(collected.radarItems);
+    return { ok: true, items: this.listRadar(), errors: collected.errors };
   }
 
   private currentBranch(): string | undefined {
@@ -1526,8 +1833,9 @@ export class EvolutionService {
    */
   async runNow(reason = "手动"): Promise<{ ok: boolean; proposal?: EvolutionProposal; error?: string }> {
     if (this.running) return { ok: false, error: "自进化正在运行中，请等这一轮结束。" };
+    if (!this.explicitRepoRoot) this.rebindRepo();
     if (!this.repoRoot) {
-      const message = this.repositoryError ?? "自进化需要 git 仓库。";
+      const message = this.repositoryError ?? "自进化需要绑定本地 Heron Git 源码仓库。";
       this.preconditionFailure(message);
       return { ok: false, error: message };
     }
@@ -1573,7 +1881,9 @@ export class EvolutionService {
             fallback: false,
           };
         } else {
-          outcome = await collectResearch(this.store, config.researchQueries);
+          const collected = await collectResearch(this.store, config.researchQueries, this.seenUrlsSet());
+          this.recordRadarAndSeen(collected.radarItems);
+          outcome = collected;
         }
       } catch (error) {
         const message = `调研失败：${errorMessage(error)}`;
@@ -1800,13 +2110,19 @@ export class EvolutionService {
    * there for the user to review and commit. A failed apply becomes a
    * `conflict` proposal with the file list, never a forced overwrite.
    */
-  async approve(id: string): Promise<{
+  async approve(
+    id: string,
+    options?: { autoCommit?: boolean },
+  ): Promise<{
     ok: boolean;
     applied: boolean;
+    committed?: boolean;
+    commitSha?: string;
     conflicts?: string[];
     proposal?: EvolutionProposal;
     error?: string;
   }> {
+    if (!this.explicitRepoRoot) this.rebindRepo();
     const proposal = this.getProposal(id);
     if (!proposal) return { ok: false, applied: false, error: "找不到这条提案。" };
     if (!this.repoRoot) {
@@ -1835,6 +2151,11 @@ export class EvolutionService {
       };
     }
 
+    const repoRoot = this.repoRoot;
+    const preMergeSha = gitText(repoRoot, ["rev-parse", "HEAD"]);
+    const statusBefore = runGit(repoRoot, ["status", "--porcelain"]);
+    const wasCleanBefore = statusBefore.ok && statusBefore.stdout.trim().length === 0;
+
     const outcome = this.applyStoredDiff(proposal);
     const now = this.nowFn();
     if (outcome.error && !outcome.conflicts.length) {
@@ -1857,14 +2178,283 @@ export class EvolutionService {
         error: outcome.error ?? `改动与当前工作区冲突：${conflicts.join("、")}`,
       };
     }
+
+    // Git commit archiving when the working tree was clean before applying
+    let committed = false;
+    let commitSha: string | undefined;
+    if (options?.autoCommit !== false && wasCleanBefore) {
+      const staged = runGit(repoRoot, ["add", "--", ...allTargets]);
+      if (staged.ok) {
+        const cmt = runGit(repoRoot, [
+          "-c",
+          "user.name=Heron Self-Evolution",
+          "-c",
+          "user.email=evolution@heron.local",
+          "commit",
+          "-m",
+          `feat(evolution): ${proposal.title} [${proposal.id}]`,
+        ]);
+        if (cmt.ok) {
+          committed = true;
+          commitSha = gitText(repoRoot, ["rev-parse", "HEAD"]);
+        }
+      }
+    }
+
+    this.store.insertEvolutionCommit({
+      proposalId: proposal.id,
+      title: proposal.title,
+      commitSha,
+      preMergeSha,
+      filesChanged: allTargets,
+    });
+
     const updated: EvolutionProposal = {
       ...proposal,
       status: "approved",
+      commit: commitSha ?? proposal.commit,
       conflicts: undefined,
       updatedAt: nowIso(now),
     };
     this.saveProposal(updated);
-    return { ok: true, applied: true, proposal: updated };
+    return { ok: true, applied: true, committed, commitSha, proposal: updated };
+  }
+
+  /**
+   * Smart Rebase & Conflict Resolution:
+   * Checks out the current HEAD into an isolated temp worktree, attempts a 3-way
+   * patch apply, and if conflicts remain, invokes the user's LLM to surgically
+   * re-apply the proposal's changes onto the latest files and re-verify `tsc` + tests!
+   */
+  async rebaseProposal(id: string): Promise<{
+    ok: boolean;
+    proposal?: EvolutionProposal;
+    resolvedBy?: "git_3way" | "ai_merge";
+    error?: string;
+  }> {
+    if (!this.explicitRepoRoot) this.rebindRepo();
+    const proposal = this.getProposal(id);
+    if (!proposal) return { ok: false, error: "找不到这条提案。" };
+    if (!this.repoRoot) return { ok: false, error: this.repositoryError ?? "自进化需要绑定 Git 仓库。" };
+
+    const repoRoot = this.repoRoot;
+    const baseCommit = snapshotBase(repoRoot);
+    if (!baseCommit) return { ok: false, error: "无法获取当前仓库最新基线提交。" };
+
+    const tempId = `rebase_${uid("rb")}`;
+    const branch = `evolution/${tempId}`;
+    const worktreePath = path.join(this.dir, "worktrees", tempId);
+    const added = addWorktree(repoRoot, branch, worktreePath, baseCommit);
+    if (!added.ok) {
+      return { ok: false, error: `创建临时 Rebase 工作树失败：${tail(added.stderr)}` };
+    }
+
+    try {
+      const patchFile = path.join(this.dir, "tmp", `${tempId}.patch`);
+      fs.mkdirSync(path.dirname(patchFile), { recursive: true });
+      fs.writeFileSync(patchFile, proposal.diff.endsWith("\n") ? proposal.diff : `${proposal.diff}\n`, "utf8");
+      const threeWay = runGit(worktreePath, ["apply", "--3way", patchFile]);
+      fs.rmSync(patchFile, { force: true });
+
+      let resolvedBy: "git_3way" | "ai_merge" = "git_3way";
+      if (!threeWay.ok || /conflict/i.test(`${threeWay.stdout}\n${threeWay.stderr}`)) {
+        // Reset worktree clean and invoke LLM conflict resolver against latest HEAD!
+        runGit(worktreePath, ["reset", "--hard", baseCommit]);
+        resolvedBy = "ai_merge";
+        const settings = this.store.getSettings();
+        if (!this.store.hasApiKey(settings.provider)) {
+          return { ok: false, error: "自动 3-way 合并仍存在行级冲突，且当前未配置模型 API Key 无法运行 AI 冲突消解。" };
+        }
+        const pi = await import("./pi.js");
+        const models = pi.getModels({
+          customProviders: settings.customProviders,
+          ollamaBaseUrl: this.store.config.ollamaBaseUrl,
+          ensureProviderId: settings.provider,
+          ensureModelId: settings.model,
+        });
+        const model = pi.resolveModel(
+          models,
+          settings.provider,
+          settings.model,
+          settings.customProviders,
+          this.store.config.ollamaBaseUrl,
+        );
+        let rebasedDraft: ProposalDraft | undefined;
+        let steps = 0;
+        const agent = new Agent({
+          initialState: {
+            systemPrompt: [
+              "你是 Heron 框架自进化的 Git 冲突消解专家。",
+              "一条历史进化提案因主分支代码迭代产生了行级冲突。请在当前最新代码的隔离 worktree 中，用 repo_read 读取最新文件，并用 repo_edit 重新无冲突地实现原提案的意图，然后调用 run_tests 和 propose_change 完成重验。",
+            ].join("\n"),
+            model,
+            tools: experimentTools({
+              store: this.store,
+              worktree: worktreePath,
+              repoRoot,
+              onProposal: (d) => {
+                rebasedDraft = d;
+              },
+            }),
+            thinkingLevel: model.reasoning ? "low" : "off",
+          },
+          streamFn: models.streamSimple.bind(models),
+          getApiKey: (p: string) => this.store.apiKeyFor(p),
+          beforeToolCall: async () => {
+            steps += 1;
+            return steps > 28 ? { block: true, terminate: true, reason: "已达步数上限" } : undefined;
+          },
+        });
+        await agent.prompt(
+          [
+            `原提案标题：${proposal.title}`,
+            `原提案摘要：${proposal.summary}`,
+            `理论依据：${proposal.rationale}`,
+            `涉及文件：${proposal.files.join(", ")}`,
+            `原提案 Diff 参考：\n${proposal.diff.slice(0, 12_000)}`,
+            "",
+            "请读取当前最新文件，用 repo_edit 重新合入上述改进并调用 propose_change 提交。",
+          ].join("\n\n"),
+        );
+        if (!rebasedDraft) {
+          return { ok: false, error: "AI 自动消解冲突未能通过类型检查或测试，请人工审阅。" };
+        }
+      }
+
+      const files = changedFilesInWorktree(worktreePath);
+      const committed = commitWorktree(worktreePath, `evolution(rebase): ${proposal.title}`);
+      const sha = committed.sha ?? gitText(worktreePath, ["rev-parse", "HEAD"]);
+      if (!sha || sha === baseCommit) {
+        return { ok: false, error: "Rebase 后未产生有效差异（可能该优化已在主分支存在）。" };
+      }
+      const changed = changedFiles(repoRoot, baseCommit, sha);
+      const evidence = await runWorktreeTests(worktreePath, repoRoot, changed.length ? changed : files);
+      if (!evidence.ok) {
+        return { ok: false, error: `Rebase 后类型检查或测试未通过：\n${evidence.log}` };
+      }
+      let newDiff = produceDiff(repoRoot, baseCommit, sha, changed);
+      if (!newDiff.endsWith("\n")) newDiff += "\n";
+
+      const updated: EvolutionProposal = {
+        ...proposal,
+        baseCommit,
+        commit: sha,
+        files: changed,
+        diff: newDiff,
+        tests: evidence,
+        status: "pending",
+        conflicts: undefined,
+        updatedAt: nowIso(this.nowFn()),
+      };
+      this.saveProposal(updated);
+      return { ok: true, proposal: updated, resolvedBy };
+    } finally {
+      this.discardWorktree(repoRoot, worktreePath);
+      this.deleteBranch(repoRoot, branch);
+    }
+  }
+
+  /** Roll back a previously committed evolution change using `git revert`. */
+  rollbackCommit(commitRecordId: string): { ok: boolean; revertSha?: string; error?: string } {
+    if (!this.explicitRepoRoot) this.rebindRepo();
+    if (!this.repoRoot) return { ok: false, error: this.repositoryError ?? "未绑定 Git 仓库。" };
+    const record = this.store.listEvolutionCommits().find((c) => c.id === commitRecordId);
+    if (!record) return { ok: false, error: "找不到该进化归版记录。" };
+    if (record.status === "reverted") return { ok: false, error: "该版本已经回滚过了。" };
+    if (!record.commitSha) {
+      return { ok: false, error: "该提案当时合入到了未提交的脏工作区，无独立 Git Commit SHA，请用 git diff 手动撤回。" };
+    }
+    const dirty = runGit(this.repoRoot, ["status", "--porcelain"]);
+    if (!dirty.ok || dirty.stdout.trim().length > 0) {
+      return { ok: false, error: "当前源码工作区有未提交修改，请先提交或暂存后再执行一键回滚。" };
+    }
+    const reverted = runGit(this.repoRoot, [
+      "-c",
+      "user.name=Heron Self-Evolution",
+      "-c",
+      "user.email=evolution@heron.local",
+      "revert",
+      "--no-edit",
+      record.commitSha,
+    ]);
+    if (!reverted.ok) {
+      runGit(this.repoRoot, ["revert", "--abort"]);
+      return { ok: false, error: `Git 回滚冲突：${tail(reverted.stderr)}` };
+    }
+    const revertSha = gitText(this.repoRoot, ["rev-parse", "HEAD"]);
+    this.store.markEvolutionCommitReverted(record.id);
+    return { ok: true, revertSha };
+  }
+
+  /** Trigger an asynchronous build (`npm run build` or `npm run desktop:pack`) to compile evolved code into dist / Heron.exe! */
+  startBuild(mode: "web_server" | "desktop_pack" = "web_server"): { ok: boolean; status: EvolutionBuildStatus; error?: string } {
+    if (!this.explicitRepoRoot) this.rebindRepo();
+    if (!this.repoRoot) {
+      return { ok: false, status: this.buildState, error: this.repositoryError ?? "未绑定 Heron 源码仓库，无法执行编译。" };
+    }
+    if (this.buildState.running) {
+      return { ok: false, status: this.buildState, error: "已有编译任务正在进行中，请等待完成。" };
+    }
+    const repoRoot = this.repoRoot;
+    const scriptName = mode === "desktop_pack" ? "desktop:pack" : "build";
+    const startedAt = nowIso();
+    this.buildState = {
+      running: true,
+      mode,
+      startedAt,
+      log: `[${startedAt}] 开始执行 npm run ${scriptName}（目录：${repoRoot}）...\n`,
+    };
+
+    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+    const child = spawn(npmCmd, ["run", scriptName], {
+      cwd: repoRoot,
+      shell: process.platform === "win32",
+      windowsHide: true,
+    });
+
+    const appendLog = (chunk: Buffer | string) => {
+      this.buildState.log = `${this.buildState.log}${String(chunk)}`.slice(-12_000);
+    };
+    child.stdout?.on("data", appendLog);
+    child.stderr?.on("data", appendLog);
+
+    child.on("close", (code) => {
+      const ok = code === 0;
+      const exeCandidate = path.join(repoRoot, "release", "win-unpacked", "Heron.exe");
+      const distCandidate = path.join(repoRoot, "dist", "server", "index.js");
+      this.buildState = {
+        ...this.buildState,
+        running: false,
+        finishedAt: nowIso(),
+        ok,
+        exitCode: code,
+        artifactPath:
+          mode === "desktop_pack" && fs.existsSync(exeCandidate)
+            ? exeCandidate
+            : ok && fs.existsSync(distCandidate)
+              ? path.join(repoRoot, "dist")
+              : undefined,
+        log: `${this.buildState.log}\n[${nowIso()}] 构建结束（退出码 ${code ?? "?"}）。\n`.slice(-12_000),
+      };
+      writeJson(path.join(this.dir, "build-state.json"), this.buildState);
+    });
+
+    child.on("error", (err) => {
+      this.buildState = {
+        ...this.buildState,
+        running: false,
+        finishedAt: nowIso(),
+        ok: false,
+        log: `${this.buildState.log}\n启动构建失败：${errorMessage(err)}\n`,
+      };
+      writeJson(path.join(this.dir, "build-state.json"), this.buildState);
+    });
+
+    return { ok: true, status: this.buildState };
+  }
+
+  getBuildStatus(): EvolutionBuildStatus {
+    return this.buildState;
   }
 
   /** Apply proposals one by one; a conflict stops only that proposal. */

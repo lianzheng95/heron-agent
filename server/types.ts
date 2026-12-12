@@ -48,6 +48,15 @@ export type SourceType =
   | "webpage_diff"
   | "digest"
   | "demo"
+  | "rail12306"
+  | "flight_hotel"
+  | "meituan"
+  | "dianping"
+  | "jd"
+  | "taobao"
+  | "boss"
+  | "maimai"
+  | "jobs_feed"
   /** Synthetic source for work the user asked for directly, without a Monitor. */
   | "manual";
 
@@ -112,8 +121,17 @@ export interface PendingItem {
   discoveredAt: string;
 }
 
-export type MonitorOriginType = "chat" | "manual" | "onboarding" | "import" | "clone" | "template";
+export type MonitorOriginType = "chat" | "manual" | "onboarding" | "import" | "clone" | "template" | "evolution";
 export type TaskTriggerKind = "monitor" | "inbox_route" | "chat_oneoff" | "schedule" | "manual";
+
+export type MonitorOutputChannel =
+  | "local"
+  | "webhook"
+  | "feishu"
+  | "dingtalk_app"
+  | "wecom_app"
+  | "telegram"
+  | "slack_app";
 
 export interface IntentHistoryEntry {
   id: string;
@@ -131,6 +149,8 @@ export interface Monitor {
   enabled: boolean;
   /** Optional user-defined group, e.g. 论文 / 事故 / 资讯. */
   group?: string;
+  /** Dedicated local workspace directory bound to this automation. */
+  workspaceDir?: string;
   /** Provenance: how and from which chat session this monitor was created. */
   originType?: MonitorOriginType;
   originChatSessionId?: string;
@@ -156,11 +176,13 @@ export interface Monitor {
 }
 
 export interface MonitorOutput {
-  channel: "local" | "webhook" | "feishu";
+  channel: MonitorOutputChannel;
   /** Target URL for the webhook channel. */
   webhookUrl?: string;
   /** Target chat for the feishu channel (`oc_...`). Falls back to the default chat. */
   chatId?: string;
+  /** Optional channel-specific target (chat_id / channel_id / user_id) for IM plugins. */
+  target?: string;
   /** `approval` parks each message in the outbox until a human approves it. */
   notify: "always" | "approval";
 }
@@ -207,6 +229,7 @@ export interface Task {
   bookmarked?: boolean;
   bookmarkedAt?: string;
   bookmarkRank?: number;
+  workspaceDir?: string;
 }
 
 export type EventStatus = "new" | "routed" | "ignored";
@@ -296,6 +319,15 @@ export interface ChatSession {
   id: string;
   title: string;
   pinned: boolean;
+  workspaceDir?: string;
+  automationId?: string;
+  workbenchId?: string;
+  /** Set when this conversation was branched from another one. */
+  parentSessionId?: string;
+  forkedFromMessageId?: string;
+  /** Title of the source conversation at fork time (it may be renamed later). */
+  forkedFromTitle?: string;
+  forkedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -326,6 +358,7 @@ export interface OutboxRecord {
   createdAt: string;
   sentAt?: string;
   nextAttemptAt?: string;
+  readAt?: string;
 }
 
 export interface ToolCallRecord {
@@ -361,6 +394,24 @@ export interface ChatContext {
   memoryFiles: string[];
 }
 
+export interface ChatEntityRef {
+  kind: "session" | "monitor" | "schedule" | "source" | "task" | "skill";
+  id: string;
+  label: string;
+}
+
+export interface ChatTaskCard {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  summary?: string;
+  summaryPreview?: string;
+  monitorId?: string;
+  scheduleId?: string;
+  sourceName?: string;
+  url?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sessionId?: string;
@@ -375,12 +426,23 @@ export interface ChatMessage {
   usage?: ChatUsage;
   /** What was injected into the model before this turn (time + task/source/memory list). */
   context?: ChatContext;
+  /** Structured @ entity references attached by the user. */
+  references?: ChatEntityRef[];
+  /** Completion card pushed back when a background task finishes. */
+  taskCard?: ChatTaskCard;
   /**
    * A periodic profile question attached to this turn ("定时询问"). It is
    * persisted with the message so reloading the page keeps the question and the
    * user can answer later.
    */
   probe?: ProfileProbeQuestion;
+  /** User-starred chat message (including task execution result messages). */
+  bookmarked?: boolean;
+  bookmarkedAt?: string;
+}
+
+export interface BookmarkedChatMessage extends ChatMessage {
+  sessionTitle: string;
 }
 
 /** One multiple-choice profile question generated from the current conversation. */
@@ -410,9 +472,44 @@ export interface ProfileProbeStatus {
   lastAskedAt?: string;
 }
 
+export interface CustomProviderConfig {
+  id: string;
+  label: string;
+  baseUrl: string;
+  models: string[];
+  requiresKey?: boolean;
+}
+
+/**
+ * One registered model API endpoint the user can switch between.
+ *
+ * Keys are deliberately NOT stored here: connection credentials live in the
+ * local AppConfig (`connectionKeys`), never in SQLite or API responses.
+ */
+export interface ApiConnection {
+  id: string;
+  /** User-facing label, e.g. "DeepSeek 主号". */
+  name: string;
+  /** Builtin provider id, or a custom OpenAI-compatible provider id. */
+  provider: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   provider: string;
   model: string;
+  /** Multiple registered APIs; `activeConnectionId` picks the one in use. */
+  apiConnections?: ApiConnection[];
+  activeConnectionId?: string;
+  /** Optional lighter/cheaper model for background workers, probes, and telemetry. */
+  backgroundProvider?: string;
+  backgroundModel?: string;
+  customProviders?: CustomProviderConfig[];
+  defaultWorkspaceDir?: string;
+  recentWorkspaces?: string[];
+  sourceRepoPath?: string;
   demoMode: boolean;
   /** Master switch: a paused Heron claims no background work. */
   paused: boolean;
@@ -421,6 +518,12 @@ export interface AppSettings {
   quietEnd: string;
   /** 0 disables the ceiling. Checked against today's spend before dispatch. */
   dailyCostCapUsd: number;
+  /** Opt-in daily/weekly briefing tasks configured from the Tasks center. */
+  briefingDailyEnabled?: boolean;
+  briefingDailyTime?: string;
+  briefingWeeklyEnabled?: boolean;
+  briefingWeeklyDay?: number;
+  briefingWeeklyTime?: string;
 }
 
 /**
@@ -432,6 +535,8 @@ export type ScheduleFrequency = "once" | "daily" | "weekdays" | "weekly";
 
 export interface Schedule {
   id: string;
+  name?: string;
+  group?: string;
   instruction: string;
   /** "HH:MM" in local time. */
   timeOfDay: string;
@@ -441,10 +546,37 @@ export interface Schedule {
   enabled: boolean;
   nextAt: string;
   lastRunAt?: string;
-  originType?: "chat" | "manual";
+  tools?: string[];
+  output?: MonitorOutput;
+  workspaceDir?: string;
+  originType?: "chat" | "manual" | "template" | "evolution";
   originChatSessionId?: string;
   provenanceTags?: string[];
   createdAt: string;
+}
+
+export interface AutomationItem {
+  id: string;
+  kind: "event" | "schedule";
+  name: string;
+  enabled: boolean;
+  group?: string;
+  workspaceDir?: string;
+  tools?: string[];
+  output?: MonitorOutput;
+  createdAt: string;
+  intent?: string;
+  sourceIds?: string[];
+  volume?: VolumePolicy;
+  maxSummaryChars?: number;
+  pendingCount?: number;
+  lastBatchAt?: string;
+  instruction?: string;
+  timeOfDay?: string;
+  frequency?: ScheduleFrequency;
+  weekday?: number;
+  nextAt?: string;
+  lastRunAt?: string;
 }
 
 /** API-facing snapshot assembled from the database on every request. */
@@ -464,8 +596,16 @@ export interface AppConfig {
   /** Legacy single-key field; new code uses keys[provider]. */
   apiKey?: string;
   keys?: Record<string, string>;
+  /** Per-connection API keys, keyed by ApiConnection.id. */
+  connectionKeys?: Record<string, string>;
   provider?: string;
   model?: string;
+  backgroundProvider?: string;
+  backgroundModel?: string;
+  customProviders?: CustomProviderConfig[];
+  ollamaBaseUrl?: string;
+  recentWorkspaces?: string[];
+  sourceRepoPath?: string;
   demoMode?: boolean;
   /** Feishu / Lark self-built app. Secrets stay in config.json, never in SQLite. */
   feishu?: FeishuConfig;
@@ -618,6 +758,37 @@ export interface WorkerPayload {
   maxSummaryChars?: number;
   /** Identity used in the on-disk trace written after the run. */
   runId?: string;
+  /** Active local workspace bound to this task. */
+  workspaceDir?: string;
+  /** Custom OpenAI-compatible provider metadata (secrets passed via env). */
+  customProviders?: CustomProviderConfig[];
+  ollamaBaseUrl?: string;
+  /**
+   * Resume an interrupted run from its checkpoint: the worker seeds the agent
+   * with these prior messages and prompts it to continue instead of starting
+   * over with `userMessage`.
+   */
+  resume?: WorkerResume;
+}
+
+export interface WorkerResume {
+  /** Prior agent transcript (pi-agent-core AgentMessage objects). */
+  messages: unknown[];
+  /** Steps already completed before the interruption. */
+  steps: number;
+  fromRunId?: string;
+  fromAttempt?: number;
+}
+
+/** Worker → parent progress snapshot, sent after every completed agent turn. */
+export interface WorkerCheckpointMessage {
+  type: "checkpoint";
+  /** Cumulative steps, including steps from the resumed attempt. */
+  steps: number;
+  lastTool?: string;
+  lastToolAt?: string;
+  messages: unknown[];
+  partialText?: string;
 }
 
 export interface WorkerToolSpec {
@@ -627,6 +798,8 @@ export interface WorkerToolSpec {
   parameters: Record<string, unknown>;
   /** Plugin that owns the tool, purely for trace/debug output. */
   pluginId?: string;
+  /** Declared risk level; chat refuses dangerous tools without an explicit UI action. */
+  risk?: "read" | "write" | "external" | "dangerous";
 }
 
 export interface TraceToolCall {
@@ -704,7 +877,7 @@ export interface SystemStatus {
   uptimeSec: number;
   queue: { queued: number; running: number; failedLastHour: number };
   timers: { active: number; nextFireAt?: string; nextFireKey?: string };
-  outbox: { draft: number; pendingApproval: number; sentLastHour: number };
+  outbox: { draft: number; pendingApproval: number; sentLastHour: number; unread?: number };
   events: { total: number; pending: number };
   runs: { lastHour: number; costLastHourUsd: number };
   toolCalls: { lastHour: number; deniedLastHour: number };
@@ -712,4 +885,81 @@ export interface SystemStatus {
   backup: { dir: string; lastAt?: string };
   supervisor: { running: boolean; pid?: number };
   leases: Array<{ taskId: string; owner: string; expiresAt: string }>;
+}
+
+// ------------------------------------------------ Dual-Engine Self-Evolution
+
+export interface CustomSkill {
+  id: string;
+  name: string;
+  summary: string;
+  instructions: string;
+  promptTemplate?: string;
+  scenarioIds?: string[];
+  tools?: string[];
+  enabled: boolean;
+  origin: "manual" | "evolution";
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentPlaybook {
+  id: string;
+  pluginId: string;
+  title: string;
+  symptom: string;
+  guidance: string;
+  enabled: boolean;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type InternalProposalKind =
+  | "skill"
+  | "automation"
+  | "playbook"
+  | "intent_tuning"
+  | "dynamic_plugin"
+  | "memory_rule";
+
+export interface IntentBacktestSummary {
+  sampleCount: number;
+  beforePassCount: number;
+  afterPassCount: number;
+  keptBookmarked: number;
+  details: Array<{
+    title: string;
+    bookmarked?: boolean;
+    before: "pass" | "skip";
+    after: "pass" | "skip";
+    note?: string;
+  }>;
+}
+
+export interface InternalEvolutionProposal {
+  id: string;
+  kind: InternalProposalKind;
+  status: "pending" | "approved" | "rejected" | "rolled_back";
+  title: string;
+  summary: string;
+  evidence: string[];
+  payload: Record<string, unknown>;
+  backtest?: IntentBacktestSummary;
+  appliedResourceId?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface EvolutionCommitRecord {
+  id: string;
+  proposalId: string;
+  title: string;
+  commitSha?: string;
+  preMergeSha?: string;
+  filesChanged: string[];
+  status: "applied" | "reverted";
+  createdAt: string;
+  revertedAt?: string;
 }

@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { nowIso, uid } from "./clock.js";
 import { safeFetchText, stripHtml } from "./net.js";
-import { listFiles, readTextFile, filesRoot, FileAccessError } from "./fs-tools.js";
+import { listFiles, readTextFile, writeTextFile, resolveWorkspaceRoot, FileAccessError } from "./fs-tools.js";
 import { appendProfileEntryDetailed } from "./memory.js";
 import { recordMemoryItem, syncProfileDiffToMemoryRsi } from "./memory-rsi.js";
 import { notifyNow } from "./outbox.js";
@@ -48,9 +48,12 @@ export interface ToolContext {
   runId?: string;
   monitorId?: string;
   taskUrl?: string;
+  workspaceDir?: string;
   allowedTools: string[];
   /** Feishu capability, owned by the control plane. Absent when not configured. */
   feishu?: FeishuService;
+  /** Optional shared PluginService (includes loaded dynamic user plugins). */
+  plugins?: PluginService;
 }
 
 export interface ToolExecution {
@@ -132,6 +135,7 @@ function pluginService(store: Store): PluginService {
 const CORE_TOOL_NAMES = new Set([
   "read_file",
   "list_files",
+  "write_file",
   "remember",
   "notify_user",
   "web_fetch",
@@ -220,7 +224,7 @@ export async function executeTool(
     return result;
   }
 
-  const service = pluginService(store);
+  const service = context.plugins ?? pluginService(store);
   const owner = service.toolOwner(name);
   if (owner && !service.enabled(owner.id)) {
     const result = text(`插件「${owner.name}」已停用，工具 ${name} 不可用。`, true);
@@ -267,10 +271,13 @@ export async function executeTool(
         result = await runWebSearch(service, args);
         break;
       case "read_file":
-        result = runReadFile(store, args);
+        result = runReadFile(store, context, args);
         break;
       case "list_files":
-        result = runListFiles(store, args);
+        result = runListFiles(store, context, args);
+        break;
+      case "write_file":
+        result = runWriteFile(store, context, args);
         break;
       case "remember":
         result = runRemember(store, context, args);
@@ -309,19 +316,59 @@ async function runWebFetch(args: Record<string, unknown>): Promise<ToolExecution
   return text(`URL: ${finalUrl}\n\n${readable}`);
 }
 
+const SCHOLAR_CACHE_TTL_MS = 10 * 60_000;
+const SCHOLAR_CACHE_MAX = 128;
+const scholarCache = new Map<string, { expiresAt: number; text: string }>();
+
+function getCachedScholar(key: string): string | undefined {
+  const hit = scholarCache.get(key);
+  if (!hit) return undefined;
+  if (Date.now() > hit.expiresAt) {
+    scholarCache.delete(key);
+    return undefined;
+  }
+  return hit.text;
+}
+
+function setCachedScholar(key: string, value: string): void {
+  if (scholarCache.size >= SCHOLAR_CACHE_MAX) {
+    const oldest = scholarCache.keys().next().value;
+    if (oldest) scholarCache.delete(oldest);
+  }
+  scholarCache.set(key, { expiresAt: Date.now() + SCHOLAR_CACHE_TTL_MS, text: value });
+}
+
+async function fetchScholarWithRetry(url: string, providerLabel: string, timeoutMs: number): Promise<Response> {
+  const attempt = async () =>
+    (
+      await fetchWithSafeRedirects(url, {
+        timeoutMs,
+        providerLabel,
+        headers: { "user-agent": USER_AGENT },
+      })
+    ).response;
+  let response = await attempt();
+  if (response.status === 429 || response.status === 503) {
+    await response.body?.cancel?.().catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 1_500));
+    response = await attempt();
+  }
+  return response;
+}
+
 async function runCitations(context: ToolContext, args: Record<string, unknown>): Promise<ToolExecution> {
   const id = normalizeArxivId(String(args.arxivId ?? "")) || normalizeArxivId(context.taskUrl) || "";
   if (!/^[0-9]{4}\.[0-9]{4,5}(v\d+)?$/i.test(id)) {
     return text("没有找到有效的 arXiv id，无法查询引用。", true);
   }
+  const cacheKey = `s2:${id.toLowerCase()}`;
+  const cached = getCachedScholar(cacheKey);
+  if (cached) return text(cached);
+
   const url =
     `https://api.semanticscholar.org/graph/v1/paper/arXiv:${encodeURIComponent(id)}` +
     "?fields=title,citationCount,influentialCitationCount,venue,year,authors,externalIds";
-  const { response } = await fetchWithSafeRedirects(url, {
-    timeoutMs: 20_000,
-    providerLabel: "Semantic Scholar",
-    headers: { "user-agent": USER_AGENT },
-  });
+  const response = await fetchScholarWithRetry(url, "Semantic Scholar", 20_000);
   if (!response.ok) return text(`Semantic Scholar HTTP ${response.status}`, true);
   const { text: rawBody } = await readBoundedResponseText(response, 1_000_000);
   const data = JSON.parse(rawBody) as {
@@ -332,20 +379,20 @@ async function runCitations(context: ToolContext, args: Record<string, unknown>)
     year?: number;
     authors?: Array<{ name?: string }>;
   };
-  return text(
-    JSON.stringify(
-      {
-        title: data.title,
-        citationCount: data.citationCount,
-        influentialCitationCount: data.influentialCitationCount,
-        venue: data.venue,
-        year: data.year,
-        authors: (data.authors ?? []).map((author) => author.name),
-      },
-      null,
-      2,
-    ),
+  const formatted = JSON.stringify(
+    {
+      title: data.title,
+      citationCount: data.citationCount,
+      influentialCitationCount: data.influentialCitationCount,
+      venue: data.venue,
+      year: data.year,
+      authors: (data.authors ?? []).map((author) => author.name),
+    },
+    null,
+    2,
   );
+  setCachedScholar(cacheKey, formatted);
+  return text(formatted);
 }
 
 function configSecret(service: PluginService, pluginId: string, key: string): string {
@@ -395,18 +442,21 @@ async function runArxivSearch(args: Record<string, unknown>): Promise<ToolExecut
   const query = String(args.query ?? "").trim();
   if (!query) return text("缺少 query", true);
   const limit = Math.max(1, Math.min(20, Number(args.limit) || 5));
+  const builtQuery = buildArxivSearchQuery(query);
+  const cacheKey = `arxiv:${builtQuery.toLowerCase()}:${limit}`;
+  const cached = getCachedScholar(cacheKey);
+  if (cached) return text(cached);
+
   const url =
     "https://export.arxiv.org/api/query?search_query=" +
-    encodeURIComponent(buildArxivSearchQuery(query)) +
+    encodeURIComponent(builtQuery) +
     `&start=0&max_results=${limit}&sortBy=submittedDate&sortOrder=descending`;
-  const { response } = await fetchWithSafeRedirects(url, {
-    timeoutMs: 25_000,
-    providerLabel: "arXiv",
-    headers: { "user-agent": USER_AGENT },
-  });
+  const response = await fetchScholarWithRetry(url, "arXiv", 25_000);
   if (!response.ok) return text(`arXiv HTTP ${response.status}`, true);
   const { text: xml } = await readBoundedResponseText(response, 4_000_000);
-  return text(formatArxivSearchXml(xml));
+  const formatted = formatArxivSearchXml(xml);
+  setCachedScholar(cacheKey, formatted);
+  return text(formatted);
 }
 
 /**
@@ -492,29 +542,43 @@ async function runWebSearch(service: PluginService, args: Record<string, unknown
   );
 }
 
-function runReadFile(store: Store, args: Record<string, unknown>): ToolExecution {
+function runReadFile(store: Store, context: ToolContext, args: Record<string, unknown>): ToolExecution {
   try {
-    const root = filesRoot(store);
+    const root = resolveWorkspaceRoot(store, context.workspaceDir);
     const file = readTextFile(root, String(args.path ?? ""));
     const body = file.text.length > 12_000 ? `${file.text.slice(0, 12_000)}\n…（已截断）` : file.text;
-    return text(`文件：${file.path}（${file.bytes} 字节${file.truncated ? "，已按大小截断" : ""}）\n\n${body}`);
+    return text(`工作区：${root}\n文件：${file.path}（${file.bytes} 字节${file.truncated ? "，已按大小截断" : ""}）\n\n${body}`);
   } catch (error) {
     if (error instanceof FileAccessError) return text(`无法读取：${error.message}`, true);
     throw error;
   }
 }
 
-function runListFiles(store: Store, args: Record<string, unknown>): ToolExecution {
+function runListFiles(store: Store, context: ToolContext, args: Record<string, unknown>): ToolExecution {
   try {
-    const root = filesRoot(store);
+    const root = resolveWorkspaceRoot(store, context.workspaceDir);
     const listing = listFiles(root, String(args.path ?? "."));
-    if (!listing.entries.length) return text(`目录 ${listing.dir} 是空的。`);
+    if (!listing.entries.length) return text(`工作区（${root}）中的目录 ${listing.dir} 当前为空。`);
     const lines = listing.entries.map(
       (entry) => `${entry.isDir ? "[目录]" : `${entry.bytes}B`}\t${entry.path}`,
     );
-    return text(`目录：${listing.dir}\n\n${lines.join("\n")}${listing.truncated ? "\n（只显示前 60 项）" : ""}`);
+    return text(`工作区：${root}\n目录：${listing.dir}\n\n${lines.join("\n")}${listing.truncated ? "\n（只显示前 60 项）" : ""}`);
   } catch (error) {
     if (error instanceof FileAccessError) return text(`无法列出：${error.message}`, true);
+    throw error;
+  }
+}
+
+function runWriteFile(store: Store, context: ToolContext, args: Record<string, unknown>): ToolExecution {
+  try {
+    const root = resolveWorkspaceRoot(store, context.workspaceDir);
+    const mode = args.mode === "append" ? "append" : "overwrite";
+    const written = writeTextFile(root, String(args.path ?? ""), String(args.content ?? ""), mode);
+    return text(
+      `已${mode === "append" ? "追加写入" : "写入"}工作区文件：${written.path}（当前 ${written.bytes} 字节，工作区：${root}）`,
+    );
+  } catch (error) {
+    if (error instanceof FileAccessError) return text(`无法写入：${error.message}`, true);
     throw error;
   }
 }

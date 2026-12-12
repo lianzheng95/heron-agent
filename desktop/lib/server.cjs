@@ -77,9 +77,11 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
       PORT: String(port),
       DATA_DIR: dataDir,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
   });
+  // A parent-side `disconnect` must not crash the shell if the child is gone.
+  child.on("error", () => undefined);
 
   const forward = (chunk) => {
     logStream.write(chunk);
@@ -121,22 +123,31 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
           resolve();
           return;
         }
+        // On Windows `child.kill()` is TerminateProcess: the server never runs
+        // its shutdown path, so in-flight tasks are not handed back to the queue
+        // and SQLite is not closed cleanly. Ask over IPC first; the server has
+        // its own 5s force-exit, SIGKILL is the last resort.
         const timer = setTimeout(() => {
           try {
             child.kill("SIGKILL");
           } catch {
             // best effort
           }
-        }, 4_000);
+        }, 7_000);
         child.once("exit", () => {
           clearTimeout(timer);
           resolve();
         });
         try {
-          child.kill();
+          if (child.connected) child.send({ type: "heron:shutdown" });
+          else child.kill();
         } catch {
-          clearTimeout(timer);
-          resolve();
+          try {
+            child.kill();
+          } catch {
+            clearTimeout(timer);
+            resolve();
+          }
         }
       });
     },

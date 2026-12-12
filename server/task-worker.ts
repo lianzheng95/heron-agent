@@ -1,10 +1,17 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import type { RunTrace, TraceMessage, WorkerPayload, WorkerResult, WorkerToolSpec } from "./types.js";
-import { SUMMARY_HARD_LIMIT, clampSummary, validateSummary } from "./core.js";
-import { resolveModel, extractAssistantText } from "./pi.js";
+import { getModels, resolveModel, extractAssistantText } from "./pi.js";
 import { getProvider, hasProviderEnv } from "./providers.js";
+import type {
+  RunTrace,
+  TraceMessage,
+  WorkerCheckpointMessage,
+  WorkerPayload,
+  WorkerResult,
+  WorkerToolSpec,
+} from "./types.js";
+import { SUMMARY_HARD_LIMIT, clampSummary, validateSummary } from "./core.js";
 import { RunBudget, guardTools } from "./budget.js";
+import { trimMessages } from "./checkpoints.js";
 
 process.on("uncaughtException", (error) => {
   finish({ status: "failed", error: `worker uncaught: ${error.message}` });
@@ -18,6 +25,51 @@ let currentPayload: WorkerPayload | undefined;
 let traceMessages: TraceMessage[] = [];
 let traceUsage: { inputTokens: number; outputTokens: number; costUsd?: number } = { inputTokens: 0, outputTokens: 0 };
 let traceStartedAt = new Date().toISOString();
+/** Steps completed by the interrupted attempt this run resumes (0 for fresh runs). */
+let resumedSteps = 0;
+/** Steps pre-charged to the budget so a resumed run cannot loop past the task's step limit. */
+let budgetStepOffset = 0;
+
+/**
+ * Continuation prompt for a resumed run. The prior transcript is already in the
+ * agent's context; this only tells the model where it stopped.
+ */
+export function resumeInstruction(steps: number): string {
+  return `（系统）上次执行在第 ${Math.max(1, steps)} 步中断，请基于以上已完成的步骤继续完成任务，不要重复已完成的工具调用；完成后调用 finish_task。`;
+}
+
+/**
+ * Clean a checkpoint transcript before seeding the agent: drop failed/aborted
+ * assistant turns and any trailing assistant tool call whose results never
+ * arrived, so the transcript ends on a consistent boundary.
+ */
+export function sanitizeResumeMessages(messages: unknown[]): unknown[] {
+  const cleaned = (Array.isArray(messages) ? messages : []).filter((message) => {
+    if (!message || typeof message !== "object") return false;
+    const typed = message as { role?: unknown; stopReason?: unknown };
+    if (typed.role === "assistant" && (typed.stopReason === "error" || typed.stopReason === "aborted")) return false;
+    return typeof typed.role === "string";
+  });
+  while (cleaned.length) {
+    const last = cleaned[cleaned.length - 1] as { role?: unknown; content?: unknown };
+    const hasToolCall =
+      last.role === "assistant" &&
+      Array.isArray(last.content) &&
+      last.content.some((block) => block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall");
+    if (!hasToolCall) break;
+    cleaned.pop();
+  }
+  return cleaned;
+}
+
+function sendCheckpoint(message: WorkerCheckpointMessage): void {
+  if (sent || !process.send) return;
+  try {
+    process.send(message);
+  } catch {
+    // A checkpoint is advisory; never let IPC trouble fail the run.
+  }
+}
 
 export function buildTraceForPayload(
   payload: WorkerPayload,
@@ -216,16 +268,21 @@ async function runAgent(
     };
   }
 
-  const provider = getProvider(payload.provider);
-  if (!hasProviderEnv(provider.id)) {
+  const provider = getProvider(payload.provider, payload.customProviders, payload.ollamaBaseUrl);
+  if (!hasProviderEnv(provider.id, payload.customProviders)) {
     return {
       budget,
       result: { status: "failed", error: `未配置 ${provider.label} API Key。请在设置里配置。` },
     };
   }
 
-  const models = builtinModels();
-  const model = resolveModel(models, provider.id, payload.model);
+  const models = getModels({
+    customProviders: payload.customProviders,
+    ollamaBaseUrl: payload.ollamaBaseUrl,
+    ensureProviderId: provider.id,
+    ensureModelId: payload.model,
+  });
+  const model = resolveModel(models, provider.id, payload.model, payload.customProviders, payload.ollamaBaseUrl);
   let finished: WorkerResult | undefined;
   let streamedText = "";
   let assistantError = "";
@@ -272,15 +329,20 @@ async function runAgent(
    */
   const budgeted = guardTools([finishTool, ...capability], budget) as AgentTool<any>[];
 
+  const resumeMessages = payload.resume ? sanitizeResumeMessages(payload.resume.messages) : [];
   const agent = new Agent({
     initialState: {
       systemPrompt: payload.systemPrompt,
       model,
       tools: budgeted,
       thinkingLevel: model.reasoning ? "low" : "off",
+      ...(resumeMessages.length ? { messages: resumeMessages as any[] } : {}),
     },
     streamFn: models.streamSimple.bind(models),
   });
+  let lastTool: string | undefined;
+  let lastToolAt: string | undefined;
+  const cumulativeSteps = () => resumedSteps + Math.max(0, budget.steps - budgetStepOffset);
 
   // Hard wall-clock deadline: the parent kills the process a little later, so
   // this is the worker's chance to write a partial result instead of dying
@@ -325,7 +387,20 @@ async function runAgent(
         role: "tool",
         toolCalls: [{ name: String(event.toolName), args: safeJson(event.args) }],
       });
+    } else if (event.type === "turn_end") {
+      // A turn is complete (assistant message + all its tool results): the
+      // transcript is at a consistent boundary and safe to resume from.
+      sendCheckpoint({
+        type: "checkpoint",
+        steps: cumulativeSteps(),
+        lastTool,
+        lastToolAt,
+        messages: trimMessages([...(agent.state.messages ?? [])]),
+        partialText: streamedText ? streamedText.slice(0, 4_000) : undefined,
+      });
     } else if (event.type === "tool_execution_end") {
+      lastTool = String(event.toolName ?? "") || lastTool;
+      lastToolAt = new Date().toISOString();
       const last = [...traceMessages].reverse().find((message) => message.toolCalls?.some((call) => call.result === undefined));
       const call = last?.toolCalls?.find((item) => item.result === undefined);
       if (call) {
@@ -337,7 +412,7 @@ async function runAgent(
   });
 
   try {
-    await agent.prompt(payload.userMessage);
+    await agent.prompt(resumeMessages.length ? resumeInstruction(resumedSteps) : payload.userMessage);
   } finally {
     clearTimeout(deadline);
   }
@@ -403,12 +478,22 @@ process.on("message", async (message: unknown) => {
   traceMessages = [{ role: "user", text: payload.userMessage }];
   traceUsage = { inputTokens: 0, outputTokens: 0 };
   const budget = new RunBudget(payload.budget);
+  const resuming = Boolean(payload.resume && sanitizeResumeMessages(payload.resume.messages).length);
+  if (!resuming) payload.resume = undefined;
+  resumedSteps = resuming ? Math.max(0, Math.floor(Number(payload.resume?.steps ?? 0)) || 0) : 0;
+  // The step limit is per task, not per attempt: charge the steps the
+  // interrupted attempt already used, but always leave room to wrap up.
+  budgetStepOffset = resuming ? Math.min(resumedSteps, Math.max(0, payload.budget.maxSteps - 2)) : 0;
+  if (budgetStepOffset) budget.addStep(budgetStepOffset);
+  if (resuming) {
+    traceMessages.push({ role: "user", text: resumeInstruction(resumedSteps) });
+  }
   try {
     const { result } = await runAgent(payload, budget);
     traceUsage.costUsd = Number(budget.costUsd.toFixed(6));
     finish({
       ...result,
-      steps: budget.steps,
+      steps: Math.max(0, budget.steps - budgetStepOffset),
       costUsd: Number(budget.costUsd.toFixed(6)),
       inputTokens: budget.inputTokens,
       outputTokens: budget.outputTokens,

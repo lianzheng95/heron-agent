@@ -3,7 +3,7 @@
 > 状态：v0.5 规划基线 + v0.7 实现补充（见 §8）。
 > 范围：**只做 AI 信息流**。其他领域/工具在 v1 明确回复"未接入，暂时无法完成"。
 >
-> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 46 个插件、47 种来源类型、95 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
+> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 59 个插件、56 种来源类型、218 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
 
 本文件把 v1 的 Source、Tool、Permission 定义完整，作为实现与评审的基线。
 
@@ -182,7 +182,7 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 完整清单与统计见 [`sources.md`](./sources.md)。要点：
 
-- **来源（插件）**：46 个插件 / 47 种来源类型，完整清单见 [`sources.md`](./sources.md)；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件，轮询覆盖 arXiv、RSS/Atom、IMAP 邮箱、日历 ICS、GitHub 等。
+- **来源（插件）**：59 个插件 / 56 种来源类型，完整清单见 [`sources.md`](./sources.md)；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件，轮询覆盖 arXiv、RSS/Atom、IMAP 邮箱、日历 ICS、GitHub 等。
 - **工具（95 个）**：完整清单见 [`sources.md`](./sources.md)；外加 worker 内置 `finish_task`。
 - **权限**：插件开关 + 工具级开关 + Monitor 收窄，三层取交集；所有调用经同一网关审计，被拒绝记为 `denied`。
 - **上下文隔离**：worker 只收到自己任务所属插件的工具 schema 与提示词片段。

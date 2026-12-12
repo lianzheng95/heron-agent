@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { upgradeSqlite, type SqliteUpgradeResult } from "./sqlite-upgrade.js";
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 21;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS monitors (
   output_json            TEXT,
   tools_json             TEXT,
   group_name             TEXT,
+  workspace_dir          TEXT,
   max_summary_chars      INTEGER,
   origin_type            TEXT,
   origin_chat_session_id TEXT,
@@ -142,6 +144,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   bookmarked             INTEGER NOT NULL DEFAULT 0,
   bookmarked_at          TEXT,
   bookmark_rank          INTEGER NOT NULL DEFAULT 0,
+  workspace_dir          TEXT,
   created_at             TEXT NOT NULL,
   started_at             TEXT,
   finished_at            TEXT
@@ -188,7 +191,8 @@ CREATE TABLE IF NOT EXISTS outbox (
   error             TEXT,
   next_attempt_at   TEXT,
   created_at        TEXT NOT NULL,
-  sent_at           TEXT
+  sent_at           TEXT,
+  read_at           TEXT
 );
 
 CREATE INDEX IF NOT EXISTS outbox_status_created ON outbox (status, created_at);
@@ -210,27 +214,52 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 CREATE INDEX IF NOT EXISTS tool_calls_created ON tool_calls (created_at);
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
-  id         TEXT PRIMARY KEY,
-  title      TEXT NOT NULL,
-  pinned     INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL,
+  pinned        INTEGER NOT NULL DEFAULT 0,
+  workspace_dir TEXT,
+  automation_id TEXT,
+  parent_session_id TEXT,
+  forked_from_message_id TEXT,
+  forked_from_title TEXT,
+  forked_at     TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS chat_messages (
-  id         TEXT PRIMARY KEY,
-  session_id TEXT,
-  role       TEXT NOT NULL,
-  text       TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  thinking   TEXT,
-  tools_json TEXT,
-  usage_json TEXT,
-  context_json TEXT,
-  probe_json TEXT
+  id              TEXT PRIMARY KEY,
+  session_id      TEXT,
+  role            TEXT NOT NULL,
+  text            TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  thinking        TEXT,
+  tools_json      TEXT,
+  usage_json      TEXT,
+  context_json    TEXT,
+  references_json TEXT,
+  task_card_json  TEXT,
+  probe_json      TEXT,
+  bookmarked      INTEGER NOT NULL DEFAULT 0,
+  bookmarked_at   TEXT
 );
 
 CREATE INDEX IF NOT EXISTS chat_created ON chat_messages (created_at);
+
+CREATE TABLE IF NOT EXISTS activity_logs (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,
+  source        TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  summary       TEXT,
+  target_ref    TEXT,
+  url           TEXT,
+  dedupe_key    TEXT NOT NULL UNIQUE,
+  occurred_at   TEXT NOT NULL,
+  metadata_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS activity_logs_occurred ON activity_logs (occurred_at DESC);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id             TEXT PRIMARY KEY,
@@ -316,6 +345,7 @@ CREATE TABLE IF NOT EXISTS workbenches (
   instructions    TEXT NOT NULL DEFAULT '',
   skill_ids_json  TEXT NOT NULL DEFAULT '[]',
   chat_session_id TEXT,
+  workspace_dir   TEXT,
   pinned          INTEGER NOT NULL DEFAULT 0,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
@@ -349,6 +379,85 @@ CREATE TABLE IF NOT EXISTS workbench_artifacts (
 );
 
 CREATE INDEX IF NOT EXISTS workbench_artifacts_workbench ON workbench_artifacts (workbench_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS schedules (
+  id                     TEXT PRIMARY KEY,
+  name                   TEXT,
+  group_name             TEXT,
+  instruction            TEXT NOT NULL,
+  time_of_day            TEXT NOT NULL,
+  frequency              TEXT NOT NULL,
+  weekday                INTEGER,
+  enabled                INTEGER NOT NULL DEFAULT 1,
+  next_at                TEXT NOT NULL,
+  last_run_at            TEXT,
+  tools_json             TEXT,
+  output_json            TEXT,
+  workspace_dir          TEXT,
+  origin_type            TEXT,
+  origin_chat_session_id TEXT,
+  provenance_tags_json   TEXT,
+  created_at             TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules (enabled, next_at);
+
+CREATE TABLE IF NOT EXISTS custom_skills (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  summary          TEXT NOT NULL,
+  instructions     TEXT NOT NULL,
+  prompt_template  TEXT,
+  scenario_ids_json TEXT NOT NULL DEFAULT '[]',
+  tools_json       TEXT NOT NULL DEFAULT '[]',
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  origin           TEXT NOT NULL DEFAULT 'manual',
+  usage_count      INTEGER NOT NULL DEFAULT 0,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_playbooks (
+  id          TEXT PRIMARY KEY,
+  plugin_id   TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  symptom     TEXT NOT NULL,
+  guidance    TEXT NOT NULL,
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  hit_count   INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS agent_playbooks_plugin ON agent_playbooks (plugin_id, enabled);
+
+CREATE TABLE IF NOT EXISTS internal_proposals (
+  id                  TEXT PRIMARY KEY,
+  kind                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'pending',
+  title               TEXT NOT NULL,
+  summary             TEXT NOT NULL,
+  evidence_json       TEXT NOT NULL DEFAULT '[]',
+  payload_json        TEXT NOT NULL DEFAULT '{}',
+  backtest_json       TEXT,
+  applied_resource_id TEXT,
+  created_at          TEXT NOT NULL,
+  resolved_at         TEXT
+);
+
+CREATE INDEX IF NOT EXISTS internal_proposals_status ON internal_proposals (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS evolution_commits (
+  id                 TEXT PRIMARY KEY,
+  proposal_id        TEXT NOT NULL,
+  title              TEXT NOT NULL,
+  commit_sha         TEXT,
+  pre_merge_sha      TEXT,
+  files_changed_json TEXT NOT NULL DEFAULT '[]',
+  status             TEXT NOT NULL DEFAULT 'applied',
+  created_at         TEXT NOT NULL,
+  reverted_at        TEXT
+);
 `;
 
 export type Row = Record<string, unknown>;
@@ -371,6 +480,8 @@ function bindParams(params: readonly unknown[]): Array<string | number | bigint 
 export class Db {
   readonly file: string;
   readonly handle: DatabaseSync;
+  /** What opening this file did: from/to schema, pre-upgrade snapshot, downgrade. */
+  readonly upgrade: SqliteUpgradeResult;
   private statements = new Map<string, StatementSync>();
   private txDepth = 0;
 
@@ -382,17 +493,23 @@ export class Db {
     this.handle.exec("PRAGMA synchronous = NORMAL");
     this.handle.exec("PRAGMA foreign_keys = ON");
     this.handle.exec("PRAGMA busy_timeout = 5000");
-    this.handle.exec(SCHEMA);
-    this.migrate();
-    this.setMeta("schema_version", String(SCHEMA_VERSION));
+    this.upgrade = upgradeSqlite(this.handle, {
+      file,
+      label: "alwayson",
+      targetVersion: SCHEMA_VERSION,
+      schema: SCHEMA,
+      migrate: (fromVersion) => this.migrate(fromVersion),
+      warn: (message, details) => console.warn(`[db] ${message} ${JSON.stringify(details)}`),
+    });
+    if (!this.upgrade.newerThanApp) this.setMeta("schema_version", String(SCHEMA_VERSION));
   }
 
   /**
    * Forward-only migrations. Every step must be idempotent: an existing v0.0.2
-   * database has tables but not the columns added in v0.0.3.
+   * database has tables but not the columns added in v0.0.3. Runs inside the
+   * single upgrade transaction opened by `upgradeSqlite`.
    */
-  private migrate(): void {
-    const version = Number(this.handle.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+  private migrate(version: number): void {
     if (version < 2) {
       this.addColumnIfMissing("monitors", "output_json", "TEXT");
       this.addColumnIfMissing("monitors", "tools_json", "TEXT");
@@ -553,7 +670,107 @@ export class Db {
       // a session lazily on first open, so no data backfill is required.
       this.addColumnIfMissing("workbenches", "chat_session_id", "TEXT");
     }
-    this.handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    if (version < 18) {
+      this.addColumnIfMissing("chat_sessions", "workspace_dir", "TEXT");
+      this.addColumnIfMissing("chat_sessions", "automation_id", "TEXT");
+      this.addColumnIfMissing("monitors", "workspace_dir", "TEXT");
+      this.addColumnIfMissing("schedules", "name", "TEXT");
+      this.addColumnIfMissing("schedules", "group_name", "TEXT");
+      this.addColumnIfMissing("schedules", "tools_json", "TEXT");
+      this.addColumnIfMissing("schedules", "output_json", "TEXT");
+      this.addColumnIfMissing("schedules", "workspace_dir", "TEXT");
+      this.addColumnIfMissing("workbenches", "workspace_dir", "TEXT");
+      this.addColumnIfMissing("tasks", "workspace_dir", "TEXT");
+      this.addColumnIfMissing("chat_messages", "references_json", "TEXT");
+      this.addColumnIfMissing("chat_messages", "task_card_json", "TEXT");
+      this.addColumnIfMissing("outbox", "read_at", "TEXT");
+      this.handle.exec(`
+        CREATE TABLE IF NOT EXISTS custom_skills (
+          id               TEXT PRIMARY KEY,
+          name             TEXT NOT NULL,
+          summary          TEXT NOT NULL,
+          instructions     TEXT NOT NULL,
+          prompt_template  TEXT,
+          scenario_ids_json TEXT NOT NULL DEFAULT '[]',
+          tools_json       TEXT NOT NULL DEFAULT '[]',
+          enabled          INTEGER NOT NULL DEFAULT 1,
+          origin           TEXT NOT NULL DEFAULT 'manual',
+          usage_count      INTEGER NOT NULL DEFAULT 0,
+          created_at       TEXT NOT NULL,
+          updated_at       TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_playbooks (
+          id          TEXT PRIMARY KEY,
+          plugin_id   TEXT NOT NULL,
+          title       TEXT NOT NULL,
+          symptom     TEXT NOT NULL,
+          guidance    TEXT NOT NULL,
+          enabled     INTEGER NOT NULL DEFAULT 1,
+          hit_count   INTEGER NOT NULL DEFAULT 0,
+          created_at  TEXT NOT NULL,
+          updated_at  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_playbooks_plugin ON agent_playbooks (plugin_id, enabled);
+        CREATE TABLE IF NOT EXISTS internal_proposals (
+          id                  TEXT PRIMARY KEY,
+          kind                TEXT NOT NULL,
+          status              TEXT NOT NULL DEFAULT 'pending',
+          title               TEXT NOT NULL,
+          summary             TEXT NOT NULL,
+          evidence_json       TEXT NOT NULL DEFAULT '[]',
+          payload_json        TEXT NOT NULL DEFAULT '{}',
+          backtest_json       TEXT,
+          applied_resource_id TEXT,
+          created_at          TEXT NOT NULL,
+          resolved_at         TEXT
+        );
+        CREATE INDEX IF NOT EXISTS internal_proposals_status ON internal_proposals (status, created_at DESC);
+        CREATE TABLE IF NOT EXISTS evolution_commits (
+          id                 TEXT PRIMARY KEY,
+          proposal_id        TEXT NOT NULL,
+          title              TEXT NOT NULL,
+          commit_sha         TEXT,
+          pre_merge_sha      TEXT,
+          files_changed_json TEXT NOT NULL DEFAULT '[]',
+          status             TEXT NOT NULL DEFAULT 'applied',
+          created_at         TEXT NOT NULL,
+          reverted_at        TEXT
+        );
+      `);
+    }
+    if (version < 19) {
+      this.addColumnIfMissing("chat_messages", "bookmarked", "INTEGER NOT NULL DEFAULT 0");
+      this.addColumnIfMissing("chat_messages", "bookmarked_at", "TEXT");
+      this.handle.exec("CREATE INDEX IF NOT EXISTS chat_bookmarked ON chat_messages (bookmarked, bookmarked_at DESC)");
+    }
+    if (version < 20) {
+      this.handle.exec(`
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id            TEXT PRIMARY KEY,
+          kind          TEXT NOT NULL,
+          source        TEXT NOT NULL,
+          title         TEXT NOT NULL,
+          summary       TEXT,
+          target_ref    TEXT,
+          url           TEXT,
+          dedupe_key    TEXT NOT NULL UNIQUE,
+          occurred_at   TEXT NOT NULL,
+          metadata_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS activity_logs_occurred ON activity_logs (occurred_at DESC);
+      `);
+    }
+    if (version < 21) {
+      // Branch a conversation from any message: the new session remembers where
+      // it forked from so the UI can show lineage, while messages are copied.
+      this.addColumnIfMissing("chat_sessions", "parent_session_id", "TEXT");
+      this.addColumnIfMissing("chat_sessions", "forked_from_message_id", "TEXT");
+      this.addColumnIfMissing("chat_sessions", "forked_from_title", "TEXT");
+      this.addColumnIfMissing("chat_sessions", "forked_at", "TEXT");
+      this.handle.exec(
+        "CREATE INDEX IF NOT EXISTS chat_sessions_parent ON chat_sessions (parent_session_id, created_at DESC)",
+      );
+    }
   }
 
   private addColumnIfMissing(table: string, column: string, definition: string): void {

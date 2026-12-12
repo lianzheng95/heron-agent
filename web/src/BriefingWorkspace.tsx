@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { downloadFile, getDigest, getWeeklyReport } from "./api";
+import { downloadFile, getDigest, getWeeklyReport, saveSettings, scanActivities } from "./api";
 import { ProvenanceChips } from "./WorkspaceViews";
-import type { ChatSession, Digest, Monitor, Schedule, Task, WeeklyReport } from "./types";
+import type { ActivityEntry, ActivityKind, ChatSession, Digest, Monitor, Schedule, Task, WeeklyReport } from "./types";
 import type { BriefingPeriod, MonitorSubTab } from "./Sidebar";
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 
 function timeLabel(iso?: string): string {
   if (!iso) return "";
@@ -32,10 +34,103 @@ function shiftLocalDay(day: string, deltaDays: number): string {
   return localDayString(d);
 }
 
+const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
+  feishu_doc: "飞书文档",
+  feishu_chat: "飞书协作",
+  workspace_fs: "本地工作区",
+  git_commit: "代码提交",
+  task_done: "任务产出",
+  manual_note: "手动记录",
+};
+
+function ActivityJournalSection({
+  title,
+  entries,
+  scanning,
+  scanMessage,
+  onScanNow,
+}: {
+  title: string;
+  entries: ActivityEntry[];
+  scanning: boolean;
+  scanMessage: string;
+  onScanNow: () => void;
+}) {
+  return (
+    <section className="activity-journal-card">
+      <div className="activity-journal-head">
+        <div>
+          <strong style={{ fontSize: 14.5 }}>{title}（{entries.length}）</strong>
+          <div className="view-muted" style={{ fontSize: 12, marginTop: 2 }}>
+            自动感知已开启信息源中的个人动态（飞书云文档编辑、飞书协同、本地工作区与 Git 提交）并落盘至本地 journal/YYYY-MM-DD.md。
+          </div>
+        </div>
+        <button
+          type="button"
+          className="secondary-btn small"
+          disabled={scanning}
+          onClick={onScanNow}
+        >
+          {scanning ? "同步中…" : "🔄 立即同步足迹"}
+        </button>
+      </div>
+      {scanMessage && (
+        <div className="view-muted" style={{ fontSize: 12, marginBottom: 10, color: "var(--accent)" }}>
+          {scanMessage}
+        </div>
+      )}
+      {entries.length === 0 ? (
+        <div className="view-muted" style={{ fontSize: 12.5 }}>
+          该时间段暂无自动捕捉的个人动态；当你在已开启的飞书文档或绑定工作区编辑内容后，Heron 会在后台自动记入此处。
+        </div>
+      ) : (
+        <div className="activity-journal-list">
+          {entries.slice(0, 30).map((entry) => (
+            <article key={entry.id} className="activity-journal-item">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                  <span className="activity-kind-badge">
+                    {ACTIVITY_KIND_LABELS[entry.kind] ?? entry.kind}
+                  </span>
+                  {entry.title}
+                </div>
+                {entry.summary && (
+                  <div className="view-muted" style={{ fontSize: 12.5, marginTop: 4 }}>
+                    {entry.summary}
+                  </div>
+                )}
+                <div className="view-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+                  来源：{entry.source} · {timeLabel(entry.occurredAt)}
+                </div>
+              </div>
+              {entry.url && (
+                <a
+                  href={entry.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-btn"
+                  style={{ whiteSpace: "nowrap" }}
+                >
+                  打开原文档 ↗
+                </a>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** First-class Briefing workspace: Daily Digest + Weekly Report with clickable provenance chips. */
 export function BriefingWorkspace({
   period,
   onPeriodChange,
+  dailyEnabled = false,
+  dailyTime = "09:00",
+  weeklyEnabled = false,
+  weeklyDay = 0,
+  weeklyTime = "20:00",
   monitors,
   chatSessions,
   schedules,
@@ -46,9 +141,16 @@ export function BriefingWorkspace({
   onOpenChat,
   onOpenInbox,
   onDiscuss,
+  onOpenTaskBriefingConfig,
+  onSettingsChanged,
 }: {
   period: BriefingPeriod;
   onPeriodChange: (period: BriefingPeriod) => void;
+  dailyEnabled?: boolean;
+  dailyTime?: string;
+  weeklyEnabled?: boolean;
+  weeklyDay?: number;
+  weeklyTime?: string;
   monitors: Monitor[];
   chatSessions: ChatSession[];
   schedules: Schedule[];
@@ -59,7 +161,11 @@ export function BriefingWorkspace({
   onOpenChat: (id: string) => void;
   onOpenInbox: (monitorId?: string, eventId?: string) => void;
   onDiscuss: (task: Task) => void;
+  onOpenTaskBriefingConfig?: () => void;
+  onSettingsChanged?: () => Promise<void> | void;
 }) {
+  const [enabling, setEnabling] = useState(false);
+  const currentPeriodEnabled = period === "day" ? dailyEnabled : weeklyEnabled;
   const today = localDayString(new Date());
   const [date, setDate] = useState(today);
   const [weeksAgo, setWeeksAgo] = useState(0);
@@ -69,12 +175,19 @@ export function BriefingWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [scanningActivities, setScanningActivities] = useState(false);
+  const [scanMessage, setScanMessage] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const effectiveMonitorFilter =
     monitorFilter !== "all" && monitors.some((monitor) => monitor.id === monitorFilter) ? monitorFilter : "all";
   const monitorParam = effectiveMonitorFilter === "all" ? undefined : effectiveMonitorFilter;
 
   useEffect(() => {
+    if (!currentPeriodEnabled) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -104,7 +217,27 @@ export function BriefingWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [period, date, weeksAgo, monitorParam]);
+  }, [period, date, weeksAgo, monitorParam, currentPeriodEnabled, reloadNonce]);
+
+  const handleScanActivities = async () => {
+    setScanningActivities(true);
+    setScanMessage("");
+    try {
+      const res = await scanActivities();
+      setScanMessage(
+        res.added > 0
+          ? `已捕捉并落盘 ${res.added} 条新工作足迹${res.feishuError ? `（飞书提示：${res.feishuError}）` : ""}`
+          : res.feishuError
+            ? `工作区已是最新（飞书提示：${res.feishuError}）`
+            : "工作足迹已是最新，没有未记录的新变更。",
+      );
+      setReloadNonce((n) => n + 1);
+    } catch (err) {
+      setScanMessage(err instanceof Error ? err.message : "同步工作足迹失败");
+    } finally {
+      setScanningActivities(false);
+    }
+  };
 
   const markdown = period === "day" ? digest?.markdown ?? "" : weekly?.markdown ?? "";
 
@@ -161,15 +294,38 @@ export function BriefingWorkspace({
     [weekly],
   );
 
+  const handleEnableNow = async () => {
+    setEnabling(true);
+    setError("");
+    try {
+      if (period === "day") {
+        await saveSettings({ briefingDailyEnabled: true, briefingDailyTime: dailyTime });
+      } else {
+        await saveSettings({
+          briefingWeeklyEnabled: true,
+          briefingWeeklyDay: weeklyDay,
+          briefingWeeklyTime: weeklyTime,
+        });
+      }
+      await onSettingsChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "开启简报任务失败");
+    } finally {
+      setEnabling(false);
+    }
+  };
+
   return (
     <section className="workspace-view briefing-view">
       <header className="view-head">
         <div>
-          <h1>{period === "day" ? "日报 · 每日摘要" : "周报 · 每周汇总"}</h1>
+          <h1>{period === "day" ? "日报 · 每日简报" : "周报 · 每周汇总"}</h1>
           <p className="view-sub">
-            {period === "day"
-              ? "按天沉淀所有任务的产出与跳过记录，每条均可点击来源标签回溯原任务或原对话。"
-              : "按自然周汇总成果、精选收藏、来源分布与周环比趋势，方便每周复盘。"}
+            {currentPeriodEnabled
+              ? period === "day"
+                ? `已开启每日自动更新（每天 ${dailyTime}）· 汇总各任务的产出与来源脉络。`
+                : `已开启每周自动更新（每${WEEKDAYS[weeklyDay] ?? "周日"} ${weeklyTime}）· 汇总成果与趋势对比。`
+              : "简报属于按需开启的定时任务，在「任务 → 简报任务开关」开启后每日/每周自动更新。"}
           </p>
         </div>
         <div className="view-actions">
@@ -181,7 +337,7 @@ export function BriefingWorkspace({
               className={`ghost-btn small ${period === "day" ? "is-active" : ""}`}
               onClick={() => onPeriodChange("day")}
             >
-              日报
+              日报 {dailyEnabled ? "●" : ""}
             </button>
             <button
               type="button"
@@ -190,17 +346,56 @@ export function BriefingWorkspace({
               className={`ghost-btn small ${period === "week" ? "is-active" : ""}`}
               onClick={() => onPeriodChange("week")}
             >
-              周报
+              周报 {weeklyEnabled ? "●" : ""}
             </button>
           </div>
-          <button type="button" className="ghost-btn small" disabled={!markdown} onClick={() => void copyMarkdown()}>
-            {copied ? "已复制" : "复制 Markdown"}
-          </button>
-          <button type="button" className="ghost-btn small" disabled={!markdown} onClick={exportMarkdown}>
-            导出 .md
-          </button>
+          {onOpenTaskBriefingConfig && (
+            <button type="button" className="secondary-btn small" onClick={onOpenTaskBriefingConfig}>
+              ⚙ 简报开关配置
+            </button>
+          )}
+          {currentPeriodEnabled && (
+            <>
+              <button type="button" className="ghost-btn small" disabled={!markdown} onClick={() => void copyMarkdown()}>
+                {copied ? "已复制" : "复制 Markdown"}
+              </button>
+              <button type="button" className="ghost-btn small" disabled={!markdown} onClick={exportMarkdown}>
+                导出 .md
+              </button>
+            </>
+          )}
         </div>
       </header>
+
+      {!currentPeriodEnabled ? (
+        <div className="briefing-optin-card">
+          <div className="briefing-optin-icon" aria-hidden>
+            {period === "day" ? "☀" : "▦"}
+          </div>
+          <h2>{period === "day" ? "每日简报任务尚未开启" : "每周汇总任务尚未开启"}</h2>
+          <p className="view-muted">
+            {period === "day"
+              ? `开启后，Heron 将在每天 ${dailyTime} 自动汇总当天所有任务的完成产出并更新到日报栏。`
+              : `开启后，Heron 将在每${WEEKDAYS[weeklyDay] ?? "周日"} ${weeklyTime} 自动生成自然周复盘与趋势图并更新到周报栏。`}
+          </p>
+          <div className="briefing-optin-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              disabled={enabling}
+              onClick={() => void handleEnableNow()}
+            >
+              {enabling ? "开启中…" : period === "day" ? "立即开启每日简报任务" : "立即开启每周周报任务"}
+            </button>
+            {onOpenTaskBriefingConfig && (
+              <button type="button" className="secondary-btn" onClick={onOpenTaskBriefingConfig}>
+                前往「任务」自定义时间
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
 
       <div className="thread-toolbar briefing-toolbar">
         {period === "day" ? (
@@ -272,8 +467,17 @@ export function BriefingWorkspace({
             <div className="briefing-kpi"><span>完成</span><strong>{digest.done}</strong></div>
             <div className="briefing-kpi"><span>跳过</span><strong>{digest.cancelled}</strong></div>
             <div className="briefing-kpi"><span>涉及任务</span><strong>{digest.monitorCount}</strong></div>
+            <div className="briefing-kpi"><span>个人足迹</span><strong>{digest.activityCount ?? digest.activities?.length ?? 0}</strong></div>
             <div className="briefing-kpi"><span>收藏</span><strong>{digest.bookmarked ?? 0}</strong></div>
           </div>
+
+          <ActivityJournalSection
+            title="📌 今日个人工作足迹（飞书文档 / 协作 / 工作区）"
+            entries={digest.activities ?? []}
+            scanning={scanningActivities}
+            scanMessage={scanMessage}
+            onScanNow={() => void handleScanActivities()}
+          />
 
           {digest.items.length === 0 ? (
             <div className="thread-empty">
@@ -336,11 +540,20 @@ export function BriefingWorkspace({
             <div className="briefing-kpi"><span>本周完成</span><strong>{weekly.done}</strong></div>
             <div className="briefing-kpi"><span>跳过</span><strong>{weekly.cancelled}</strong></div>
             <div className="briefing-kpi"><span>活跃任务</span><strong>{weekly.monitorCount}</strong></div>
+            <div className="briefing-kpi"><span>个人足迹</span><strong>{weekly.activityCount ?? weekly.activities?.length ?? 0}</strong></div>
             <div className="briefing-kpi"><span>收藏精选</span><strong>{weekly.bookmarked}</strong></div>
             {typeof weekly.costUsd === "number" && weekly.costUsd > 0 && (
               <div className="briefing-kpi"><span>运行花费</span><strong>${weekly.costUsd.toFixed(3)}</strong></div>
             )}
           </div>
+
+          <ActivityJournalSection
+            title="📌 本周个人工作足迹汇总（飞书文档 / 协作 / 工作区）"
+            entries={weekly.activities ?? []}
+            scanning={scanningActivities}
+            scanMessage={scanMessage}
+            onScanNow={() => void handleScanActivities()}
+          />
 
           <div className="briefing-trend">
             <strong>周报趋势：</strong>
@@ -514,6 +727,8 @@ export function BriefingWorkspace({
             ))
           )}
         </div>
+      )}
+        </>
       )}
     </section>
   );

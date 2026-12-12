@@ -1,0 +1,454 @@
+/* Life subscriptions — travel / food / shopping / jobs. */
+
+.life-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 22px 26px 40px;
+  overflow-y: auto;
+}
+
+.life-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.life-kicker {
+  display: inline-block;
+  margin-bottom: 4px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+
+.life-head h2 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+
+.life-head p {
+  max-width: 760px;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.life-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.life-tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--ink-2);
+  text-align: left;
+  transition: 150ms ease;
+}
+
+.life-tab > span:first-child {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.life-tab > span:nth-child(2) {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.life-tab small {
+  color: var(--ink-4);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.life-tab em {
+  margin-left: auto;
+  min-width: 22px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-style: normal;
+  text-align: center;
+}
+
+.life-tab:hover,
+.life-tab.active {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 42%, var(--surface));
+  color: var(--ink);
+}
+
+.life-tab.active em {
+  background: var(--accent);
+  color: #fff;
+}
+
+.life-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--accent-soft) 50%, transparent), transparent 55%),
+    var(--surface);
+}
+
+.life-summary strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+
+.life-summary p {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.life-plugin-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.life-plugin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 11px;
+}
+
+.life-plugin-icon {
+  font-size: 13px;
+}
+
+.life-plugin-name {
+  color: var(--ink-2);
+}
+
+.life-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.life-badge.ok {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.life-badge.warn {
+  background: color-mix(in srgb, #d69a2d 18%, transparent);
+  color: #a86d0a;
+}
+
+.life-badge.muted {
+  background: var(--surface-3, var(--surface-2));
+  color: var(--ink-4);
+}
+
+.life-forms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+}
+
+.life-card,
+.life-panel {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.life-card {
+  padding: 16px;
+}
+
+.life-card > header,
+.life-panel > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.life-card h3,
+.life-panel h3 {
+  margin: 2px 0 0;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.life-card-kicker {
+  color: var(--ink-4);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.life-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.life-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.life-field > span {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.life-field input,
+.life-field select {
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--canvas);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.life-field input:focus,
+.life-field select:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.life-field small {
+  color: var(--ink-4);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.life-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.life-checkbox input {
+  width: 15px;
+  min-height: 0;
+  height: 15px;
+  margin: 0;
+}
+
+.life-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 13px;
+}
+
+.life-form-note {
+  color: var(--ink-4);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.life-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.life-panel {
+  min-width: 0;
+  padding: 15px 16px;
+}
+
+.life-panel > header {
+  align-items: baseline;
+  margin-bottom: 10px;
+}
+
+.life-panel > header span {
+  color: var(--ink-4);
+  font-size: 11px;
+}
+
+.life-empty {
+  margin: 8px 0 4px;
+  padding: 18px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.life-sub-list,
+.life-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.life-sub-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 56%, transparent);
+}
+
+.life-sub-main {
+  min-width: 0;
+}
+
+.life-sub-main strong {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.life-sub-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 3px;
+  color: var(--ink-4);
+  font-size: 10px;
+}
+
+.life-type {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-3);
+}
+
+.life-sub-error {
+  margin: 5px 0 0;
+  color: #b54a3d;
+  font-size: 10px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.life-sub-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.text-btn.danger {
+  color: #b54a3d;
+}
+
+.life-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+}
+
+.life-task:hover {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+.life-task .status-dot {
+  flex: 0 0 auto;
+}
+
+.life-task-title {
+  overflow: hidden;
+  flex: 1;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.life-task-time {
+  flex: 0 0 auto;
+  color: var(--ink-4);
+  font-size: 10px;
+}
+
+@media (max-width: 980px) {
+  .life-workspace {
+    padding: 16px 14px 34px;
+  }
+
+  .life-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .life-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .life-head {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 560px) {
+  .life-tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .life-sub-row {
+    flex-direction: column;
+  }
+}
