@@ -52,9 +52,13 @@ function allAllowedBundleTools(): Set<string> {
 
 function exportableSourceConfig(source: Source): SourceConfig {
   if (LEGACY_PORTABLE_TYPES.has(source.type)) {
+    const mirrors = Array.isArray(source.config.mirrors)
+      ? source.config.mirrors.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
     return {
       ...(source.config.query ? { query: source.config.query } : {}),
       ...(source.config.url ? { url: source.config.url } : {}),
+      ...(mirrors.length ? { mirrors } : {}),
       ...(source.config.maxItems ? { maxItems: source.config.maxItems } : {}),
     };
   }
@@ -120,6 +124,17 @@ function cleanSource(raw: unknown): SourceSpec {
       config.url = url.slice(0, 500);
     } else if (type === "rss" || type === "calendar") {
       throw new Error(`${type} 来源缺少 http(s) 地址`);
+    }
+    if (Array.isArray(rawConfig.mirrors)) {
+      const mirrors: string[] = [];
+      for (const entry of rawConfig.mirrors.slice(0, 5)) {
+        if (typeof entry !== "string" || !entry.trim()) continue;
+        const mirror = entry.trim();
+        if (!/^https?:\/\//i.test(mirror)) throw new Error("镜像地址必须是 http(s)");
+        assertPublicUrlSyntax(mirror);
+        mirrors.push(mirror.slice(0, 500));
+      }
+      if (mirrors.length) config.mirrors = mirrors;
     }
     if (typeof rawConfig.maxItems === "number" && Number.isFinite(rawConfig.maxItems)) {
       config.maxItems = Math.max(1, Math.min(50, Math.floor(rawConfig.maxItems)));

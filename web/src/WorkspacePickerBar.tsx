@@ -126,93 +126,171 @@ export function WorkspacePickerBar({
 
   return (
     <div className={`ws-picker-bar ${compact ? "is-compact" : ""}`} ref={wrapRef}>
-      <div className="ws-picker-left">
-        <button
-          type="button"
-          className="ws-picker-trigger"
-          onClick={() => setMenuOpen((prev) => !prev)}
-          title={`当前会话工作区：${effectivePath || "默认工作区"}\n点击切换或浏览本地文件夹`}
-        >
-          <span className="ws-picker-ico" aria-hidden>📁</span>
-          <span className="ws-picker-label">工作区：</span>
-          <strong className="ws-picker-name">{folderBasename(effectivePath)}</strong>
-          {isDefault && <span className="ws-picker-tag">默认</span>}
-          {!isDefault && inheritedLabel && <span className="ws-picker-tag accent">{inheritedLabel}</span>}
-          <span className="ws-picker-caret" aria-hidden>▾</span>
-        </button>
-        <span className="ws-picker-path" title={effectivePath}>
-          {effectivePath}
-        </span>
-      </div>
-
-      <div className="ws-picker-right">
-        <button
-          type="button"
-          className="ws-picker-action"
-          onClick={() => void handleBrowseNativeOrModal()}
-          title="选择本地工作区文件夹"
-        >
-          切换目录
-        </button>
-        {effectivePath && (
+      {compact ? (
+        <>
+          {/* Compact inline chip: the composer's top-left context selector. No outer box. */}
           <button
             type="button"
-            className="ws-picker-action muted"
-            onClick={() => void handleOpenInExplorer()}
-            title={window.heronDesktop?.openPath ? "在系统资源管理器中打开" : "复制完整工作区路径"}
+            className={`ws-inline-trigger ${menuOpen ? "is-open" : ""}`}
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-haspopup="dialog"
+            aria-expanded={menuOpen}
+            title={`当前会话工作区：${effectivePath || "默认工作区"}（点击切换）`}
           >
-            {copied ? "已复制路径" : window.heronDesktop?.openPath ? "打开文件夹" : "复制路径"}
+            <span className="ws-inline-ico" aria-hidden>
+              📁
+            </span>
+            <span className="ws-inline-name">{folderBasename(effectivePath) || "默认工作区"}</span>
+            {isDefault && <span className="ws-inline-tag">默认</span>}
+            {!isDefault && inheritedLabel && <span className="ws-inline-tag accent">{inheritedLabel}</span>}
+            <span className="ws-inline-caret" aria-hidden>
+              ▾
+            </span>
           </button>
-        )}
-      </div>
 
-      {menuOpen && (
-        <div className="ws-picker-popover" role="dialog" aria-label="选择会话工作区">
-          <div className="ws-popover-head">切换当前会话工作区</div>
-          {defaultWorkspace && (
-            <button
-              type="button"
-              className={`ws-popover-item ${effectivePath === defaultWorkspace ? "active" : ""}`}
-              onClick={() => void applyPath(defaultWorkspace, true)}
-            >
-              <span className="ws-popover-ico">🏠</span>
-              <span className="ws-popover-main">
-                <strong>默认工作区（{folderBasename(defaultWorkspace)}）</strong>
-                <small>{defaultWorkspace}</small>
-              </span>
-              {effectivePath === defaultWorkspace && <span className="ws-check">✓</span>}
-            </button>
-          )}
-          {uniqueRecents.length > 0 && (
-            <>
-              <div className="ws-popover-subhead">最近使用</div>
-              {uniqueRecents.map((dir) => (
+          {menuOpen && (
+            <div className="ws-inline-popover" role="dialog" aria-label="切换会话工作区">
+              <div className="ws-inline-current" title={effectivePath}>
+                {effectivePath || "默认工作区"}
+              </div>
+              {defaultWorkspace && (
                 <button
                   type="button"
-                  key={dir}
-                  className="ws-popover-item"
-                  onClick={() => void applyPath(dir, true)}
+                  className={`ws-popover-item ${effectivePath === defaultWorkspace ? "active" : ""}`}
+                  onClick={() => void applyPath(defaultWorkspace, true)}
                 >
-                  <span className="ws-popover-ico">📁</span>
+                  <span className="ws-popover-ico">🏠</span>
                   <span className="ws-popover-main">
-                    <strong>{folderBasename(dir)}</strong>
-                    <small>{dir}</small>
+                    <strong>默认工作区（{folderBasename(defaultWorkspace)}）</strong>
+                    <small>{defaultWorkspace}</small>
                   </span>
+                  {effectivePath === defaultWorkspace && <span className="ws-check">✓</span>}
                 </button>
-              ))}
-            </>
+              )}
+              {uniqueRecents.length > 0 && (
+                <>
+                  <div className="ws-popover-subhead">最近使用</div>
+                  {uniqueRecents.map((dir) => (
+                    <button
+                      type="button"
+                      key={dir}
+                      className="ws-popover-item"
+                      onClick={() => void applyPath(dir, true)}
+                    >
+                      <span className="ws-popover-ico">📁</span>
+                      <span className="ws-popover-main">
+                        <strong>{folderBasename(dir)}</strong>
+                        <small>{dir}</small>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+              <div className="ws-inline-divider" role="separator" />
+              <button type="button" className="ws-inline-action" onClick={() => void handleBrowseNativeOrModal()}>
+                <span aria-hidden>📂</span> 浏览并切换本地文件夹…
+              </button>
+              {effectivePath && (
+                <button type="button" className="ws-inline-action" onClick={() => void handleOpenInExplorer()}>
+                  <span aria-hidden>{window.heronDesktop?.openPath ? "↗" : "⧉"}</span>{" "}
+                  {copied ? "已复制路径" : window.heronDesktop?.openPath ? "在资源管理器中打开" : "复制完整路径"}
+                </button>
+              )}
+              {error && <div className="ws-popover-error">{error}</div>}
+            </div>
           )}
-          <div className="ws-popover-foot">
+        </>
+      ) : (
+        <>
+          <div className="ws-picker-left">
             <button
               type="button"
-              className="primary-btn small"
-              onClick={() => void handleBrowseNativeOrModal()}
+              className="ws-picker-trigger"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              title={`当前会话工作区：${effectivePath || "默认工作区"}\n点击切换或浏览本地文件夹`}
             >
-              浏览本地文件夹…
+              <span className="ws-picker-ico" aria-hidden>📁</span>
+              <span className="ws-picker-label">工作区：</span>
+              <strong className="ws-picker-name">{folderBasename(effectivePath)}</strong>
+              {isDefault && <span className="ws-picker-tag">默认</span>}
+              {!isDefault && inheritedLabel && <span className="ws-picker-tag accent">{inheritedLabel}</span>}
+              <span className="ws-picker-caret" aria-hidden>▾</span>
             </button>
+            <span className="ws-picker-path" title={effectivePath}>
+              {effectivePath}
+            </span>
           </div>
-          {error && <div className="ws-popover-error">{error}</div>}
-        </div>
+
+          <div className="ws-picker-right">
+            <button
+              type="button"
+              className="ws-picker-action"
+              onClick={() => void handleBrowseNativeOrModal()}
+              title="选择本地工作区文件夹"
+            >
+              切换目录
+            </button>
+            {effectivePath && (
+              <button
+                type="button"
+                className="ws-picker-action muted"
+                onClick={() => void handleOpenInExplorer()}
+                title={window.heronDesktop?.openPath ? "在系统资源管理器中打开" : "复制完整工作区路径"}
+              >
+                {copied ? "已复制路径" : window.heronDesktop?.openPath ? "打开文件夹" : "复制路径"}
+              </button>
+            )}
+          </div>
+
+          {menuOpen && (
+            <div className="ws-picker-popover" role="dialog" aria-label="选择会话工作区">
+              <div className="ws-popover-head">切换当前会话工作区</div>
+              {defaultWorkspace && (
+                <button
+                  type="button"
+                  className={`ws-popover-item ${effectivePath === defaultWorkspace ? "active" : ""}`}
+                  onClick={() => void applyPath(defaultWorkspace, true)}
+                >
+                  <span className="ws-popover-ico">🏠</span>
+                  <span className="ws-popover-main">
+                    <strong>默认工作区（{folderBasename(defaultWorkspace)}）</strong>
+                    <small>{defaultWorkspace}</small>
+                  </span>
+                  {effectivePath === defaultWorkspace && <span className="ws-check">✓</span>}
+                </button>
+              )}
+              {uniqueRecents.length > 0 && (
+                <>
+                  <div className="ws-popover-subhead">最近使用</div>
+                  {uniqueRecents.map((dir) => (
+                    <button
+                      type="button"
+                      key={dir}
+                      className="ws-popover-item"
+                      onClick={() => void applyPath(dir, true)}
+                    >
+                      <span className="ws-popover-ico">📁</span>
+                      <span className="ws-popover-main">
+                        <strong>{folderBasename(dir)}</strong>
+                        <small>{dir}</small>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+              <div className="ws-popover-foot">
+                <button
+                  type="button"
+                  className="primary-btn small"
+                  onClick={() => void handleBrowseNativeOrModal()}
+                >
+                  浏览本地文件夹…
+                </button>
+              </div>
+              {error && <div className="ws-popover-error">{error}</div>}
+            </div>
+          )}
+        </>
       )}
 
       {browserOpen && (

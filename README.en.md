@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.0-0f766e?style=flat-square" alt="v1.0.0" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.1-0f766e?style=flat-square" alt="v1.0.1" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## What is Heron
 
-**v1.0.0 is the first stable release of Heron.**
+**Current version v1.0.1** (v1.0.0 was the first stable release).
 
 Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
@@ -81,7 +81,7 @@ A built-in office suite comparable to Feishu Docs, Sheets and Slides, exposed to
 
 ### Desktop pet
 
-- **50 animated scenes**: 10 frame-by-frame scenes plus 40 transparent Seedance video clips covering agent states, mouse interactions, idle life, holidays and weather.
+- **50 animated scenes**: 50 transparent Seedance video scenes (24fps, including 10 upgraded from the first frame-by-frame set), covering agent states, mouse interactions, idle life, holidays and weather.
 - Driven by real state (thinking / replying / working / booking / night watch) and by hover, click, drag, double-click, right-click, praise and scolding.
 - Generated assets are large and not checked in; regenerate them locally per [pet animations](docs/pet-animations.md). Without them the pet falls back to static art.
 
@@ -176,8 +176,9 @@ npm run check:secrets   # scan git-tracked files for secrets
 
 | Document | Contents |
 |---|---|
+| [v1.0.1 release notes](docs/releases/v1.0.1.md) | UX fixes, briefing rebuild and pet animations 50/50 |
 | [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
-| [Changelog](docs/CHANGELOG.md) | 1.0.0 and historical changes |
+| [Changelog](docs/CHANGELOG.md) | 1.0.1 / 1.0.0 and historical changes |
 | [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
 | [Sources](docs/sources.md) | 59 plugins and 218 tools |
 | [Plugin SDK](docs/plugins.md) | Writing your own plugin |

@@ -39,9 +39,9 @@
       "id": "idle",
       "name": "待机 · 呼吸与眨眼",
       "category": "agent",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 4.1,
+      "seconds": 4.0,
       "trigger": "默认常驻状态（无任务、无鼠标交互时）",
       "oneLine": "没有消息时，她安静地站在桌面角落，轻轻呼吸、眨眼、歪头张望，像真的在陪你。",
       "beats": [
@@ -57,14 +57,22 @@
       "firstFrame": "正面站立，双手自然下垂，睁眼温柔微笑，身体放松",
       "promptExtra": "背景完整透明（alpha 通道），不要出现桌子、地面、阴影或任何道具。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "安静站立，轻轻呼吸与眨眼，头发和羽翼轻微浮动，最后回到第一帧姿势，可无缝循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：安静站立，双手自然下垂；轻轻呼吸，胸口与肩膀缓慢起伏；自然眨眼一到两次；头先微微歪向右侧，再回正并歪向左侧，头发与羽翼随动作轻轻浮动；最后回到首帧姿势。镜头固定、角色全身保持在画面内、动作连贯流畅；幅度小而自然；结尾回到接近首帧的姿势，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
         "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/idle/idle.webm",
+        "poster": "/assets/pet/animations/videos/idle/poster.png",
+        "durationMs": 4000,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 96
       }
     },
     {
@@ -72,9 +80,9 @@
       "id": "greeting",
       "name": "开场 · 醒来与挥手",
       "category": "interaction",
-      "status": "done",
+      "status": "video-ready",
       "kind": "once",
-      "seconds": 2.1,
+      "seconds": 4.0,
       "trigger": "应用启动、托盘「显示陪伴桌宠」、桌宠隐藏后重新呼出",
       "oneLine": "被呼出或刚开机时，她从打盹中伸懒腰醒来、发现你、开心挥手，最后双手高举欢呼。",
       "beats": [
@@ -90,24 +98,33 @@
       "firstFrame": "蜷缩坐着打盹，双眼闭合，头轻轻低垂，翅膀像毯子盖着",
       "promptExtra": "动作像手绘动画一样连贯，表情依次为困倦→惊喜→开心；第6帧作为结束定格。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色从打盹中醒来，伸懒腰，发现镜头后开心地挥手，最后双手高举欢呼，动作活泼灵动。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧蜷坐打盹的姿势开始；闭眼伸懒腰、张嘴打哈欠；双手撑地、连续缓慢地站起来，一镜到底（不要跳切、不要瞬移、不要突然变大或缩小），起身过程中身体始终完整；站稳后睁眼看向镜头，开心微笑；抬起右手到胸前，再举过头顶挥手；最后双手高举、翅膀完全展开、头发飘起，开心欢呼。整个动作在 4 秒内连续完成，不要长时间停在坐姿；镜头固定、角色全身保持在画面内、动作连贯流畅。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
-      }
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/greeting/greeting.webm",
+        "poster": "/assets/pet/animations/videos/greeting/poster.png",
+        "durationMs": 4000,
+        "loop": false,
+        "fps": 24.0,
+        "frames": 96
+      },
+      "videoPromptNote": "take 2：第一版在 3.2s 从坐姿一帧跳到站姿，重生成时要求连续起身。"
     },
     {
       "no": 3,
       "id": "hover",
       "name": "鼠标滑过 · 探头好奇",
       "category": "interaction",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 3.7,
+      "seconds": 3.5,
       "trigger": "鼠标进入桌宠区域（hover）",
       "oneLine": "鼠标悬停时，她像被惊动的小动物：睁大眼睛、探头、歪头打量你。",
       "beats": [
@@ -123,14 +140,22 @@
       "firstFrame": "正面站立，平静微笑，双手自然下垂",
       "promptExtra": "六帧之间角色位置和大小保持一致，只有头、表情和手部变化。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色听到动静，好奇地抬头、探身、歪头打量镜头，耳朵和呆毛轻动，循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧正面站立开始；听到动静，眼睛睁大、头微微抬起看向斜上方，呆毛竖起；身体前倾探出头，好奇地眯起眼睛；头歪向一侧，好奇微笑，翅膀轻轻抬起；轻轻眨眼；最后回到站立，好奇地看向镜头。镜头固定、角色全身保持在画面内、动作连贯流畅；幅度适中；结尾回到接近首帧站姿，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
         "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/hover/hover.webm",
+        "poster": "/assets/pet/animations/videos/hover/poster.png",
+        "durationMs": 3500,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 84
       }
     },
     {
@@ -138,9 +163,9 @@
       "id": "click",
       "name": "点击 · 被戳到的反应",
       "category": "interaction",
-      "status": "done",
+      "status": "video-ready",
       "kind": "once",
-      "seconds": 1.3,
+      "seconds": 3.4,
       "trigger": "鼠标单击桌宠（与双击、拖拽区分）",
       "oneLine": "单击她时，她吓一跳弹起来、在空中缩成一团、落地捂脸害羞又忍不住笑。",
       "beats": [
@@ -156,14 +181,22 @@
       "firstFrame": "正面站立，平静微笑",
       "promptExtra": "这是一个完整的点击反应小动画：受惊→弹跳→空中缩团→落地→害羞笑；第3、4帧角色离地。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色被点击后吓一跳，弹跳起来在空中缩成一团，落地后害羞地笑，整体快节奏、Q弹。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧正面站立、平静微笑开始；像被戳到一样肩膀一缩、眼睛瞪大、嘴巴张成小圆形；向上弹跳，双手举高、翅膀张开、头发向上飘；在空中缩成一团、闭眼笑、脸颊泛红、翅膀收拢；落地蹲下缓冲；最后站直，双手放在脸颊旁，害羞又忍不住笑，翅膀轻轻翘起。镜头固定、角色全身保持在画面内、动作连贯流畅；整个反应在开头 1.5 秒内快速完成、节奏 Q 弹，之后保持地面站姿微笑；跳跃时角色不要超出画面。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/click/click.webm",
+        "poster": "/assets/pet/animations/videos/click/poster.png",
+        "durationMs": 3417,
+        "loop": false,
+        "fps": 24.0,
+        "frames": 82
       }
     },
     {
@@ -171,9 +204,9 @@
       "id": "drag",
       "name": "拖拽 · 被拎起来",
       "category": "interaction",
-      "status": "done",
+      "status": "video-ready",
       "kind": "once",
-      "seconds": 1.4,
+      "seconds": 1.75,
       "trigger": "按住桌宠拖拽移动；拖拽中循环第2-5帧，松手播放第6帧落地",
       "oneLine": "被拎起来时她手脚乱蹬、翅膀扑腾，然后展开翅膀滑翔，松手后蹲下缓冲再站稳。",
       "beats": [
@@ -189,24 +222,33 @@
       "firstFrame": "正面站立，双手自然下垂",
       "promptExtra": "第2-5帧角色悬空；这是被拎起来到滑翔落地的完整动画。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色被拎到空中，手脚乱蹬、翅膀扑腾，随后张开翅膀滑翔，最后落地蹲下缓冲，动作流畅。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧正面站立开始；突然被拎起，双手向上伸、眼睛瞪大、身体被拉长；悬空时双脚离地乱蹬、翅膀扑腾，身体先向左倾再向右倾，头发飘起，表情惊慌；随后张开翅膀滑翔，表情变成享受，头发与裙摆被风吹起；最后落地蹲下缓冲、翅膀收起，抬头微笑站稳。镜头固定、角色全身保持在画面内、动作连贯流畅；整个动作在开头 2 秒内完成，之后保持地面站姿微笑；角色不要超出画面。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
-      }
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/drag/drag.webm",
+        "poster": "/assets/pet/animations/videos/drag/poster.png",
+        "durationMs": 1750,
+        "loop": false,
+        "fps": 24.0,
+        "frames": 42
+      },
+      "clipStartMs": 500
     },
     {
       "no": 6,
       "id": "thinking",
       "name": "思考 · 托腮推理",
       "category": "agent",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 5.7,
+      "seconds": 5.0,
       "trigger": "桌宠对话请求中 / 主 Agent 进入推理与规划阶段",
       "oneLine": "她在思考时托腮、眼睛向上看、抿嘴，灵光一闪后自信地竖起手指。",
       "beats": [
@@ -222,14 +264,22 @@
       "firstFrame": "站立，一只手托腮，眼睛看向斜上方，微微皱眉",
       "promptExtra": "不要画问号、灯泡、文字或符号，思考的感觉只通过表情和姿势表达。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色托腮思考，眼睛转动，忽然灵光一闪睁大眼睛，自信地竖起手指，再回到思考姿态，循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧站立开始；一只手托腮，眼睛看向斜上方、微微皱眉；保持托腮，眼睛半闭、嘴抿着；头歪向一侧继续思考，翅膀轻轻收起；忽然眼睛睁大、嘴巴微张；露出自信微笑，举起一只手竖起食指，翅膀轻快抬起；最后放下手，恢复托腮姿势，得意地笑。镜头固定、角色全身保持在画面内、动作连贯流畅；不要出现星星、光圈、问号等任何符号或特效；结尾回到接近首帧的托腮姿势，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
         "seconds": 5,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/thinking/thinking.webm",
+        "poster": "/assets/pet/animations/videos/thinking/poster.png",
+        "durationMs": 5000,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 120
       }
     },
     {
@@ -237,9 +287,9 @@
       "id": "replying",
       "name": "回复 · 开口说话",
       "category": "agent",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 1.4,
+      "seconds": 2.0,
       "trigger": "桌宠回复气泡出现 / 主 Agent 正在输出回复",
       "oneLine": "系统正在回复时，她抬起手比划着说话，嘴一开一合，说完点头微笑。",
       "beats": [
@@ -255,14 +305,22 @@
       "firstFrame": "正面站立，张嘴说话，一只手抬起做解释手势",
       "promptExtra": "这是说话循环动画，六帧的嘴型要明显不同，手势自然、有节奏。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色开口说话，嘴巴一开一合，配合手势和点头，最后微笑，循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧站立开始；张嘴说话，嘴巴一开一合，一只手抬起做解释手势；说到一半停下微笑，手放下；继续说话，嘴巴张大、眼睛弯起；点点头认真看着镜头；再抬起另一只手比划；最后说完微笑点头，双手放回胸前。镜头固定、角色全身保持在画面内、动作连贯流畅；不要出现文字、对话框、气泡；结尾回到接近首帧，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/replying/replying.webm",
+        "poster": "/assets/pet/animations/videos/replying/poster.png",
+        "durationMs": 2000,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 48
       }
     },
     {
@@ -270,9 +328,9 @@
       "id": "working",
       "name": "工作 · 专注敲键盘",
       "category": "agent",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 1.8,
+      "seconds": 2.0,
       "trigger": "有后台任务 running（coding / writing 复用本动作）",
       "oneLine": "后台任务运行时，她对着屏幕认真敲键盘，偶尔停下来思考、推护目镜、满意地笑。",
       "beats": [
@@ -288,14 +346,22 @@
       "firstFrame": "站立，双手向前伸出放在看不见的键盘上，认真专注，眼睛盯着前方屏幕",
       "promptExtra": "不要画桌椅、电脑和键盘，只画角色本身；双手保持敲键盘的高度和姿势。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色专注地敲击键盘，节奏轻快，偶尔停下来思考、推一下护目镜，满意地微笑，循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧站立开始；双手向前抬起放在看不见的键盘上，认真专注地敲击，节奏轻快，身体微微前倾，头发轻飘；偶尔停下，歪头看向前方思考；伸手调整额前的护目镜，露出自信微笑；然后继续认真敲击，眼神坚定，翅膀微微张开。镜头固定、角色全身保持在画面内、动作连贯流畅；画面中不要出现键盘、桌子、屏幕等道具，也不要文字；结尾回到接近首帧，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/working/working.webm",
+        "poster": "/assets/pet/animations/videos/working/poster.png",
+        "durationMs": 2000,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 48
       }
     },
     {
@@ -303,9 +369,9 @@
       "id": "booking",
       "name": "订票 · 递出登机牌",
       "category": "agent",
-      "status": "done",
+      "status": "video-ready",
       "kind": "once",
-      "seconds": 3.1,
+      "seconds": 3.0,
       "trigger": "任务/足迹标题命中 订票/机票/航班/酒店/行程/火车/高铁/预订/旅行 等关键词",
       "oneLine": "系统在订票时，她低头点手机、惊喜地举起登机牌给你看、最后开心地竖起大拇指。",
       "beats": [
@@ -321,14 +387,22 @@
       "firstFrame": "低头看手中的智能手机，认真专注",
       "promptExtra": "手机与登机牌是全片唯一道具，必须每帧都清楚可见、位置合理；登机牌是橙色横版卡片，不要出现文字。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色低头操作手机，惊讶地发现好消息，手中出现登机牌并举起来展示，最后竖起大拇指，动作惊喜。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧开始；低头看手中的智能手机，认真专注，另一只手的食指在屏幕上点按；看着手机眼睛睁大，惊讶地发现好结果；手中出现一张橙色的登机牌，举到身前给镜头看；把登机牌举高，眼睛发亮、翅膀张开、开心笑；最后收起登机牌，竖起大拇指，歪头笑。镜头固定、角色全身保持在画面内、动作连贯流畅；整个动作在开头 3 秒内完成，之后保持大拇指姿势微笑；手机与登机牌上不要出现文字或图案。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
-        "seconds": 3,
+        "seconds": 4,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/booking/booking.webm",
+        "poster": "/assets/pet/animations/videos/booking/poster.png",
+        "durationMs": 3000,
+        "loop": false,
+        "fps": 24.0,
+        "frames": 72
       }
     },
     {
@@ -336,9 +410,9 @@
       "id": "rest",
       "name": "休息 · 打盹与呼吸",
       "category": "leisure",
-      "status": "done",
+      "status": "video-ready",
       "kind": "loop",
-      "seconds": 11.8,
+      "seconds": 5.0,
       "trigger": "夜间 23:00-06:00、系统暂停、深夜关怀（care）",
       "oneLine": "休息时她蜷成一团打盹，翅膀当被子盖在身上，随呼吸轻轻起伏，偶尔翻个身。",
       "beats": [
@@ -354,14 +428,22 @@
       "firstFrame": "侧坐在角落，抱着膝盖蜷缩，闭眼睡着，表情平静",
       "promptExtra": "背景完整透明，不要画床、枕头、地面或 Z 字；睡姿要可爱、稳定。",
       "integration": "已接入桌宠（见 docs/pet-animations.md）",
-      "notes": "现有逐帧版已交付；视频化时可直接复用该剧本与首帧构图。",
-      "videoPrompt": "角色蜷成一团安睡，身体随呼吸轻轻起伏，翅膀像被子一样盖着，偶尔翻身，宁静治愈，循环。",
+      "notes": "视频化：复用第一代逐帧首帧与剧本文案，由 Seedance i2v 重制为 24fps 透明 WebM。",
+      "videoPrompt": "保持首帧中角色完全相同的身份与画风：白发白鹭拟人少女、白色高马尾带蓝灰渐变、银蓝色护目镜、青色大眼睛、白色羽毛披肩、橙色蝴蝶结、白色蓬蓬裙、白色羽翼、蓝色短靴，日系二次元赛璐璐平涂、Q版三头身。动作：从首帧侧坐蜷缩打盹的姿势开始；闭眼安睡，身体随呼吸轻轻起伏，头歪向一边；睡梦中露出微笑、脸颊微红；轻轻翻身，头靠在翅膀上继续睡；睡得安稳，翅膀像被子一样盖住肩膀；最后小幅伸个懒腰，又缩回去继续睡。镜头固定、角色全身保持在画面内、动作连贯流畅；不要出现 Zzz、气泡、星星等符号；结尾回到接近首帧的睡姿，便于无缝循环。背景保持纯绿色（#00FF00）无缝纯色，无阴影、无地面、无渐变、无文字、无水印、无其他角色。",
       "videoParams": {
         "model": "doubao-seedance-2-5-flash-261115",
         "resolution": "480p",
         "seconds": 5,
         "ratio": "adaptive (follow first-frame image)",
-        "firstFrame": "Seedream 5.0 Pro 透明首帧 → 合成纯绿底"
+        "firstFrame": "复用第一代逐帧首帧 f00（透明 PNG）→ 合成纯绿底"
+      },
+      "clip": {
+        "webm": "/assets/pet/animations/videos/rest/rest.webm",
+        "poster": "/assets/pet/animations/videos/rest/poster.png",
+        "durationMs": 5000,
+        "loop": true,
+        "fps": 24.0,
+        "frames": 120
       }
     },
     {

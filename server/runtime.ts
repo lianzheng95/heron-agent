@@ -13,6 +13,7 @@ import { clampSummary, isTerminalStatus, taskInstructionMessage, taskSystemPromp
 import { budgetFromEnv, estimateCostUsd } from "./budget.js";
 import { defaultVolumePolicy, formatVolumePolicy } from "./volume.js";
 import { flushPendingMonitors, flushUnroutedEvents, ingestItems, queryEvents, routeEventsToMonitor } from "./events.js";
+import { repairLegacySourceUrls } from "./source-repair.js";
 import {
   dueTimers,
   ensureSourceTimers,
@@ -71,8 +72,7 @@ import {
 import { buildDigest } from "./digest.js";
 import { buildWeeklyReport } from "./weekly.js";
 import { archiveDir, dueArchiveDate, exportDay, listArchives, pruneArchives } from "./archive.js";
-import { pushDigestEvent } from "./digest-push.js";
-import { pushWeeklyEvent } from "./weekly-push.js";
+import { runDueBriefings } from "./briefing-schedule.js";
 import { approveOutbox, createNotifier, drainOutbox, listOutbox, notifyNow, outboxStats, recordTaskResult, rejectOutbox, type Notifier } from "./outbox.js";
 import { executeTool } from "./gateway.js";
 import {
@@ -277,6 +277,21 @@ export class Runtime {
 
   constructor(store: Store, options: RuntimeOptions = {}) {
     this.store = store;
+    // Upgrade path: patch known-bad template source URLs (and their stale error
+    // counters) before the first bootstrap is served, so the very first screen
+    // never shows a red「信息源连接异常」banner for a bug that is already fixed.
+    try {
+      repairLegacySourceUrls(this.store);
+    } catch (error) {
+      console.warn(`[sources] legacy repair skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      if (this.store.migrateLegacyBriefingDefaults()) {
+        console.log("[briefing] legacy weekly defaults migrated to Monday 09:00");
+      }
+    } catch (error) {
+      console.warn(`[briefing] default migration skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
     this.plugins = new PluginService(store, BUILTIN_PLUGINS);
     this.feishu = new FeishuService(store, (sourceId, items) => this.ingestSourceItems(sourceId, items));
     this.activityWatcher = new ActivityWatcher(
@@ -443,6 +458,10 @@ export class Runtime {
       this.fireDueSchedules(now);
       flushPendingMonitors(this.store, now);
       flushUnroutedEvents(this.store, now);
+      // Daily digest / weekly report at the user's own configured time. On an
+      // ordinary tick this is pure local date math; the period keys in SQLite
+      // make sure a day/week is pushed exactly once across ticks and restarts.
+      await runDueBriefings(this.store, now, settings);
       // Always-on plugins (self-evolution) get the same clock. They are expected
       // to decide their own cadence and return immediately.
       await this.plugins.tick(now);
@@ -1278,25 +1297,6 @@ export class Runtime {
         this.store.db.setMeta("memory_rsi:last_consolidated_at", now.toISOString());
       }
 
-      // Weekly report: after Monday's configured hour, push last week's summary
-      // once. Late starts recover too, since the condition is "this week's
-      // Monday has passed" rather than "it is Monday right now".
-      const weeklyHour = parseEnvNumber(process.env.WEEKLY_HOUR, 9, 0, 23);
-      const mondayOffset = (now.getDay() + 6) % 7;
-      const weeklyReadyAt = new Date(now);
-      weeklyReadyAt.setHours(weeklyHour, 0, 0, 0);
-      weeklyReadyAt.setDate(weeklyReadyAt.getDate() - mondayOffset);
-      if (now >= weeklyReadyAt) {
-        const weekly = pushWeeklyEvent(this.store, now);
-        if (weekly.created) console.log(`[weekly] ${weekly.title}`);
-      }
-
-      // Daily digest push: after the configured hour, drop yesterday's summary
-      // into the inbox once (the dedupe key makes it idempotent).
-      if (now.getHours() >= parseEnvNumber(process.env.DIGEST_HOUR, 8, 0, 23)) {
-        const pushed = pushDigestEvent(this.store, now);
-        if (pushed.created) console.log(`[digest] ${pushed.title}`);
-      }
       const archiveHour = parseEnvNumber(process.env.AUTO_EXPORT_HOUR, 9, 0, 23);
       const dir = archiveDir(this.store);
       const archivedDates = new Set(listArchives(dir).map((file) => file.name.slice(7, 17)));

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ConversationSurface } from "./ConversationSurface";
 import { HeronGlyph } from "./HeronGlyph";
-import { folderBasename, relativeTime } from "./shared/format";
+import { relativeTime } from "./shared/format";
 import type { MonitorSubTab } from "./Sidebar";
 import type {
   ApiConnectionView,
@@ -59,6 +59,14 @@ const HOME_STARTERS = [
   "读取当前工作区目录结构，帮我梳理文件与待办",
 ];
 
+/** The monitor/schedule this conversation belongs to (its results conversation). */
+export interface BoundAutomation {
+  id: string;
+  kind: "monitor" | "schedule";
+  name: string;
+  enabled: boolean;
+}
+
 export function ChatPanel({
   messages,
   streaming,
@@ -95,6 +103,8 @@ export function ChatPanel({
   onApproveAll,
   onRejectAll,
   onOpenApprovals,
+  boundAutomation,
+  onOpenBoundAutomation,
 }: {
   messages: ChatMessage[];
   streaming: boolean;
@@ -133,6 +143,9 @@ export function ChatPanel({
   onApproveAll?: () => Promise<void> | void;
   onRejectAll?: () => Promise<void> | void;
   onOpenApprovals?: () => void;
+  /** When this conversation belongs to a task, show a permanent link back to it. */
+  boundAutomation?: BoundAutomation;
+  onOpenBoundAutomation?: (automation: BoundAutomation) => void;
 }) {
   const [pendingAction, setPendingAction] = useState<"approve" | "reject" | null>(null);
   const isEmpty = messages.filter((m) => m.role !== "system").length === 0;
@@ -185,44 +198,68 @@ export function ChatPanel({
         onSend={onSend}
         onSlash={onSlash}
         headerSlot={
-          !isEmpty && hasDownstream ? (
-            <div className="chat-lineage-bar" aria-label="本对话产生的自动化与任务">
-              <span className="chat-lineage-label">本对话已派发</span>
-              <div className="provenance-bar">
-                {createdMonitors.map((monitor) => (
+          boundAutomation || (!isEmpty && hasDownstream) ? (
+            <>
+              {boundAutomation && (
+                <div className="chat-task-binding" aria-label="当前对话所属任务">
+                  <span className="chat-task-binding-dot" data-on={boundAutomation.enabled ? "1" : "0"} aria-hidden />
+                  <span className="chat-task-binding-kind">
+                    {boundAutomation.kind === "monitor" ? "📡 持续盯盘" : "⏱ 定时计划"}
+                  </span>
+                  <strong className="chat-task-binding-name" title={boundAutomation.name}>
+                    {boundAutomation.name}
+                  </strong>
+                  <span className="chat-task-binding-state">{boundAutomation.enabled ? "运行中" : "已暂停"}</span>
                   <button
-                    key={monitor.id}
                     type="button"
-                    className="prov-chip prov-monitor"
-                    onClick={() => onOpenMonitor?.(monitor.id, "results")}
+                    className="chat-task-binding-open"
+                    onClick={() => onOpenBoundAutomation?.(boundAutomation)}
+                    title="打开这个任务的设置与执行详情"
                   >
-                    📡 盯盘：{monitor.name} ↗
+                    打开任务界面 →
                   </button>
-                ))}
-                {createdSchedules.map((schedule) => (
-                  <button
-                    key={schedule.id}
-                    type="button"
-                    className="prov-chip prov-schedule"
-                    onClick={() => onOpenMonitor?.(schedule.id, "results")}
-                    title={schedule.instruction}
-                  >
-                    ⏱ 定时：{schedule.name || schedule.instruction.slice(0, 18)}（{schedule.timeOfDay}）↗
-                  </button>
-                ))}
-                {createdStandaloneTasks.slice(0, 4).map((task) => (
-                  <button
-                    key={task.id}
-                    type="button"
-                    className="prov-chip prov-trigger"
-                    onClick={() => (onOpenTask ? onOpenTask(task.id) : onOpenStandalone?.())}
-                    title={task.title}
-                  >
-                    ▶ 任务：{task.title.slice(0, 20)}
-                  </button>
-                ))}
-              </div>
-            </div>
+                </div>
+              )}
+              {!isEmpty && hasDownstream && (
+                <div className="chat-lineage-bar" aria-label="本对话产生的自动化与任务">
+                  <span className="chat-lineage-label">本对话已派发</span>
+                  <div className="provenance-bar">
+                    {createdMonitors.map((monitor) => (
+                      <button
+                        key={monitor.id}
+                        type="button"
+                        className="prov-chip prov-monitor"
+                        onClick={() => onOpenMonitor?.(monitor.id, "results")}
+                      >
+                        📡 盯盘：{monitor.name} ↗
+                      </button>
+                    ))}
+                    {createdSchedules.map((schedule) => (
+                      <button
+                        key={schedule.id}
+                        type="button"
+                        className="prov-chip prov-schedule"
+                        onClick={() => onOpenMonitor?.(schedule.id, "results")}
+                        title={schedule.instruction}
+                      >
+                        ⏱ 定时：{schedule.name || schedule.instruction.slice(0, 18)}（{schedule.timeOfDay}）↗
+                      </button>
+                    ))}
+                    {createdStandaloneTasks.slice(0, 4).map((task) => (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="prov-chip prov-trigger"
+                        onClick={() => (onOpenTask ? onOpenTask(task.id) : onOpenStandalone?.())}
+                        title={task.title}
+                      >
+                        ▶ 任务：{task.title.slice(0, 20)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           ) : undefined
         }
         emptySlot={
@@ -272,19 +309,6 @@ export function ChatPanel({
         afterComposerSlot={
           isEmpty ? (
             <>
-              <div className="home-context" aria-label="工作区与运行状态">
-                <span className="ctx-chip" title={workspaceDir || defaultWorkspace}>
-                  📁 {folderBasename(workspaceDir || defaultWorkspace)}
-                </span>
-                <span className="ctx-chip">
-                  {home.providerLabel} · {home.model}
-                </span>
-                <span className={`ctx-chip ${home.runningTasks > 0 ? "is-live" : ""}`}>
-                  <span className="ctx-dot" aria-hidden />
-                  {home.runningTasks > 0 ? `${home.runningTasks} 个任务执行中` : `${home.activeMonitors} 个自动化待命`}
-                </span>
-                <span className="ctx-chip muted">{home.sources} 个信息源</span>
-              </div>
               <div className="home-starters" aria-label="快速开始示例">
                 {HOME_STARTERS.map((starter) => (
                   <button

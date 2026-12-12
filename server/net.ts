@@ -4,7 +4,27 @@ import { USER_AGENT } from "./version.js";
 
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
-const MAX_BYTES = 512 * 1024;
+/**
+ * Default cap for one text response body. Feeds are legitimately large (the
+ * OpenAI news feed is ~890KB), so the old 512KB cap cut XML in half and handed
+ * the truncated document to the parser. 8MB leaves room for every feed we track
+ * while still bounding memory.
+ */
+export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
+/** Hard ceiling for a caller-supplied cap; a typo must never buffer unbounded memory. */
+export const HARD_MAX_BYTES = 64 * 1024 * 1024;
+
+function formatByteLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)}MB`;
+  if (bytes >= 1024 && bytes % 1024 === 0) return `${bytes / 1024}KB`;
+  return `${bytes}B`;
+}
+
+/** Clamp a per-call body cap; invalid values fall back to the default. */
+function normalizeMaxBytes(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return DEFAULT_MAX_BYTES;
+  return Math.min(HARD_MAX_BYTES, Math.floor(value));
+}
 
 function unwrapIp(raw: string): string {
   const trimmed = raw.trim();
@@ -124,6 +144,43 @@ function isRegistrablePublicHostname(hostname: string): boolean {
 
 export class SafeFetchError extends Error {}
 
+export interface SafeFetchOptions {
+  /** Decoded body cap in bytes; exceeding it aborts with a readable error. Defaults to 8MB. */
+  maxBytes?: number;
+}
+
+/**
+ * Drain and decode a text body up to `maxBytes`.
+ *
+ * Truncation is deliberately an error, not a silent prefix: handing half-read
+ * XML to a parser turns a clear "response too large" failure into a confusing
+ * "Closing Tag is not closed." one, and the caller can never tell a complete
+ * body from a cut one. Exported so the cap can be tested without network I/O.
+ */
+export async function readTextWithLimit(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number = DEFAULT_MAX_BYTES,
+): Promise<string> {
+  const limit = normalizeMaxBytes(maxBytes);
+  if (!stream) return "";
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > limit) throw new SafeFetchError(`响应超过 ${formatByteLimit(limit)} 上限，已中止读取`);
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))));
+}
+
 /**
  * Synchronous URL safety check: validates http/https protocol, rejects blocked
  * internal hostnames (localhost, *.internal) and literal private/loopback/metadata IPs.
@@ -175,7 +232,12 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
   return url;
 }
 
-export async function safeFetchText(raw: string): Promise<{ text: string; finalUrl: string; status: number }> {  let url = await assertPublicUrl(raw);
+export async function safeFetchText(
+  raw: string,
+  options: SafeFetchOptions = {},
+): Promise<{ text: string; finalUrl: string; status: number }> {
+  const maxBytes = normalizeMaxBytes(options.maxBytes);
+  let url = await assertPublicUrl(raw);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const response = await fetch(url, {
       redirect: "manual",
@@ -195,20 +257,14 @@ export async function safeFetchText(raw: string): Promise<{ text: string; finalU
     }
     if (!response.ok) throw new SafeFetchError(`HTTP ${response.status}`);
 
-    const reader = response.body?.getReader();
-    if (!reader) return { text: "", finalUrl: url.toString(), status: response.status };
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    while (size < MAX_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        size += value.byteLength;
-      }
+    // Fail fast when the server already announces an oversized body; the
+    // streaming check below stays authoritative because headers can lie.
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new SafeFetchError(`响应超过 ${formatByteLimit(maxBytes)} 上限，已中止读取`);
     }
-    await reader.cancel().catch(() => undefined);
-    const text = new TextDecoder().decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))));
+    const text = await readTextWithLimit(response.body, maxBytes);
     return { text, finalUrl: url.toString(), status: response.status };
   }
   throw new SafeFetchError("重定向次数过多");

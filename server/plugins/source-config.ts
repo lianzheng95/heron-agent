@@ -2,6 +2,49 @@ import { assertPublicUrlSyntax } from "../net.js";
 import type { PluginField } from "./types.js";
 
 /**
+ * Normalise an array or line/comma separated string form value into trimmed,
+ * de-duplicated, non-empty strings. Shared with the RSS plugin so a config read
+ * from the database and a config submitted through a form agree.
+ */
+export function normalizeStringList(value: unknown, limit = 50): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/\r?\n|,/) : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const text = item.trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= Math.max(1, limit)) break;
+  }
+  return out;
+}
+
+/**
+ * Entries that look like URLs are validated with the same SSRF rules as a
+ * single `url` field, so a mirror list cannot point a poll at loopback/LAN.
+ */
+function validateListUrls(
+  label: string,
+  entries: readonly string[],
+): { ok: true } | { ok: false; code: string; error: string } {
+  for (const entry of entries) {
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(entry) && !entry.startsWith("//")) continue;
+    try {
+      assertPublicUrlSyntax(entry);
+    } catch (error) {
+      return {
+        ok: false,
+        code: "bad_url",
+        error: `「${label}」${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * Validate and normalize a plugin source configuration payload against its
  * declared `sourceFields`. Preserves decimal numeric thresholds (e.g. FX rate
  * `7.15` or sleep hours `6.5`) while clamping to `[min, max]`, coerces string
@@ -51,6 +94,18 @@ export function buildPluginSourceConfig(
       }
       continue;
     }
+    if (field.type === "string-list") {
+      const list = normalizeStringList(raw ?? field.default);
+      if (field.required && !list.length) {
+        return { ok: false, code: "missing_field", error: `需要填写「${field.label}」` };
+      }
+      if (list.length) {
+        const valid = validateListUrls(field.label, list);
+        if (!valid.ok) return { ok: false, code: valid.code, error: valid.error };
+        config[field.key] = list;
+      }
+      continue;
+    }
     const text =
       typeof raw === "string"
         ? raw.trim()
@@ -82,6 +137,17 @@ export function buildPluginSourceConfig(
       }
     }
     if (resolved) config[field.key] = resolved;
+  }
+  // Defensive: a caller (template, chat tool, older plugin manifest) may pass
+  // RSS fallback mirrors without a declared form field; never silently drop
+  // them, but validate them like any other URL.
+  if (!fields.some((field) => field.key === "mirrors")) {
+    const mirrors = normalizeStringList(body.mirrors, 8);
+    if (mirrors.length) {
+      const valid = validateListUrls("备用 Feed 地址", mirrors);
+      if (!valid.ok) return { ok: false, code: valid.code, error: valid.error };
+      config.mirrors = mirrors;
+    }
   }
   return { ok: true, config };
 }

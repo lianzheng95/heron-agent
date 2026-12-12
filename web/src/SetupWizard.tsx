@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { applyTemplate, discoverOllamaModels, getTemplates, saveOwner, saveSettings } from "./api";
+import { applyTemplate, getTemplates, saveOwner, saveSettings } from "./api";
 import { HeronGlyph } from "./HeronGlyph";
 import type { Bootstrap, CustomProviderConfig, MonitorTemplate } from "./types";
 
@@ -24,15 +24,30 @@ export interface SetupWizardProps {
   onDismiss: () => void;
 }
 
-const STEP_LABELS = ["认识 Heron", "创建用户", "接入大脑", "主动任务", "开启工作区"] as const;
+const STEP_LABELS = ["认识 Heron", "创建用户", "连接模型", "主动任务", "开启工作区"] as const;
 
 /** The Heron companion appears in every scene, with a pose and a line per step. */
 const PET_SCENES: Record<WizardStep, { sprite: string; line: string }> = {
-  1: { sprite: "/assets/pet/heron-idle.png", line: "你好呀，我是 Heron！接下来 3 分钟，我陪你把一切准备好。" },
-  2: { sprite: "/assets/pet/heron-happy.png", line: "先给你建一个专属用户空间，你的对话、任务和记忆都会放在里面。" },
-  3: { sprite: "/assets/pet/heron-thinking.png", line: "给我接上一颗大脑吧，云端、本地、演示模式都可以。" },
-  4: { sprite: "/assets/pet/heron-thinking.png", line: "有什么想长期盯着的吗？勾上它，我就开始替你守着。" },
-  5: { sprite: "/assets/pet/heron-happy.png", line: "都准备好啦！以后我会一直在桌面角落陪着你。" },
+  1: {
+    sprite: "/assets/pet/heron-idle.png",
+    line: "你好呀，我是 Heron。以后我就住在桌面角落，替你盯着你在意的事。",
+  },
+  2: {
+    sprite: "/assets/pet/heron-happy.png",
+    line: "先给你建一个专属用户空间，你的对话、任务和记忆都会放在里面。",
+  },
+  3: {
+    sprite: "/assets/pet/heron-thinking.png",
+    line: "把你的模型 API 填给我吧，填完我就能开始替你干活了。",
+  },
+  4: {
+    sprite: "/assets/pet/heron-thinking.png",
+    line: "有什么想长期盯着的吗？勾上它，我就开始替你守着。",
+  },
+  5: {
+    sprite: "/assets/pet/heron-happy.png",
+    line: "都准备好啦！以后我会一直在桌面角落陪着你。",
+  },
 };
 
 function WizardPet({ step, large = false }: { step: WizardStep; large?: boolean }) {
@@ -48,28 +63,54 @@ function WizardPet({ step, large = false }: { step: WizardStep; large?: boolean 
   );
 }
 
+/** Four one-line promises. Each description is deliberately short enough to stay on one line. */
 const PILLARS = [
-  {
-    icon: "☾",
-    title: "全天候常驻",
-    desc: "7×24 本地后台静默守护，关闭窗口依然在线监听与调度。",
-  },
-  {
-    icon: "⚡",
-    title: "主动替你做事",
-    desc: "持续盯盘信息源、按时执行计划，重要产出直接推送到对话。",
-  },
-  {
-    icon: "🧭",
-    title: "个人专属智能体",
-    desc: "绑定你的本地工作区，沉淀长期个人记忆，全部数据本地私有。",
-  },
-  {
-    icon: "🧬",
-    title: "越用越好用",
-    desc: "双引擎自进化，持续吸取前沿能力并沉淀你的专属技能与习惯。",
-  },
+  { icon: "☾", title: "全天候常驻", desc: "关掉窗口也继续守着。" },
+  { icon: "⚡", title: "主动替你做事", desc: "到点就做，有结果才找你。" },
+  { icon: "🧭", title: "个人专属智能体", desc: "只认你，数据只在本机。" },
+  { icon: "🧬", title: "越用越好用", desc: "记得越久，越懂你的习惯。" },
 ] as const;
+
+/** One model-service draft: the four fields the user fills in by hand. */
+interface ModelDraft {
+  providerName: string;
+  model: string;
+  baseUrl: string;
+  providerId: string;
+  hasKey: boolean;
+}
+
+function emptyDraft(): ModelDraft {
+  return { providerName: "", model: "", baseUrl: "", providerId: "", hasKey: false };
+}
+
+function customSlug(label: string): string {
+  const ascii = label
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `custom-${ascii || "gateway"}`;
+}
+
+/**
+ * Prefill the four manual fields from whatever the user already has, so an
+ * upgrade or a "just my key changed" visit does not force retyping everything.
+ */
+function seedDraft(bootstrap: Bootstrap | null): ModelDraft {
+  if (!bootstrap) return emptyDraft();
+  const settings = bootstrap.settings;
+  const custom = (settings.customProviders ?? []).find((cp) => cp.id === settings.provider);
+  const builtin = (settings.providers ?? []).find((p) => p.id === settings.provider);
+  const providerName = custom?.label ?? (settings.demoMode ? "" : builtin?.label ?? "");
+  const baseUrl = custom?.baseUrl ?? builtin?.baseUrl ?? settings.ollamaBaseUrl ?? "";
+  return {
+    providerName,
+    model: settings.model ?? "",
+    baseUrl,
+    providerId: settings.provider ?? "",
+    hasKey: Boolean(settings.hasKey),
+  };
+}
 
 export function SetupWizard({
   bootstrap,
@@ -93,19 +134,13 @@ export function SetupWizard({
   const bs = needsRegister ? null : bootstrap;
   const activeUser = registeredAs ?? currentUser;
 
-  const [mode, setMode] = useState<"apikey" | "custom" | "ollama" | "demo">("apikey");
-  const [provider, setProvider] = useState("deepseek");
-  const [model, setModel] = useState("deepseek-chat");
+  // Step 3 is a single hand-filled form: service name, model id, base URL, API key.
+  const [model, setModel] = useState("");
+  const [providerName, setProviderName] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const seedRef = useRef<ModelDraft>(emptyDraft());
 
-  // Custom OpenAI-compatible provider draft right inside the wizard
-  const [customName, setCustomName] = useState("自定义网关");
-  const [customBaseUrl, setCustomBaseUrl] = useState("");
-  const [customModel, setCustomModel] = useState("");
-  const [customKey, setCustomKey] = useState("");
-
-  const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [ownerName, setOwnerName] = useState("");
   const [templates, setTemplates] = useState<MonitorTemplate[]>([]);
   const [selectedTplIds, setSelectedTplIds] = useState<string[]>([]);
@@ -118,18 +153,14 @@ export function SetupWizard({
   useEffect(() => {
     if (!bs || initializedRef.current) return;
     initializedRef.current = true;
-    const s = bs.settings;
-    setMode(s.demoMode ? "demo" : s.provider === "ollama" ? "ollama" : "apikey");
-    if (s.provider && s.provider !== "ollama") setProvider(s.provider);
-    if (s.model) setModel(s.model);
-    if (s.ollamaBaseUrl) setOllamaUrl(s.ollamaBaseUrl);
-    if (s.owner?.name) setOwnerName((prev) => prev || s.owner?.name || "");
+    const seed = seedDraft(bootstrap);
+    seedRef.current = seed;
+    setProviderName(seed.providerName);
+    setModel(seed.model);
+    setBaseUrl(seed.baseUrl);
+    if (bs.settings.owner?.name) setOwnerName((prev) => prev || bs.settings.owner?.name || "");
     void getTemplates().then(setTemplates).catch(() => undefined);
-  }, [bs]);
-
-  const cloudProviders = (bs?.settings.providers ?? []).filter((p) => p.id !== "ollama");
-  const currentProviderInfo = cloudProviders.find((p) => p.id === provider) ?? cloudProviders[0];
-  const currentProviderModels = currentProviderInfo?.models ?? [];
+  }, [bs, bootstrap]);
 
   const goToStep = (next: WizardStep) => {
     setError("");
@@ -164,81 +195,70 @@ export function SetupWizard({
     }
   };
 
-  const handleProbeOllama = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const res = await discoverOllamaModels(ollamaUrl);
-      if (!res.reachable) {
-        setError(`未检测到运行中的 Ollama 服务（${res.baseUrl}）`);
-      } else if (res.models.length === 0) {
-        setError("已连接 Ollama，但尚未拉取任何本地模型（请先执行 ollama pull qwen3）");
-      } else {
-        setOllamaModels(res.models);
-        setModel(res.models[0]);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "嗅探失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleSaveModel = async (target: WizardStep = 4) => {
     setBusy(true);
     setError("");
     try {
-      if (mode === "demo") {
-        await saveSettings({ demoMode: true });
-      } else if (mode === "ollama") {
-        const chosenModel = model.trim() || ollamaModels[0] || "qwen3:14b";
-        await saveSettings({
-          provider: "ollama",
-          model: chosenModel,
-          ollamaBaseUrl: ollamaUrl.trim() || "http://127.0.0.1:11434",
-          demoMode: false,
-        });
-      } else if (mode === "custom") {
-        const cleanUrl = customBaseUrl.trim();
-        const cleanModel = customModel.trim();
-        if (!cleanUrl || !cleanModel) {
-          setError("请填写自定义网关的 Base URL 与模型 ID（例如 https://api.example.com/v1 与 gpt-4.1）");
-          setBusy(false);
-          return;
-        }
-        const slug = `custom-${(customName.trim() || "gateway")
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]+/g, "-")
-          .replace(/^-+|-+$/g, "") || "gateway"}`;
-        const existing = bs?.settings.customProviders ?? [];
-        const nextCustom: CustomProviderConfig = {
-          id: slug,
-          label: customName.trim() || "自定义网关",
-          baseUrl: cleanUrl,
-          models: [cleanModel],
-        };
-        const merged = [...existing.filter((cp) => cp.id !== slug), nextCustom];
-        await saveSettings({
-          customProviders: merged,
-          provider: slug,
-          model: cleanModel,
-          ...(customKey.trim() ? { apiKey: customKey.trim() } : {}),
-          demoMode: false,
-        });
-      } else {
-        const cleanModel = model.trim() || currentProviderModels[0] || "deepseek-chat";
-        if (!apiKey.trim() && !currentProviderInfo?.hasKey) {
-          setError("请输入所选服务商的 API Key，或切换为「自定义网关 / 本地 Ollama / 离线演示模式」");
-          setBusy(false);
-          return;
-        }
-        await saveSettings({
-          provider,
-          model: cleanModel,
-          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-          demoMode: false,
-        });
+      const cleanModel = model.trim();
+      const cleanBase = baseUrl.trim().replace(/\/+$/, "");
+      const cleanKey = apiKey.trim();
+      const label = providerName.trim() || "我的模型服务";
+      const seed = seedRef.current;
+      if (!cleanModel) {
+        setError("请填写主力模型 ID（例如 deepseek-chat）");
+        return;
       }
+      if (!cleanBase) {
+        setError("请填写 Base URL（服务商提供的 OpenAI 兼容接口地址）");
+        return;
+      }
+      if (!/^https?:\/\//i.test(cleanBase)) {
+        setError("Base URL 需要以 http:// 或 https:// 开头");
+        return;
+      }
+
+      // Nothing was changed and the current provider already holds a key:
+      // keep the existing provider registration instead of re-creating it.
+      const unchanged =
+        label === seed.providerName && cleanBase === seed.baseUrl && cleanModel === seed.model;
+      if (!cleanKey && unchanged && seed.hasKey) {
+        await saveSettings({ model: cleanModel, demoMode: false });
+        goToStep(target);
+        return;
+      }
+      if (!cleanKey) {
+        setError("请填写 API Key（只保存在本机，不会上传）");
+        return;
+      }
+
+      // User-filled services are registered as OpenAI-compatible custom providers,
+      // so any endpoint the provider really supports works without a catalog.
+      const existing = (bs?.settings.customProviders ?? []).find(
+        (cp) => cp.id === seed.providerId || cp.label === label,
+      );
+      let id = existing?.id ?? customSlug(label);
+      if (!existing) {
+        const taken = new Set((bs?.settings.customProviders ?? []).map((cp) => cp.id));
+        let suffix = 1;
+        while (taken.has(id)) {
+          id = `${customSlug(label)}-${suffix}`;
+          suffix += 1;
+        }
+      }
+      const nextCustom: CustomProviderConfig = {
+        id,
+        label,
+        baseUrl: cleanBase,
+        models: [cleanModel],
+      };
+      const merged = [...(bs?.settings.customProviders ?? []).filter((cp) => cp.id !== id), nextCustom];
+      await saveSettings({
+        customProviders: merged,
+        provider: id,
+        model: cleanModel,
+        apiKey: cleanKey,
+        demoMode: false,
+      });
       goToStep(target);
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存模型配置失败");
@@ -266,13 +286,11 @@ export function SetupWizard({
   };
 
   const configuredSummary =
-    mode === "demo"
-      ? "离线演示模式"
-      : mode === "ollama"
-        ? `本地 Ollama · ${model || ollamaModels[0] || "qwen3:14b"}`
-        : mode === "custom"
-          ? `${customName || "自定义网关"} · ${customModel}`
-          : `${currentProviderInfo?.label ?? provider} · ${model || currentProviderModels[0] || ""}`;
+    providerName.trim() && model.trim()
+      ? `${providerName.trim()} · ${model.trim()}`
+      : model.trim()
+        ? `自定义服务 · ${model.trim()}`
+        : "尚未配置模型，可稍后在「用户配置」里填写";
 
   const closable = !needsRegister || canCancel;
   const closeLabel = needsRegister ? "取消创建" : step >= 3 ? "稍后配置" : "关闭";
@@ -325,9 +343,9 @@ export function SetupWizard({
             <div>
               <div className="modal-kicker">WELCOME TO HERON · STEP {step} / 5</div>
               <h2>
-                {step === 1 && "用 3 分钟，开启你的全天候个人智能体"}
+                {step === 1 && "用 3 分钟，把 Heron 安顿在你电脑里"}
                 {step === 2 && (needsRegister ? "创建你的专属用户空间" : "确认你的用户空间")}
-                {step === 3 && "接入你的大模型大脑"}
+                {step === 3 && "连接你自己的模型 API"}
                 {step === 4 && "挑选你想先交给 Heron 的主动任务"}
                 {step === 5 && "最后一步：确认你的工作区"}
               </h2>
@@ -381,11 +399,9 @@ export function SetupWizard({
           >
             {step > 1 && <WizardPet step={step} />}
 
-            {needsBootstrap && (
-              <div className="wizard-loading">正在初始化你的用户空间…</div>
-            )}
+            {needsBootstrap && <div className="wizard-loading">正在初始化你的用户空间…</div>}
 
-            {/* STEP 1: Brand Positioning & 3-minute promise, with the Heron companion */}
+            {/* STEP 1: a short, human introduction — no "not X but Y" copy. */}
             {step === 1 && (
               <div className="wizard-hero-stage">
                 <div className="wizard-hero-banner">
@@ -396,9 +412,9 @@ export function SetupWizard({
                   </div>
                   <div className="wizard-hero-copy">
                     <span className="wizard-eyebrow">HERON · ALWAYS-ON PERSONAL AGENT</span>
-                    <h3>不是等你提问才醒来的聊天框，而是替你持续盯事、越用越懂你的个人智能体</h3>
+                    <h3>你好，我是 Heron。接下来三分钟，把我安顿在你的电脑里。</h3>
                     <p>
-                      只需 <strong>3 分钟</strong> 创建用户、接入模型与基础偏好，Heron 就能在你本地电脑上 7×24 运转起来。
+                      创建用户、连接模型、挑几件要我盯着的事。配置完成后，关掉窗口我也会留在后台，继续替你看着。
                     </p>
                     <div className="wizard-pet-hello">{PET_SCENES[1].line}</div>
                   </div>
@@ -463,202 +479,59 @@ export function SetupWizard({
                     placeholder="例如：Alex / 产品架构师"
                   />
                 </label>
-                <div className="banner">
-                  每个用户都拥有独立文件夹 <code>workspace/&lt;用户名&gt;/</code>：对话历史、任务结果、操作记录、任务断点、记忆与模型配置全部保存在里面，可随时在左下角切换或新建用户。
+                <div className="banner wizard-banner-line">
+                  每个用户都有独立文件夹 <code>workspace/&lt;用户名&gt;/</code>
+                  ：对话、任务、记忆和模型配置都在里面，可随时在左下角切换或新建用户。
                 </div>
               </div>
             )}
 
-            {/* STEP 3: Expanded Providers + Combo Model Input + Custom Gateway */}
+            {/* STEP 3: one hand-filled form — service, model, base URL, API key. */}
             {step === 3 && bs && (
               <div className="auto-form-stack">
-                <div className="auto-creator-tabs" style={{ padding: 0 }}>
-                  <button
-                    type="button"
-                    className={`filter-chip ${mode === "apikey" ? "active" : ""}`}
-                    onClick={() => setMode("apikey")}
-                  >
-                    ☁️ 主流云端服务商
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-chip ${mode === "custom" ? "active" : ""}`}
-                    onClick={() => setMode("custom")}
-                  >
-                    🌐 自定义网关 / 厂商
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-chip ${mode === "ollama" ? "active" : ""}`}
-                    onClick={() => setMode("ollama")}
-                  >
-                    💻 本地 Ollama（免 Key）
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-chip ${mode === "demo" ? "active" : ""}`}
-                    onClick={() => setMode("demo")}
-                  >
-                    ✨ 离线演示模式
-                  </button>
+                <div className="wizard-model-grid">
+                  <label className="field">
+                    <span>模型服务商</span>
+                    <input
+                      value={providerName}
+                      onChange={(e) => setProviderName(e.target.value)}
+                      placeholder="例如 DeepSeek / OpenAI / 通义千问 / 公司网关"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>主力模型</span>
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="例如 deepseek-chat / gpt-5.4 / qwen3-max"
+                    />
+                  </label>
                 </div>
-
-                {mode === "apikey" && (
-                  <>
-                    <div className="auto-form-grid">
-                      <label className="field">
-                        <span>模型服务商（共 {cloudProviders.length} 家内置厂商）</span>
-                        <select
-                          value={provider}
-                          onChange={(e) => {
-                            const nextProv = e.target.value;
-                            setProvider(nextProv);
-                            const first =
-                              cloudProviders.find((p) => p.id === nextProv)?.models[0] ?? "";
-                            if (first) setModel(first);
-                          }}
-                        >
-                          {cloudProviders.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.label}
-                              {p.hasKey ? "（已配 Key）" : ""}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label className="field">
-                        <span>主力模型（支持直接输入任意最新模型 ID）</span>
-                        <input
-                          list="wizard-provider-models"
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          placeholder={currentProviderModels[0] || "直接输入模型 ID…"}
-                        />
-                        <datalist id="wizard-provider-models">
-                          {currentProviderModels.map((m) => (
-                            <option key={m} value={m} />
-                          ))}
-                        </datalist>
-                      </label>
-                    </div>
-
-                    {currentProviderModels.length > 0 && (
-                      <div className="wizard-model-chips" aria-label="快捷选择推荐模型">
-                        <span className="wizard-chip-label">快捷点选：</span>
-                        {currentProviderModels.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={`wizard-model-chip ${model === m ? "active" : ""}`}
-                            onClick={() => setModel(m)}
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <label className="field">
-                      <span>
-                        API Key（仅存储在本机隔离目录，绝不上传第三方）
-                      </span>
-                      <input
-                        type="password"
-                        value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
-                        placeholder={
-                          currentProviderInfo?.hasKey
-                            ? "已检测到本机已保存 Key；留空将直接沿用"
-                            : "sk-..."
-                        }
-                      />
-                    </label>
-                  </>
-                )}
-
-                {mode === "custom" && (
-                  <>
-                    <div className="auto-form-grid">
-                      <label className="field">
-                        <span>服务商名称</span>
-                        <input
-                          value={customName}
-                          onChange={(e) => setCustomName(e.target.value)}
-                          placeholder="例如：OneAPI / 公司网关 / Groq / 火山方舟"
-                        />
-                      </label>
-                      <label className="field">
-                        <span>模型 ID（任意名称均可）</span>
-                        <input
-                          value={customModel}
-                          onChange={(e) => setCustomModel(e.target.value)}
-                          placeholder="例如：deepseek-v3.2 / ep-xxxx / gpt-5.4"
-                        />
-                      </label>
-                    </div>
-                    <label className="field">
-                      <span>OpenAI 兼容接口地址（Base URL）</span>
-                      <input
-                        value={customBaseUrl}
-                        onChange={(e) => setCustomBaseUrl(e.target.value)}
-                        placeholder="https://api.example.com/v1"
-                      />
-                    </label>
-                    <label className="field">
-                      <span>API Key（如本地网关免 Key 可留空）</span>
-                      <input
-                        type="password"
-                        value={customKey}
-                        onChange={(e) => setCustomKey(e.target.value)}
-                        placeholder="sk-..."
-                      />
-                    </label>
-                  </>
-                )}
-
-                {mode === "ollama" && (
-                  <>
-                    <div className="ws-browser-path-row">
-                      <input
-                        value={ollamaUrl}
-                        onChange={(e) => setOllamaUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:11434"
-                      />
-                      <button
-                        type="button"
-                        className="secondary-btn small"
-                        disabled={busy}
-                        onClick={() => void handleProbeOllama()}
-                      >
-                        嗅探本地模型
-                      </button>
-                    </div>
-                    <label className="field">
-                      <span>本地模型名称（可点选嗅探结果或手动输入）</span>
-                      <input
-                        list="wizard-ollama-models"
-                        value={model}
-                        onChange={(e) => setModel(e.target.value)}
-                        placeholder="例如 qwen3:14b 或 deepseek-r1:14b"
-                      />
-                      <datalist id="wizard-ollama-models">
-                        {(ollamaModels.length > 0
-                          ? ollamaModels
-                          : ["qwen3:14b", "qwen2.5:14b", "deepseek-r1:14b", "llama3.3:latest"]
-                        ).map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
-                    </label>
-                  </>
-                )}
-
-                {mode === "demo" && (
-                  <div className="banner">
-                    开启演示模式后，无需配置任何 API Key 即可完整体验对话编排、主动任务、工作台交付与自进化面板。后续可随时在「系统设置」切换为真实大模型。
-                  </div>
-                )}
+                <label className="field">
+                  <span>Base URL（OpenAI 兼容接口地址，以服务商文档为准）</span>
+                  <input
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.deepseek.com/v1"
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="field">
+                  <span>API Key</span>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder={
+                      seedRef.current.hasKey
+                        ? "已在本机保存 Key；不修改可留空"
+                        : "sk-…（只保存在本机，不会上传）"
+                    }
+                  />
+                </label>
+                <div className="banner wizard-banner-line">
+                  这四个字段都由你自己填写。Heron 不内置任何模型额度，只把配置保存在本机；填错了随时可以在「用户配置」里改。
+                </div>
               </div>
             )}
 
@@ -669,7 +542,7 @@ export function SetupWizard({
                   可选：勾选你感兴趣的主动任务模板，Heron 会自动装入「任务」栏并建立对应结果对话（也可以直接跳过，稍后随时配置）：
                 </p>
                 <div className="auto-template-grid">
-                  {templates.slice(0, 6).map((tpl) => {
+                  {templates.slice(0, 4).map((tpl) => {
                     const checked = selectedTplIds.includes(tpl.id);
                     return (
                       <button
@@ -693,6 +566,9 @@ export function SetupWizard({
                     );
                   })}
                 </div>
+                <p className="view-muted" style={{ margin: 0, fontSize: 12 }}>
+                  更多模板可随时在「任务中心 → 新建任务」里添加，不会影响已有配置。
+                </p>
               </div>
             )}
 
@@ -729,8 +605,8 @@ export function SetupWizard({
                   </div>
                 </div>
 
-                <div className="banner">
-                  提示：新建对话时可随时在对话框上方切换任意本地目录；用户配置、切换用户、自进化与监控台都在左下角的用户菜单里。
+                <div className="banner wizard-banner-line">
+                  提示：新建对话时可随时在对话框里切换任意本地目录；用户配置、切换用户、自进化与监控台都在左下角的用户菜单里。
                 </div>
               </div>
             )}
@@ -768,7 +644,7 @@ export function SetupWizard({
               disabled={busy || !bs}
               onClick={() => void handleSaveModel()}
             >
-              {busy ? "保存中…" : "下一步 →"}
+              {busy ? "保存中…" : "保存并继续 →"}
             </button>
           )}
           {step === 4 && (

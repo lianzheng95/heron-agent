@@ -2,6 +2,19 @@ import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
 import { activityKindLabel, listActivities, type ActivityEntry } from "./activity-journal.js";
+import {
+  buildAppendix,
+  buildComparisonLine,
+  buildSections,
+  completionPercent,
+  oneSentence,
+  selectHighlights,
+  type HighlightInput,
+  type ReportAppendixEntry,
+  type ReportComparison,
+  type ReportHighlight,
+  type ReportSection,
+} from "./digest.js";
 
 export interface WeeklyItem {
   id: string;
@@ -27,6 +40,14 @@ export interface WeeklyMonitorGroup {
   done: number;
   cancelled: number;
   bookmarked: number;
+  /** Share of the week's results, 0-100. */
+  percent?: number;
+  /** Share of this group's results that finished, 0-100. */
+  completionRate?: number;
+  /** Highest-signal title of the week for this task (title only). */
+  bestTitle?: string;
+  bestItemId?: string;
+  bestUrl?: string;
   items: WeeklyItem[];
 }
 
@@ -49,6 +70,17 @@ export interface SourceSplit {
   label: string;
   done: number;
   cancelled: number;
+  /** done + cancelled. */
+  total?: number;
+  /** Share of the week's results, 0-100. */
+  percent?: number;
+  completionRate?: number;
+}
+
+export interface WeeklyThemes {
+  topTheme?: string;
+  keywords: string[];
+  line: string;
 }
 
 export interface WeeklyReport {
@@ -65,11 +97,27 @@ export interface WeeklyReport {
   groups: WeeklyMonitorGroup[];
   /** Done/cancelled split by source kind (arXiv / RSS / alerts…). */
   sources: SourceSplit[];
+  /** Same split with share/percent for the UI distribution card. */
+  sourceDistribution: SourceSplit[];
+  /** Per-task statistics rows (the "来源与任务分布" section). */
+  taskDistribution: ReportSection[];
   /** Mon..Sun breakdown for this reported week. */
   daily: WeekDayPoint[];
   trend: string;
   /** Oldest first, for a small 4-week bar chart. */
   series: WeekPoint[];
+  /** One dense data sentence for the overview card. */
+  summaryLine: string;
+  completionRate: number;
+  comparison: ReportComparison;
+  /** 5-8 curated results; one-sentence gists only. */
+  highlights: ReportHighlight[];
+  /** Topic line derived from result titles. */
+  themes: WeeklyThemes;
+  /** One sentence describing the week's rhythm (peak day / empty days). */
+  rhythm: string;
+  /** Reference-only list: every item's title + link. */
+  appendix: ReportAppendixEntry[];
   markdown: string;
   json: string;
 }
@@ -150,13 +198,31 @@ function tokens(title: string): string[] {
   return out;
 }
 
-function topTheme(titles: string[]): string | undefined {
+/** Most repeated meaningful token across result titles, if repeated at all. */
+export function topTheme(titles: string[]): string | undefined {
   const counts = new Map<string, number>();
   for (const title of titles) {
     for (const token of new Set(tokens(title))) counts.set(token, (counts.get(token) ?? 0) + 1);
   }
   const best = [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))[0];
   return best && best[1] >= 2 ? best[0] : undefined;
+}
+
+/** Topic line for the weekly briefing: top theme plus the next strongest keywords. */
+export function buildThemes(titles: string[]): WeeklyThemes {
+  const counts = new Map<string, number>();
+  for (const title of titles) {
+    for (const token of new Set(tokens(title))) counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+  const keywords = ranked.slice(0, 5).map(([token]) => token);
+  const top = ranked[0];
+  const line = top
+    ? `高频主题：${top[0]}（出现 ${top[1]} 次）${keywords.length > 1 ? ` · 相关关键词：${keywords.slice(1).join("、")}` : ""}`
+    : "暂无明显高频主题，产出比较分散。";
+  return { ...(top ? { topTheme: top[0] } : {}), keywords, line };
 }
 
 /** One sentence comparing the reported week with the week before. */
@@ -203,6 +269,11 @@ interface WeeklyRow {
   schedule_id: string | null;
   event_id: string | null;
   provenance_tags_json: string | null;
+}
+
+interface CountRow {
+  status: string;
+  count: number;
 }
 
 function parseTags(raw: string | null | undefined): string[] | undefined {
@@ -276,6 +347,64 @@ export function buildWeeklySeries(store: Store, now = new Date(), weeks = 4, mon
 }
 
 const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
+
+function timeLabel(value: string | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** "M/D HH:MM" — compact enough for a highlight line. */
+function dayTimeLabel(value: string | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  return `${month}/${day} ${timeLabel(value)}`.trim();
+}
+
+function countRowsByStatus(rows: WeeklyRow[]): { done: number; cancelled: number } {
+  let done = 0;
+  let cancelled = 0;
+  for (const row of rows) {
+    if (row.status === "done") done += 1;
+    else cancelled += 1;
+  }
+  return { done, cancelled };
+}
+
+function buildRhythm(daily: WeekDayPoint[]): string {
+  const total = daily.reduce((sum, point) => sum + point.done + point.cancelled, 0);
+  if (!total) return "这一周没有产出，节奏为空。";
+  const active = daily.filter((point) => point.done + point.cancelled > 0);
+  const peak = [...daily].sort(
+    (left, right) =>
+      right.done + right.cancelled - (left.done + left.cancelled) || left.label.localeCompare(right.label),
+  )[0];
+  const peakTotal = peak.done + peak.cancelled;
+  const share = Math.round((peakTotal / total) * 100);
+  const empties = daily.filter((point) => point.done + point.cancelled === 0).map((point) => point.label);
+  const parts = [`本周共 ${total} 条产出，${active.length} 天有结果`, `${peak.label}最多（${peakTotal} 条，占 ${share}%）`];
+  if (empties.length) parts.push(`${empties.slice(0, 2).join("、")}没有产出`);
+  return `${parts.join("，")}。`;
+}
+
+function rowToHighlightInput(row: WeeklyRow): HighlightInput {
+  return {
+    id: row.id,
+    title: row.title,
+    status: row.status === "done" ? "done" : "cancelled",
+    ...(row.summary ? { summary: row.summary } : {}),
+    source: row.source_name,
+    bookmarked: Boolean(row.bookmarked),
+    url: row.url,
+    ...(row.monitor_name ? { monitor: row.monitor_name } : {}),
+    ...(row.monitor_id ? { monitorId: row.monitor_id } : {}),
+    ...(row.finished_at ? { finishedAt: row.finished_at } : {}),
+  };
+}
 
 export function buildWeeklyReport(
   store: Store,
@@ -353,7 +482,18 @@ export function buildWeeklyReport(
     if (row.bookmarked) bookmarked += 1;
   }
 
+  const total = rows.length;
   const ordered = [...groups.values()].sort((left, right) => right.done - left.done || left.name.localeCompare(right.name));
+  for (const group of ordered) {
+    group.percent = total > 0 ? Math.round(((group.done + group.cancelled) / total) * 100) : 0;
+    group.completionRate = completionPercent(group.done, group.cancelled);
+    const best = selectHighlights(group.items.map((item) => rowToHighlightInputFromItem(item)), { max: 1 })[0];
+    if (best) {
+      group.bestTitle = best.title;
+      group.bestItemId = best.id;
+      group.bestUrl = best.url;
+    }
+  }
 
   const split = new Map<string, SourceSplit>();
   for (const row of rows) {
@@ -364,9 +504,28 @@ export function buildWeeklyReport(
     split.set(label, entry);
   }
   const sources = [...split.values()].sort((left, right) => right.done - left.done || left.label.localeCompare(right.label));
+  const allRowsTotal = rows.length;
+  for (const source of sources) {
+    source.total = source.done + source.cancelled;
+    source.percent = allRowsTotal > 0 ? Math.round((source.total / allRowsTotal) * 100) : 0;
+    source.completionRate = completionPercent(source.done, source.cancelled);
+  }
+  const sourceDistribution = [...sources].sort(
+    (left, right) => (right.total ?? 0) - (left.total ?? 0) || left.label.localeCompare(right.label),
+  );
+
+  const highlightInputs = rows.map(rowToHighlightInput);
+  const highlights = selectHighlights(highlightInputs, { min: 5, max: 8 });
+  const taskDistribution = buildSections(highlightInputs, (item) => ({
+    key: item.monitorId ?? `source:${item.source}`,
+    name: item.monitor ?? `${item.source}（未归属任务）`,
+    ...(item.monitorId ? { monitorId: item.monitorId } : {}),
+  }));
+  const appendix = buildAppendix(highlightInputs);
 
   const previousRange = weekRange(now, weeksAgo + 1);
   const previousRows = weekRows(store, previousRange.start, previousRange.end, options.monitorId);
+  const previousCounts = countRowsByStatus(previousRows);
   const trend = buildTrend(
     {
       done,
@@ -376,8 +535,8 @@ export function buildWeeklyReport(
       titles: rows.filter((row) => row.status === "done").map((row) => row.title),
     },
     {
-      done: previousRows.filter((row) => row.status === "done").length,
-      cancelled: previousRows.filter((row) => row.status !== "done").length,
+      done: previousCounts.done,
+      cancelled: previousCounts.cancelled,
       monitors: [...new Set(previousRows.map((row) => row.monitor_name ?? row.source_name))],
     },
   );
@@ -387,34 +546,114 @@ export function buildWeeklyReport(
     endIso: end.toISOString(),
     limit: 120,
   });
+  const shownActivities = activities.slice(0, 10);
 
   const startDay = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
   const endDay = new Date(end.getTime() - 86_400_000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
-  const lines = [
-    `# 周报 · ${startDay} – ${endDay}`,
-    "",
-    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 关注任务 ${ordered.length} 个 · 个人工作足迹 ${activities.length} 条${bookmarked ? ` · 收藏 ${bookmarked} 条` : ""}${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`,
-    "",
-    `> 趋势：${trend}`,
-    "",
-    ...(sources.length
-      ? [`**按来源**：${sources.map((source) => `${source.label} 完成 ${source.done}${source.cancelled ? ` · 跳过 ${source.cancelled}` : ""}`).join(" ｜ ")}`, ""]
-      : []),
-  ];
-  if (!rows.length && !activities.length) lines.push("这一周没有结果或工作足迹。", "");
-  if (activities.length > 0) {
-    lines.push(`## 本周个人工作足迹（${activities.length} 条）`, "");
-    for (const act of activities.slice(0, 25)) {
-      const dayTag = localDay(act.occurredAt);
-      lines.push(`- \`${dayTag}\` [${activityKindLabel(act.kind)} · ${act.source}] **${act.title}**${act.summary ? ` — ${act.summary.slice(0, 100)}` : ""}`);
+  const completionRate = completionPercent(done, cancelled);
+  const previousLabel = `${localDay(previousRange.start.toISOString())} ~ ${localDay(new Date(previousRange.end.getTime() - 86_400_000).toISOString())}`;
+  const comparison: ReportComparison = {
+    currentDone: done,
+    currentCancelled: cancelled,
+    currentTotal: rows.length,
+    currentCompletionRate: completionRate,
+    previousDone: previousCounts.done,
+    previousCancelled: previousCounts.cancelled,
+    previousTotal: previousCounts.done + previousCounts.cancelled,
+    previousCompletionRate: completionPercent(previousCounts.done, previousCounts.cancelled),
+    deltaDone: done - previousCounts.done,
+    deltaCancelled: cancelled - previousCounts.cancelled,
+    rateDelta: completionRate - completionPercent(previousCounts.done, previousCounts.cancelled),
+    previousLabel,
+    line: buildComparisonLine({ done, cancelled }, previousCounts, "前一周"),
+  };
+  const summaryLine =
+    `完成 ${done} 条 · 跳过 ${cancelled} 条 · 完成率 ${rows.length ? `${completionRate}%` : "—"} · ` +
+    `活跃任务 ${ordered.length} 个 · 收藏 ${bookmarked} 条 · 个人工作足迹 ${activities.length} 条` +
+    `${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`;
+  const themes = buildThemes(rows.filter((row) => row.status === "done").map((row) => row.title));
+  const rhythm = buildRhythm(daily);
+
+  const lines: string[] = [`# 周报 · ${startDay} – ${endDay}`, "", "## 概览数据", summaryLine, ""];
+  if (!rows.length && !activities.length) {
+    lines.push("这一周没有结果或工作足迹。", "");
+  } else {
+    lines.push(comparison.line, "");
+  }
+
+  lines.push(`## 本周重点${highlights.length ? `（${highlights.length}）` : ""}`, "");
+  if (!highlights.length) {
+    lines.push("这一周没有可以提炼的重点结果。", "");
+  } else {
+    highlights.forEach((highlight, index) => {
+      const flags = [highlight.bookmarked ? "★ 收藏" : "", highlight.monitor ? `任务：${highlight.monitor}` : ""].filter(Boolean);
+      lines.push(`${index + 1}. ${flags.length ? `[${flags.join(" · ")}] ` : ""}**${highlight.title}**`);
+      if (highlight.point) lines.push(`   要点：${highlight.point}`);
+      const meta = [highlight.source, dayTimeLabel(highlight.finishedAt)].filter(Boolean).join(" · ");
+      const link = highlight.url ? `[详见原文](${highlight.url})` : "（无原文链接，详见任务）";
+      lines.push(`   ${meta ? `${meta} · ` : ""}${link}`);
+    });
+    lines.push("");
+  }
+
+  lines.push("## 一周节奏", "");
+  lines.push(`| 指标 | ${daily.map((point) => point.label).join(" | ")} |`, `| --- | ${daily.map(() => "---").join(" | ")} |`);
+  lines.push(`| 完成 | ${daily.map((point) => point.done).join(" | ")} |`);
+  lines.push(`| 跳过 | ${daily.map((point) => point.cancelled).join(" | ")} |`, "");
+  lines.push(rhythm, "");
+
+  lines.push("## 来源与任务分布", "");
+  if (!taskDistribution.length && !sourceDistribution.length) {
+    lines.push("这一周没有结果可以统计。", "");
+  } else {
+    lines.push("**按任务**", "");
+    if (!taskDistribution.length) {
+      lines.push("- 无", "");
+    } else {
+      for (const group of taskDistribution) {
+        const best = group.bestTitle ? ` · 本周最佳《${oneSentence(group.bestTitle, 40)}》` : "";
+        lines.push(
+          `- **${group.name}**：完成 ${group.done} · 跳过 ${group.cancelled} · 完成率 ${group.total ? `${group.completionRate}%` : "—"} · 占本周 ${group.percent}%${best}`,
+        );
+      }
+      lines.push("");
+    }
+    lines.push("**按来源**", "");
+    if (!sourceDistribution.length) {
+      lines.push("- 无", "");
+    } else {
+      for (const source of sourceDistribution) {
+        lines.push(
+          `- **${source.label}**：完成 ${source.done} · 跳过 ${source.cancelled} · 占本周 ${source.percent ?? 0}%`,
+        );
+      }
+      lines.push("");
+    }
+  }
+
+  lines.push("## 趋势与主题", "");
+  lines.push(`> 趋势：${trend}`, "", `- 主题：${themes.line}`, "");
+
+  if (shownActivities.length) {
+    lines.push(`## 个人工作足迹（共 ${activities.length} 条，显示 ${shownActivities.length} 条）`, "");
+    for (const activity of shownActivities) {
+      lines.push(
+        `- \`${localDay(activity.occurredAt)}\` [${activityKindLabel(activity.kind)} · ${activity.source}] **${activity.title}**${
+          activity.summary ? ` — ${oneSentence(activity.summary, 60)}` : ""
+        }`,
+      );
     }
     lines.push("");
   }
-  for (const group of ordered) {
-    lines.push(`## ${group.name}（完成 ${group.done} · 跳过 ${group.cancelled}）`, "");
-    for (const item of group.items.slice(0, 5)) {
-      const tail = item.status === "done" ? item.summary : undefined;
-      lines.push(`- ${item.bookmarked ? "★ " : ""}**${item.title}**${tail ? ` — ${tail}` : ""}`);
+
+  lines.push(`## 附录清单（全部 ${rows.length} 条，仅标题 + 链接）`, "");
+  if (!appendix.length) {
+    lines.push("- 无", "");
+  } else {
+    for (const entry of appendix) {
+      const status = entry.status === "done" ? "完成" : "跳过";
+      const meta = [status, entry.source].filter(Boolean).join(" · ");
+      lines.push(entry.url ? `- [${entry.title}](${entry.url}) · ${meta}` : `- ${entry.title} · ${meta}`);
     }
     lines.push("");
   }
@@ -432,9 +671,18 @@ export function buildWeeklyReport(
     costUsd: Number(costUsd.toFixed(6)),
     groups: ordered,
     sources,
+    sourceDistribution,
+    taskDistribution,
     daily,
     trend,
     series: buildWeeklySeries(store, now, 4, options.monitorId),
+    summaryLine,
+    completionRate,
+    comparison,
+    highlights,
+    themes,
+    rhythm,
+    appendix,
     markdown: `${lines.join("\n").trimEnd()}\n`,
     json: "",
   };
@@ -447,15 +695,41 @@ export function buildWeeklyReport(
       cancelled: report.cancelled,
       bookmarked: report.bookmarked,
       monitorCount: report.monitorCount,
+      activityCount: report.activityCount,
       costUsd: report.costUsd,
       trend: report.trend,
       sources: report.sources,
+      sourceDistribution: report.sourceDistribution,
+      taskDistribution: report.taskDistribution,
       daily: report.daily,
       series: report.series,
       groups: report.groups,
+      summaryLine: report.summaryLine,
+      completionRate: report.completionRate,
+      comparison: report.comparison,
+      highlights: report.highlights,
+      themes: report.themes,
+      rhythm: report.rhythm,
+      appendix: report.appendix,
     },
     null,
     2,
   );
   return report;
+}
+
+/** Bridge a WeeklyItem (already projected) back into the shared highlight shape. */
+function rowToHighlightInputFromItem(item: WeeklyItem): HighlightInput {
+  return {
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    ...(item.summary ? { summary: item.summary } : {}),
+    source: item.sourceName ?? "未知来源",
+    bookmarked: item.bookmarked,
+    ...(item.url ? { url: item.url } : {}),
+    ...(item.monitor ? { monitor: item.monitor } : {}),
+    ...(item.monitorId ? { monitorId: item.monitorId } : {}),
+    ...(item.finishedAt ? { finishedAt: item.finishedAt } : {}),
+  };
 }

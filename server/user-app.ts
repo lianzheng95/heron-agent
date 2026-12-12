@@ -66,6 +66,33 @@ function fail(res: express.Response, status: number, code: string, error: string
   res.status(status).json({ ok: false, code, error });
 }
 
+/**
+ * Optional mirror URLs for an RSS source (comma / newline separated or an
+ * array). Mirrors are tried only after the primary URL fails, and every entry
+ * goes through the same public-URL guard as the primary address.
+ */
+function parseRssMirrors(input: unknown): { ok: true; mirrors?: string[] } | { ok: false; error: string } {
+  if (input === undefined || input === null) return { ok: true };
+  const raw = Array.isArray(input)
+    ? input
+    : typeof input === "string"
+      ? input.split(/[\n,，、]+/)
+      : [];
+  const mirrors: string[] = [];
+  for (const entry of raw.slice(0, 5)) {
+    const mirror = typeof entry === "string" ? entry.trim() : "";
+    if (!mirror) continue;
+    if (!/^https?:\/\//i.test(mirror)) return { ok: false, error: `镜像地址必须是 http(s)：${mirror}` };
+    try {
+      assertPublicUrlSyntax(mirror);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "镜像地址必须是公网可访问地址" };
+    }
+    mirrors.push(mirror.slice(0, 500));
+  }
+  return { ok: true, mirrors: mirrors.length ? mirrors : undefined };
+}
+
 function parseTools(input: unknown): { ok: true; tools?: string[] } | { ok: false; error: string } {
   if (input === undefined) return { ok: true };
   if (!Array.isArray(input) || !input.every((item) => typeof item === "string")) {
@@ -280,8 +307,8 @@ function publicSettings() {
     briefingDailyEnabled: Boolean(settings.briefingDailyEnabled),
     briefingDailyTime: settings.briefingDailyTime || "09:00",
     briefingWeeklyEnabled: Boolean(settings.briefingWeeklyEnabled),
-    briefingWeeklyDay: typeof settings.briefingWeeklyDay === "number" ? settings.briefingWeeklyDay : 0,
-    briefingWeeklyTime: settings.briefingWeeklyTime || "20:00",
+    briefingWeeklyDay: typeof settings.briefingWeeklyDay === "number" ? settings.briefingWeeklyDay : 1,
+    briefingWeeklyTime: settings.briefingWeeklyTime || "09:00",
     feishu: runtime.feishu.status(),
     pendingVerify: runtime.feishu.pendingVerification() ?? null,
     owner: store.owner ?? {},
@@ -919,6 +946,15 @@ app.patch("/api/sources/:id", (req, res) => {
     if (typeof body.path === "string") configPatch.path = body.path.trim();
     if (body.maxItems !== undefined) configPatch.maxItems = Math.max(1, Math.min(30, Number(body.maxItems) || 5));
   }
+  if (current.type === "rss") {
+    const rawMirrors = configPatch && "mirrors" in configPatch ? configPatch.mirrors : body.mirrors;
+    if (rawMirrors !== undefined) {
+      const parsed = parseRssMirrors(rawMirrors);
+      if (!parsed.ok) return fail(res, 400, "bad_mirrors", parsed.error);
+      // An explicit empty value clears the mirrors (JSON.stringify drops undefined).
+      configPatch = { ...(configPatch ?? {}), mirrors: parsed.mirrors };
+    }
+  }
   const updated = store.updateSource(current.id, {
     name,
     config: configPatch,
@@ -989,10 +1025,19 @@ app.post("/api/sources", (req, res) => {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
       return;
     }
+    const parsedMirrors = parseRssMirrors(req.body?.mirrors);
+    if (!parsedMirrors.ok) {
+      res.status(400).json({ ok: false, error: parsedMirrors.error });
+      return;
+    }
     const source: Source = store.addSource({
       name,
       type,
-      config: { url, maxItems: type === "calendar" ? 10 : 4 },
+      config: {
+        url,
+        maxItems: type === "calendar" ? 10 : 4,
+        ...(type === "rss" && parsedMirrors.mirrors ? { mirrors: parsedMirrors.mirrors } : {}),
+      },
     });
     runtime.wake([source.id]);
     res.json({ ok: true, source });

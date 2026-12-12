@@ -1231,6 +1231,8 @@
 
 .setup-wizard-modal {
   width: min(820px, 95vw);
+  /* Every step uses the same shell size: only the body content scrolls. */
+  height: min(680px, calc(100vh - 48px));
   overflow: hidden;
   animation: wizardModalPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -1440,9 +1442,9 @@
 
 .wizard-pillar-card {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 13px 15px;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1484,41 +1486,10 @@
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink-2);
-}
-
-.wizard-model-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.wizard-chip-label {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
-.wizard-model-chip {
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: all 140ms ease;
-}
-
-.wizard-model-chip:hover {
-  border-color: var(--accent);
-  color: var(--ink);
-}
-
-.wizard-model-chip.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
+  /* Each promise stays on exactly one line, like the reference layout. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wizard-summary-box {
@@ -1630,7 +1601,25 @@ button.wizard-step-pill:disabled {
 }
 
 .setup-wizard-modal .wizard-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 18px 32px 22px;
+}
+
+.wizard-model-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.wizard-banner-line {
+  line-height: 1.62;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.wizard-banner-line code {
+  white-space: nowrap;
 }
 
 /* ---------------- Clean Primary Sidebar Navigation ---------------- */
@@ -3297,4 +3286,300 @@ html[data-mode="pet"] #root {
   background: var(--surface-2);
   border: 1px solid var(--line);
   font-size: 12.5px;
+}
+
+/* ======================================================================
+   v1.0.1 — DeepSeek-style composer: one quiet context chip on top, a
+   working toolbar at the bottom; the workspace selector is no longer a
+   bordered bar of buttons above the input.
+   ====================================================================== */
+
+.composer {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 18px;
+}
+
+.composer-context-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 1px 0 2px;
+}
+
+.composer textarea {
+  width: 100%;
+  min-height: 34px;
+  max-height: 160px;
+  padding: 4px 2px;
+}
+
+.composer-tool-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.composer-tool-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.composer-tool-line .send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.composer-count {
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  flex: 0 0 auto;
+}
+
+/* Suggestion is an action (click/Tab accepts it), never a dead pill. */
+.composer-suggest {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-align: left;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.composer-suggest:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.composer-wrap.is-home .composer {
+  padding: 10px 12px 10px 16px;
+  border-radius: 20px;
+  gap: 6px;
+}
+
+.composer-wrap.is-home .composer textarea {
+  min-height: 46px;
+  padding: 6px 2px;
+}
+
+/* The composer footer line (built-in skill chips in workbench chats). */
+.composer-tool-left .composer-foot-extra {
+  display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------- inline workspace (no outer box) */
+
+.ws-picker-bar.is-compact {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+.ws-inline-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ws-inline-trigger:hover,
+.ws-inline-trigger.is-open {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.ws-inline-ico {
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.ws-inline-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ws-inline-tag {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 17px;
+}
+
+.ws-inline-tag.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-inline-caret {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.ws-inline-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  width: min(420px, 86vw);
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.ws-inline-current {
+  padding: 2px 8px 6px;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-inline-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
+}
+
+.ws-inline-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-inline-action:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+/* -------------------------------------- task-conversation → task navigation */
+
+.chat-task-binding {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(820px, calc(100% - 48px));
+  margin: 10px auto 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.chat-task-binding-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.chat-task-binding-dot[data-on="1"] {
+  background: var(--ok, #16a34a);
+}
+
+.chat-task-binding-kind {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.chat-task-binding-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.chat-task-binding-state {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.chat-task-binding-open {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chat-task-binding-open:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }

@@ -1,7 +1,8 @@
 import { XMLParser } from "fast-xml-parser";
-import { safeFetchText, stripHtml } from "../../net.js";
+import { SafeFetchError, safeFetchText, stripHtml, type SafeFetchOptions } from "../../net.js";
 import type { SourceItem } from "../../types.js";
 import type { PluginManifest } from "../types.js";
+import { normalizeStringList } from "../source-config.js";
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -9,6 +10,15 @@ const parser = new XMLParser({
   trimValues: true,
   parseTagValue: false,
 });
+
+/**
+ * Feeds are legitimately large: the OpenAI news feed is ~890KB, which the old
+ * 512KB read cap used to cut in half (the parser then reported "Closing Tag is
+ * not closed."). Allow 8MB so real feeds fit, while still failing loudly
+ * instead of parsing a truncated document.
+ */
+export const RSS_MAX_BYTES = 8 * 1024 * 1024;
+const MAX_FEED_CANDIDATES = 6;
 
 function asArray<T>(value: T | T[] | undefined): T[] {
   if (value === undefined || value === null) return [];
@@ -80,10 +90,108 @@ export function parseRssItems(text: string, maxItems = 4): SourceItem[] {
     .filter((item): item is SourceItem => Boolean(item));
 }
 
-export async function fetchRssItems(config: { url?: string; maxItems?: number }): Promise<SourceItem[]> {
-  if (!config.url) throw new Error("RSS source has no url");
-  const { text } = await safeFetchText(config.url);
-  return parseRssItems(text, config.maxItems ?? 4);
+/**
+ * Raw `source.config` shape the RSS plugin accepts. Values come back from
+ * SQLite untyped, so each field is normalised before use.
+ */
+export interface RssSourceConfigInput {
+  url?: unknown;
+  mirrors?: unknown;
+  maxItems?: unknown;
+}
+
+/** Injectable text fetcher, so address fallback can be tested without network I/O. */
+export type RssTextFetcher = (url: string, options?: SafeFetchOptions) => Promise<{ text: string }>;
+
+/** Feed addresses in attempt order: the primary `url` first, then `mirrors`. */
+export function rssFeedUrls(config: RssSourceConfigInput): string[] {
+  const primary = typeof config.url === "string" ? config.url.trim() : "";
+  const candidates = [primary, ...normalizeStringList(config.mirrors, MAX_FEED_CANDIDATES)];
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const candidate of candidates) {
+    if (!candidate || !/^https?:\/\//i.test(candidate) || seen.has(candidate)) continue;
+    seen.add(candidate);
+    urls.push(candidate);
+  }
+  return urls;
+}
+
+/** One short reason for a failed feed address, shown in the source health panel. */
+export function describeFeedFetchFailure(error: unknown): string {
+  if (error instanceof SafeFetchError) return error.message;
+  if (error instanceof Error) {
+    const codes = new Set(
+      [(error as { cause?: { code?: unknown } }).cause?.code, (error as { code?: unknown }).code].filter(
+        (code): code is string => typeof code === "string",
+      ),
+    );
+    const has = (code: string) => codes.has(code);
+    if (
+      error.name === "TimeoutError" ||
+      error.name === "AbortError" ||
+      has("UND_ERR_CONNECT_TIMEOUT") ||
+      has("ETIMEDOUT") ||
+      has("UND_ERR_HEADERS_TIMEOUT") ||
+      has("UND_ERR_BODY_TIMEOUT")
+    ) {
+      return "连接超时";
+    }
+    if (has("ENOTFOUND") || has("EAI_AGAIN")) return "域名解析失败";
+    if (has("ECONNREFUSED")) return "连接被拒绝";
+    if (has("ECONNRESET") || has("EPIPE") || has("UND_ERR_SOCKET")) return "连接中断";
+    const message = error.message.trim();
+    return message ? `连接失败：${message}` : "连接失败";
+  }
+  return String(error);
+}
+
+function maxItemsOf(value: unknown): number {
+  return typeof value === "number" ? value : 4;
+}
+
+/**
+ * Fetch a feed by trying `url`, then each entry of `mirrors` in order. Every
+ * address that fails contributes a short reason to the final error, so the
+ * health panel can tell an "HTTP 404" from a "连接超时" instead of surfacing a
+ * bare "fetch failed". Parsing itself is unchanged and runs on the first
+ * address that returns a document.
+ */
+export async function fetchRssItems(
+  config: RssSourceConfigInput,
+  fetcher: RssTextFetcher = safeFetchText,
+): Promise<SourceItem[]> {
+  const urls = rssFeedUrls(config);
+  if (!urls.length) {
+    const primary = typeof config.url === "string" ? config.url.trim() : "";
+    if (primary) {
+      // The primary URL exists but is not a usable http(s) address. Let the safe
+      // fetch layer explain exactly why (SSRF refusal / bad protocol) instead of
+      // hiding it behind a generic "no feed address" message.
+      try {
+        await fetcher(primary, { maxBytes: RSS_MAX_BYTES });
+      } catch (error) {
+        throw new Error(`RSS 地址不可用：${primary}（${describeFeedFetchFailure(error)}）`);
+      }
+    }
+    throw new Error("RSS 信息源缺少可用的 Feed 地址");
+  }
+  const failures: string[] = [];
+  for (const url of urls) {
+    let text: string;
+    try {
+      ({ text } = await fetcher(url, { maxBytes: RSS_MAX_BYTES }));
+    } catch (error) {
+      failures.push(`${url}（${describeFeedFetchFailure(error)}）`);
+      continue;
+    }
+    try {
+      return parseRssItems(text, maxItemsOf(config.maxItems));
+    } catch (error) {
+      failures.push(`${url}（解析失败：${error instanceof Error ? error.message : String(error)}）`);
+    }
+  }
+  throw new Error(`RSS 地址全部不可用：${failures.join("；")}`);
 }
 
 export const rssPlugin: PluginManifest = {
@@ -110,6 +218,13 @@ export const rssPlugin: PluginManifest = {
         required: true,
       },
       { key: "maxItems", label: "每轮最多条数", type: "number", default: 4, min: 1, max: 20 },
+      {
+        key: "mirrors",
+        label: "备用 Feed 地址",
+        type: "string-list",
+        placeholder: "https://example.com/feed-mirror.xml",
+        hint: "官方地址不可达时按顺序尝试，每行一个（可选）",
+      },
     ],
     fetch: ({ source }) => fetchRssItems(source.config),
   },

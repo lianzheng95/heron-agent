@@ -45,8 +45,11 @@ const TOKEN_PRICE_CNY = 46 / 1_000_000; // Seedance 2.5 flash, input w/o video (
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
+// `--only` deliberately reaches first-generation `done` scenes too: that is how
+// the 10 original frame scenes are upgraded to Seedance clips without touching
+// catalog status before their videos actually exist.
 let scenes = catalog.scenes.filter((s) => s.status !== "done");
-if (only) scenes = scenes.filter((s) => only.includes(s.id));
+if (only) scenes = catalog.scenes.filter((s) => only.includes(s.id));
 if (category) scenes = scenes.filter((s) => s.category === category);
 if (limit > 0) scenes = scenes.slice(0, limit);
 

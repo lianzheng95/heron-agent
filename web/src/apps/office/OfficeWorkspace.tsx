@@ -301,7 +301,11 @@ export function OfficeWorkspace({ app, itemId, onNavigate }: OfficeWorkspaceProp
         href="#office-main"
         onClick={(event) => {
           event.preventDefault();
+          const link = event.currentTarget;
           mainRef.current?.focus();
+          // Drop the link's own focus immediately: the skip link is a keyboard-only
+          // affordance and must never stay visible as a floating button after a click.
+          link.blur();
         }}
       >
         跳到主内容

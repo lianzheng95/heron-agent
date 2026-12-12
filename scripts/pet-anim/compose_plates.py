@@ -112,9 +112,26 @@ def main() -> None:
         out = os.path.join(out_dir, f"{scene['id']}-plate.png")
         compose(src, out)
         done.append(scene["id"])
+    # Merge with the existing index so a `--source existing` run (upgrading the 10
+    # first-generation scenes) does not erase the record of the keyframe plates.
     index_path = os.path.join(out_dir, "index.json")
+    previous: dict = {}
+    try:
+        previous = json.load(open(index_path, encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    sources = dict(previous.get("sources") or {})
+    for sid in done:
+        sources[sid] = args.source
+    plates = sorted(set(previous.get("plates") or []) | set(done))
+    still_missing = sorted((set(previous.get("missing") or []) | set(missing)) - set(done))
     json.dump(
-        {"source": args.source, "canvas": [CANVAS_W, CANVAS_H], "plates": done, "missing": missing},
+        {
+            "canvas": [CANVAS_W, CANVAS_H],
+            "plates": plates,
+            "missing": still_missing,
+            "sources": sources,
+        },
         open(index_path, "w", encoding="utf-8"),
         ensure_ascii=False,
         indent=2,

@@ -650,14 +650,6 @@ export function ConversationSurface({
 
         {beforeComposerSlot}
 
-        <WorkspacePickerBar
-          value={workspaceDir}
-          defaultWorkspace={defaultWorkspace}
-          recentWorkspaces={recentWorkspaces}
-          inheritedLabel={workspaceInheritedLabel}
-          onChange={onWorkspaceChange}
-        />
-
         {(selectedRefs.length > 0 || activeSkills.length > 0) && (
           <div className="composer-chips-row">
             {selectedRefs.map((ref) => (
@@ -729,10 +721,36 @@ export function ConversationSurface({
         )}
 
         <div className={`composer ${streaming ? "is-busy" : ""}`}>
+          {/* DeepSeek-style context row: the current workspace is one quiet inline chip,
+              everything else lives in its popover instead of a boxed toolbar. */}
+          <div className="composer-context-line">
+            <WorkspacePickerBar
+              compact
+              value={workspaceDir}
+              defaultWorkspace={defaultWorkspace}
+              recentWorkspaces={recentWorkspaces}
+              inheritedLabel={workspaceInheritedLabel}
+              onChange={onWorkspaceChange}
+            />
+            {suggestion && !input && (
+              <button
+                type="button"
+                className="composer-suggest"
+                title="按 Tab 接受这条建议"
+                onClick={() => {
+                  setInput(suggestion);
+                  inputRef.current?.focus();
+                }}
+              >
+                Tab · {suggestion}
+              </button>
+            )}
+          </div>
           <textarea
             ref={inputRef}
             value={input}
             maxLength={32_000}
+            title="Enter 发送 · Shift+Enter 换行 · @ 引用任务/结果/来源 · / 快捷指令"
             onChange={(event) => {
               setInput(event.target.value);
               setMenuIndex(0);
@@ -773,114 +791,106 @@ export function ConversationSurface({
             rows={2}
             disabled={streaming}
           />
-          <button
-            type="button"
-            className="send-btn"
-            onClick={submit}
-            disabled={streaming || !input.trim()}
-            aria-label="发送"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.7}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M4 12l16-7-4.5 14-3.5-5.5z" />
-              <path d="M12 13.5L20 5" />
-            </svg>
-          </button>
-        </div>
-
-        {apiConnections.length > 0 && (
-          <div className="composer-api-row">
-            <span className="api-switcher-note">切换后下一轮回复生效</span>
-            <div className="api-switcher" ref={apiSwitcherRef} title="切换后下一轮回复生效">
-              {switchingConnection ? (
-                <button
-                  type="button"
-                  className="api-switcher-btn is-busy"
-                  disabled
-                  aria-busy="true"
-                  aria-label="正在切换 API 连接"
-                  title="正在切换 API 连接…"
-                >
-                  <span className="api-switcher-prefix">API:</span>
-                  <span className="api-switcher-name">切换中…</span>
-                </button>
-              ) : (
-                <button
-                  ref={apiTriggerRef}
-                  type="button"
-                  className="api-switcher-btn"
-                  aria-haspopup="listbox"
-                  aria-expanded={apiMenuOpen}
-                  aria-label={`API 连接：${activeConnection?.name ?? "未配置"}${
-                    activeConnection?.hasKey ? "" : "（无 API Key）"
-                  }，切换后下一轮回复生效`}
-                  title={
-                    canSwitchConnection
-                      ? "切换后下一轮回复生效"
-                      : "当前只有一个 API 连接；在设置中添加更多连接后可在这里切换"
-                  }
-                  disabled={!canSwitchConnection}
-                  onClick={() => setApiMenuOpen((open) => !open)}
-                >
-                  <span className="api-switcher-prefix">API:</span>
-                  <span className="api-switcher-name">{activeConnection?.name ?? "未配置"}</span>
-                  {activeConnection && !activeConnection.hasKey && (
-                    <span className="api-switcher-warn" aria-hidden title="当前连接未配置 API Key">⚠</span>
+          <div className="composer-tool-line">
+            <div className="composer-tool-left">
+              {apiConnections.length > 0 && (
+                <div className="api-switcher" ref={apiSwitcherRef} title="切换后下一轮回复生效">
+                  {switchingConnection ? (
+                    <button
+                      type="button"
+                      className="api-switcher-btn is-busy"
+                      disabled
+                      aria-busy="true"
+                      aria-label="正在切换 API 连接"
+                      title="正在切换 API 连接…"
+                    >
+                      <span className="api-switcher-prefix">API:</span>
+                      <span className="api-switcher-name">切换中…</span>
+                    </button>
+                  ) : (
+                    <button
+                      ref={apiTriggerRef}
+                      type="button"
+                      className="api-switcher-btn"
+                      aria-haspopup="listbox"
+                      aria-expanded={apiMenuOpen}
+                      aria-label={`API 连接：${activeConnection?.name ?? "未配置"}${
+                        activeConnection?.hasKey ? "" : "（无 API Key）"
+                      }，切换后下一轮回复生效`}
+                      title={
+                        canSwitchConnection
+                          ? "切换后下一轮回复生效"
+                          : "当前只有一个 API 连接；在设置中添加更多连接后可在这里切换"
+                      }
+                      disabled={!canSwitchConnection}
+                      onClick={() => setApiMenuOpen((open) => !open)}
+                    >
+                      <span className="api-switcher-prefix">API:</span>
+                      <span className="api-switcher-name">{activeConnection?.name ?? "未配置"}</span>
+                      {activeConnection && !activeConnection.hasKey && (
+                        <span className="api-switcher-warn" aria-hidden title="当前连接未配置 API Key">⚠</span>
+                      )}
+                      <span className="api-switcher-caret" aria-hidden />
+                    </button>
                   )}
-                  <span className="api-switcher-caret" aria-hidden />
-                </button>
-              )}
-              {apiMenuOpen && (
-                <div className="api-switcher-menu" role="listbox" aria-label="切换 API 连接" ref={apiMenuRef}>
-                  <div className="api-switcher-menu-head">切换后下一轮回复生效</div>
-                  {apiConnections.map((connection) => {
-                    const isActive = connection.id === activeConnection?.id;
-                    return (
-                      <button
-                        key={connection.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        className={`api-switcher-option ${isActive ? "is-active" : ""}`}
-                        onClick={() => void chooseConnection(connection.id)}
-                        title={`${connection.name} · ${connection.providerLabel} · ${connection.model}${
-                          connection.hasKey ? "" : "（无 API Key，切换后可能无法回复）"
-                        }`}
-                      >
-                        <span className="api-switcher-option-main">
-                          <span className="api-switcher-option-name">{connection.name}</span>
-                          {isActive && <span className="api-switcher-option-current">当前</span>}
-                        </span>
-                        <span className="api-switcher-option-meta">
-                          {connection.providerLabel} · {connection.model}
-                        </span>
-                        {!connection.hasKey && <span className="api-switcher-option-warn">⚠ 无 Key</span>}
-                      </button>
-                    );
-                  })}
+                  {apiMenuOpen && (
+                    <div className="api-switcher-menu" role="listbox" aria-label="切换 API 连接" ref={apiMenuRef}>
+                      <div className="api-switcher-menu-head">切换后下一轮回复生效</div>
+                      {apiConnections.map((connection) => {
+                        const isActive = connection.id === activeConnection?.id;
+                        return (
+                          <button
+                            key={connection.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isActive}
+                            className={`api-switcher-option ${isActive ? "is-active" : ""}`}
+                            onClick={() => void chooseConnection(connection.id)}
+                            title={`${connection.name} · ${connection.providerLabel} · ${connection.model}${
+                              connection.hasKey ? "" : "（无 API Key，切换后可能无法回复）"
+                            }`}
+                          >
+                            <span className="api-switcher-option-main">
+                              <span className="api-switcher-option-name">{connection.name}</span>
+                              {isActive && <span className="api-switcher-option-current">当前</span>}
+                            </span>
+                            <span className="api-switcher-option-meta">
+                              {connection.providerLabel} · {connection.model}
+                            </span>
+                            {!connection.hasKey && <span className="api-switcher-option-warn">⚠ 无 Key</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
+              {composerFooterLeft}
+              {input.length > 2000 && <span className="composer-count">{input.length}/32000</span>}
             </div>
+            <button
+              type="button"
+              className="send-btn"
+              onClick={submit}
+              disabled={streaming || !input.trim()}
+              aria-label="发送"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.7}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4 12l16-7-4.5 14-3.5-5.5z" />
+                <path d="M12 13.5L20 5" />
+              </svg>
+            </button>
           </div>
-        )}
+        </div>
 
         {afterComposerSlot}
-
-        <div className="composer-hint">
-          {composerFooterLeft ? <span className="composer-foot-extra">{composerFooterLeft}</span> : null}
-          <span>
-            {suggestion && !input ? <>Tab 接受建议 · </> : null}
-            Enter 发送 · Shift+Enter 换行{mentions.length > 0 ? " · @ 引用任务/结果/来源" : ""}
-            {slashCommands.length > 0 ? " · / 快捷指令" : ""}
-            {input.length > 2000 ? ` · ${input.length}/32000` : ""}
-          </span>
-        </div>
       </div>
     </div>
   );

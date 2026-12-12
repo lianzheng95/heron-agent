@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { buildDigest } from "./digest.js";
+import { buildDigest, previousLocalDay } from "./digest.js";
 import { localDay } from "./export.js";
 import type { Source } from "./types.js";
 import type { Store } from "./store.js";
@@ -26,7 +26,7 @@ export function ensureDigestSource(store: Store): Source {
 export function pushDigestEvent(store: Store, now = new Date(), dateOverride?: string): DigestPushResult {
   const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
   const today = localDay(safeNow.toISOString());
-  const yesterday = localDay(new Date(safeNow.getTime() - 86_400_000).toISOString());
+  const yesterday = previousLocalDay(safeNow);
   const requestedDate = dateOverride ?? yesterday;
   const digest = buildDigest(store, { date: requestedDate, now: safeNow });
   const date = digest.date;

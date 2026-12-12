@@ -622,8 +622,8 @@ export class Store {
       briefingWeeklyEnabled: map.get("briefingWeeklyEnabled") === "1",
       briefingWeeklyDay: Number.isFinite(Number(map.get("briefingWeeklyDay")))
         ? Math.max(0, Math.min(6, Number(map.get("briefingWeeklyDay"))))
-        : 0,
-      briefingWeeklyTime: map.get("briefingWeeklyTime") || "20:00",
+        : 1,
+      briefingWeeklyTime: map.get("briefingWeeklyTime") || "09:00",
     };
   }
 
@@ -716,8 +716,8 @@ export class Store {
       put("briefingDailyEnabled", next.briefingDailyEnabled ? "1" : "0");
       put("briefingDailyTime", next.briefingDailyTime || "09:00");
       put("briefingWeeklyEnabled", next.briefingWeeklyEnabled ? "1" : "0");
-      put("briefingWeeklyDay", String(typeof next.briefingWeeklyDay === "number" ? next.briefingWeeklyDay : 0));
-      put("briefingWeeklyTime", next.briefingWeeklyTime || "20:00");
+      put("briefingWeeklyDay", String(typeof next.briefingWeeklyDay === "number" ? next.briefingWeeklyDay : 1));
+      put("briefingWeeklyTime", next.briefingWeeklyTime || "09:00");
       if (next.customProviders !== undefined) {
         put("customProviders", JSON.stringify(next.customProviders));
       }
@@ -728,8 +728,21 @@ export class Store {
     return next;
   }
 
-  rememberWorkspace(dir: string): string[] {
-    const clean = dir.trim();
+  /**
+   * v1.0.0 persisted its hardcoded weekly defaults (Sunday 20:00) even when the
+   * user never picked them. v1.0.1 defaults to Monday 09:00, so upgrade the
+   * stored pair once — but only while the weekly report is disabled, so a real
+   * user choice is never overwritten.
+   */
+  migrateLegacyBriefingDefaults(): boolean {
+    const settings = this.getSettings();
+    if (settings.briefingWeeklyEnabled) return false;
+    if (settings.briefingWeeklyDay !== 0 || settings.briefingWeeklyTime !== "20:00") return false;
+    this.updateSettings({ briefingWeeklyDay: 1, briefingWeeklyTime: "09:00" });
+    return true;
+  }
+
+  rememberWorkspace(dir: string): string[] {    const clean = dir.trim();
     if (!clean) return this.getSettings().recentWorkspaces ?? [];
     const existing = this.getSettings().recentWorkspaces ?? [];
     const deduped = [clean, ...existing.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 12);

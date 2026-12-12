@@ -6,6 +6,8 @@ export interface TemplateSourceSpec {
   name: string;
   query?: string;
   url?: string;
+  /** Fallback addresses tried in order when `url` is unreachable (see the RSS plugin). */
+  mirrors?: string[];
 }
 
 export interface MonitorTemplate {
@@ -39,8 +41,15 @@ export const TEMPLATES: MonitorTemplate[] = [
     },
     sources: [
       { type: "rss", name: "OpenAI 官方博客", url: "https://openai.com/news/rss.xml" },
-      { type: "rss", name: "Google DeepMind 博客", url: "https://deepmind.google/discover/blog/rss.xml" },
-      { type: "rss", name: "Hugging Face 官方博客", url: "https://huggingface.co/blog/feed.xml" },
+      // Google DeepMind moved its feed: /discover/blog/rss.xml now answers 404.
+      { type: "rss", name: "Google DeepMind 博客", url: "https://deepmind.google/blog/rss.xml" },
+      {
+        type: "rss",
+        name: "Hugging Face 官方博客",
+        url: "https://huggingface.co/blog/feed.xml",
+        // huggingface.co is unreachable on some networks; the mirror serves the same feed.
+        mirrors: ["https://hf-mirror.com/blog/feed.xml"],
+      },
       { type: "rss", name: "Qwen 通义千问官方博客", url: "https://qwenlm.github.io/blog/index.xml" },
       { type: "webpage_diff", name: "Anthropic News & Engineering", url: "https://www.anthropic.com/news" },
       { type: "webpage_diff", name: "DeepSeek 官方更新日志", url: "https://api-docs.deepseek.com/updates" },
@@ -54,18 +63,21 @@ export const TEMPLATES: MonitorTemplate[] = [
     id: "ai-wechat-media",
     title: "中文 AI 核心媒体与公众号精选",
     description:
-      "聚合机器之心、量子位等头部中文 AI 媒体更新，并支持在工作台随时追加 WeWe-RSS / RSSHub 微信公众号订阅源（如新智源、PaperWeekly）。",
-    tags: ["公众号", "机器之心", "量子位", "中文AI"],
+      "聚合量子位、雷峰网等头部中文 AI 媒体更新，并支持在工作台随时追加 WeWe-RSS / RSSHub 微信公众号订阅源（如新智源、PaperWeekly）。",
+    tags: ["公众号", "量子位", "雷峰网", "中文AI"],
     intent:
-      "筛选机器之心、量子位等中文 AI 媒体及用户订阅的微信公众号中真正有信息增量的重磅技术解读、开源项目、大厂发布与深度评测；去除软文、标题党和重复转载，用中文给出 3 条核心看点与原始出处。",
+      "筛选量子位、雷峰网等中文 AI 媒体及用户订阅的微信公众号中真正有信息增量的重磅技术解读、开源项目、大厂发布与深度评测；去除软文、标题党和重复转载，用中文给出 3 条核心看点与原始出处。",
     source: {
       type: "rss",
-      name: "机器之心",
-      url: "https://www.jiqizhixin.com/rss",
+      name: "量子位 QbitAI",
+      url: "https://www.qbitai.com/feed",
     },
+    // 机器之心 https://www.jiqizhixin.com/rss 已不再返回 RSS（现在是一张 HTML
+    // 数据服务页），所以媒体模板改用实测可解析的量子位 + 雷峰网；已有用户库里
+    // 的历史「机器之心」源不会被删改，仍保留在他们的任务里。
     sources: [
-      { type: "rss", name: "机器之心", url: "https://www.jiqizhixin.com/rss" },
       { type: "rss", name: "量子位 QbitAI", url: "https://www.qbitai.com/feed" },
+      { type: "rss", name: "雷峰网", url: "https://www.leiphone.com/feed" },
     ],
     volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
     output: { channel: "local", notify: "always" },
@@ -131,7 +143,12 @@ export const TEMPLATES: MonitorTemplate[] = [
     description: "关注 Hugging Face 博客，关注开源模型、数据集与工具链更新，写 200 字中文摘要。",
     tags: ["RSS", "开源", "工具"],
     intent: "Hugging Face 博客更新时，用中文说明内容与可复现资源（模型 / 数据集 / 代码）；纯营销内容忽略。",
-    source: { type: "rss", name: "Hugging Face Blog", url: "https://huggingface.co/blog/feed.xml" },
+    source: {
+      type: "rss",
+      name: "Hugging Face Blog",
+      url: "https://huggingface.co/blog/feed.xml",
+      mirrors: ["https://hf-mirror.com/blog/feed.xml"],
+    },
     volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 10 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
@@ -157,6 +174,39 @@ export function templateById(id: string): MonitorTemplate | undefined {
   return TEMPLATES.find((template) => template.id === id);
 }
 
+/** Source config a template spec materialises; only fields the spec declares. */
+function templateSourceConfig(spec: TemplateSourceSpec): Record<string, unknown> {
+  return {
+    ...(spec.query ? { query: spec.query } : {}),
+    ...(spec.url ? { url: spec.url } : {}),
+    ...(spec.mirrors?.length ? { mirrors: [...spec.mirrors] } : {}),
+  };
+}
+
+function sameStringList(value: unknown, expected: readonly string[]): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === expected.length &&
+    value.every((item, index) => item === expected[index])
+  );
+}
+
+/**
+ * Fields a template should re-apply when it reuses an existing source. A
+ * template is the canonical definition of the source it creates, so an upgrade
+ * (fixed DeepMind URL, newly added Hugging Face mirror) must reach sources an
+ * older version already created instead of being silently ignored by the
+ * "reuse by name/url" path.
+ */
+function templateSourceUpdates(spec: TemplateSourceSpec, existing: Source): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  const config = existing.config ?? {};
+  if (spec.query && String(config.query ?? "") !== spec.query) patch.query = spec.query;
+  if (spec.url && String(config.url ?? "") !== spec.url) patch.url = spec.url;
+  if (spec.mirrors?.length && !sameStringList(config.mirrors, spec.mirrors)) patch.mirrors = [...spec.mirrors];
+  return patch;
+}
+
 /**
  * Create the template's source (reusing an identical one) and its monitor.
  * No model call is involved: templates are plain data.
@@ -176,19 +226,22 @@ export function applyTemplate(store: Store, id: string): { monitor: Monitor; sou
         (s.name === spec.name || (spec.url && String(s.config?.url ?? "") === spec.url)),
     );
     if (existing) {
-      createdOrReused.push(existing);
-    } else {
-      const added = store.addSource({
-        name: spec.name,
-        type: spec.type,
-        config: {
-          ...(spec.query ? { query: spec.query } : {}),
-          ...(spec.url ? { url: spec.url } : {}),
-        },
-      });
-      existingSources.push(added);
-      createdOrReused.push(added);
+      const updates = templateSourceUpdates(spec, existing);
+      const synced = Object.keys(updates).length ? store.updateSource(existing.id, { config: updates }) : undefined;
+      if (synced) {
+        const index = existingSources.findIndex((item) => item.id === synced.id);
+        if (index >= 0) existingSources[index] = synced;
+      }
+      createdOrReused.push(synced ?? existing);
+      continue;
     }
+    const added = store.addSource({
+      name: spec.name,
+      type: spec.type,
+      config: templateSourceConfig(spec),
+    });
+    existingSources.push(added);
+    createdOrReused.push(added);
   }
 
   const monitor = store.addMonitor({

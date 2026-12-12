@@ -29,7 +29,7 @@ import {
 import { AutomationCreatorModal } from "./AutomationCreatorModal";
 import { AutomationWorkspace, type AutomationTab } from "./AutomationWorkspace";
 import { BriefingWorkspace } from "./BriefingWorkspace";
-import { ChatPanel, nextTurnSuggestion, SLASH_COMMANDS } from "./ChatPanel";
+import { ChatPanel, nextTurnSuggestion, SLASH_COMMANDS, type BoundAutomation } from "./ChatPanel";
 import { CommandPalette, type CommandItem } from "./CommandPalette";
 import { EvolutionView } from "./EvolutionView";
 import { HeronGlyph } from "./HeronGlyph";
@@ -157,6 +157,8 @@ export function App() {
     () => localStorage.getItem(WIZARD_DISMISSED_KEY) === "1",
   );
   const [wizardOpen, setWizardOpen] = useState(false);
+  /** Which step a newly opened wizard should land on (never re-shows step 1 by accident). */
+  const [wizardStartStep, setWizardStartStep] = useState<1 | 2 | 3>(1);
   const wizardAutoOpenedRef = useRef(false);
   const [savedTotalCount, setSavedTotalCount] = useState(0);
 
@@ -348,6 +350,9 @@ export function App() {
       bootstrap.settings.provider === "ollama";
     if (!ready && !wizardDismissed) {
       wizardAutoOpenedRef.current = true;
+      // The user space already exists here — only the model is missing, so skip
+      // the "认识 Heron / 创建用户" steps and land directly on "连接模型".
+      setWizardStartStep(3);
       setWizardOpen(true);
     }
   }, [bootstrap, wizardDismissed]);
@@ -450,6 +455,35 @@ export function App() {
     activeSessionObj?.automationId,
     pendingAutomationId,
     pendingAutomationLabel,
+    bootstrap?.state.monitors,
+    bootstrap?.state.schedules,
+  ]);
+
+  /**
+   * The monitor/schedule this conversation belongs to. Used for a permanent
+   * "返回任务" strip so a task conversation is never a one-way door.
+   */
+  const boundAutomation = useMemo<BoundAutomation | undefined>(() => {
+    const autoId = chatSessionId ? activeSessionObj?.automationId : pendingAutomationId;
+    if (!autoId) return undefined;
+    const monitor = bootstrap?.state.monitors.find((m) => m.id === autoId);
+    if (monitor) {
+      return { id: monitor.id, kind: "monitor", name: monitor.name, enabled: monitor.enabled };
+    }
+    const schedule = bootstrap?.state.schedules.find((s) => s.id === autoId);
+    if (schedule) {
+      return {
+        id: schedule.id,
+        kind: "schedule",
+        name: schedule.name || schedule.instruction.slice(0, 24),
+        enabled: schedule.enabled,
+      };
+    }
+    return undefined;
+  }, [
+    chatSessionId,
+    activeSessionObj?.automationId,
+    pendingAutomationId,
     bootstrap?.state.monitors,
     bootstrap?.state.schedules,
   ]);
@@ -1078,7 +1112,7 @@ export function App() {
       key="setup-wizard"
       registration={needsRegistration || creatingNewUser}
       canCancel={!needsRegistration}
-      initialStep={needsRegistration ? 1 : creatingNewUser ? 2 : 1}
+      initialStep={needsRegistration ? 1 : creatingNewUser ? 2 : wizardStartStep}
       bootstrap={bootstrap}
       currentUser={user}
       userDir={userDir}
@@ -1315,6 +1349,7 @@ export function App() {
                   onClick={() => {
                     localStorage.removeItem(WIZARD_DISMISSED_KEY);
                     setWizardDismissed(false);
+                    setWizardStartStep(3);
                     setWizardOpen(true);
                   }}
                 >
@@ -1421,6 +1456,8 @@ export function App() {
                 onApproveAll={() => handleBatchOutbox(true)}
                 onRejectAll={() => handleBatchOutbox(false)}
                 onOpenApprovals={() => openOps("approvals")}
+                boundAutomation={boundAutomation}
+                onOpenBoundAutomation={(automation) => openAutomation(automation.id, "results")}
               />
             </main>
           )}
@@ -1617,7 +1654,10 @@ export function App() {
               username={user ?? ""}
               onClose={() => setView("chat")}
               onOpenEvolutionMemory={() => setView("evolution")}
-              onOpenWelcomeWizard={() => setWizardOpen(true)}
+              onOpenWelcomeWizard={() => {
+                setWizardStartStep(1);
+                setWizardOpen(true);
+              }}
               refresh={() => void refresh()}
             />
           )}
@@ -1629,7 +1669,9 @@ export function App() {
               workspaceRoot={workspaceRoot}
               onSwitch={handleSwitchProfile}
               onCreate={() => {
+                // A second/third user only needs steps 2→5; never replay 认识 Heron.
                 setCreatingNewUser(true);
+                setWizardStartStep(2);
                 setWizardOpen(true);
               }}
               onDelete={handleDeleteUser}
@@ -1833,7 +1875,10 @@ export function App() {
               label: "重看 3 分钟欢迎引导（Welcome to Heron）",
               hint: "重新浏览 Heron 定位介绍与模型接入向导",
               keywords: "welcome wizard onboarding 欢迎 引导",
-              action: () => setWizardOpen(true),
+              action: () => {
+                setWizardStartStep(1);
+                setWizardOpen(true);
+              },
             },
             {
               id: "nav-daily",

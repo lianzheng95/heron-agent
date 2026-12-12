@@ -1130,15 +1130,41 @@
   font-weight: 600;
   text-decoration: none;
   box-shadow: var(--shadow-float);
+  /* Hidden but still focusable. `visibility: hidden` / `display: none` would
+     drop it from the Tab order entirely, and `transform` alone was not enough
+     because the office shell starts below the app banner — the "hidden" button
+     still landed on screen and looked like a stray floating control. */
   transform: translateY(-200%);
+  clip-path: inset(50%);
+  width: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
   transition: transform 140ms ease;
 }
 
+/* Keyboard users get the skip link on focus; mouse clicks (and any programmatic
+   focus that follows) leave it hidden again, because it is not focus-visible. */
 .office-skip-link:focus,
 .office-skip-link:focus-visible {
   transform: translateY(0);
+  clip-path: none;
+  width: auto;
+  overflow: visible;
+  white-space: normal;
+  pointer-events: auto;
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.office-skip-link:focus:not(:focus-visible) {
+  /* Pointer / programmatic focus: skip the jump, never leave a floating button behind. */
+  transform: translateY(-200%);
+  clip-path: inset(50%);
+  width: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* 读屏专用文本：aria-live 播报区与仅视觉信息使用。 */

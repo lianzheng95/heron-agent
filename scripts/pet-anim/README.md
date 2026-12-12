@@ -1,6 +1,6 @@
 # 桌宠动画生成管线（Pet Animation Pipeline v2）
 
-本目录是 Heron 桌宠 **50 个场景动画**（10 个 Seedream 逐帧 + 40 个 Seedance 透明视频）的生成、后处理与验收脚本。
+本目录是 Heron 桌宠 **50 个场景动画**（全部为 Seedance 透明视频；其中 10 个第一代逐帧场景于 2026-12-12 复用原首帧升级为视频）的生成、后处理与验收脚本。
 产物位于 `assets/pet/animations/`，运行时由 `web/src/PetAnimation.tsx` 读取 `manifest.json` 播放。
 总览与验收见 [docs/pet-animations.md](../../docs/pet-animations.md)，场景剧本见
 [docs/pet-animation-catalog.md](../../docs/pet-animation-catalog.md)，批次/成本见
@@ -15,7 +15,7 @@
 | `gen-keyframes.mjs` | Seedream 5.0 Pro：4 张既有立绘多参考 + 绿幕 → 40 张首帧（`--dry-run` / `--yes` 门禁） |
 | `compose_plates.py` | 首帧 → 768×1024 纯绿背景板（Seedance i2v 首帧） |
 | `gen-video-batch.mjs` | Seedance 2.5 flash i2v 批量生成（480p/4s/24fps；`--yes` 门禁 + 预算上限） |
-| `process-videos.py` | 色键透明化 → 裁剪 1-4s → 循环窗口选优 → VP9-alpha WebM + poster + clip-meta |
+| `process-videos.py` | 色键透明化 → 裁剪 1-5s → 循环窗口选优 → 整片段静态取景 → VP9-alpha WebM + poster + clip-meta |
 | `build-manifest.py` | 帧场景 + video-ready 场景 → `manifest.json` v2（含分类） |
 | `overview_sheet.py` | 50 场景总览图 `screenshots/pet-anim/all-50-scenes.png` |
 | `showcase_video.py` | 50 动画带场景标签的展示 MP4 |
@@ -64,6 +64,10 @@ node scripts/pet-anim/verify-electron.mjs
 - 视频模型不接受 alpha：首帧必须是纯绿背景板；生成后色键回透明并 despill。
 - 视频里不要让模型生成热气/雨滴/星星/音符等**半透明特效**（色键会绿边），这类氛围由前端叠加。
 - 循环场景由 `process-videos.py` 自动挑「首尾轮廓最相似」的窗口，减少循环接缝。
+- **取景必须对整条片段用同一个变换**（按中位身高缩放 + 统一地面线）：逐帧按 bbox 归一化会把跳跃/被拎起钉在地面，
+  还会让角色大小随动作「抽动」；只有坐下→站起这类需要脚不离地的场景（`PER_FRAME_GROUND`）才逐帧贴地。
+- 一次性场景的 `seconds` 要按动作真实落点定（如点击 3.4s 收在落地害羞笑、开场 4s 收在站立欢呼），
+  否则会在半空/半蹲时硬切回 idle。`clipStartMs` 可跳过生成片段开头的起跳，用于「拖拽」这类空中循环。
 - 首帧用「4 姿态多参考 + 纯绿背景」比透明模式单参考人物 ID 更稳；个别道具（水杯/提灯）会被 i2v 自动补出。
 - 生成脚本都有 `--yes` 审批门禁与 `--max-cost-cny` 预算上限；`--dry-run` 永不调用 API。
 - `assets/pet/animations/raw/`、`keyframes/`、`sheets/`、`videos/**/contact.jpg` 等生成源不进入安装包

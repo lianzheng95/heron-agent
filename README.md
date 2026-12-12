@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.0-0f766e?style=flat-square" alt="v1.0.0" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.1-0f766e?style=flat-square" alt="v1.0.1" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**v1.0.0 是 Heron 的第一个正式发布版本。**
+**当前版本 v1.0.1**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -81,7 +81,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 
 ### 桌宠
 
-- **50 个场景动画**：10 个逐帧场景 + 40 个 Seedance 透明视频场景，覆盖 Agent 状态、鼠标交互、闲时生活、节日天气。
+- **50 个场景动画**：50 个 Seedance 透明视频场景（24fps，含 10 个由第一代逐帧升级），覆盖 Agent 状态、鼠标交互、闲时生活、节日天气。
 - 与真实状态联动（思考 / 回复 / 工作 / 订票 / 夜间守夜），支持悬停、点击、拖拽、双击、右键、表扬与批评。
 - 生成资产体积较大不入库，克隆后按 [桌宠动画文档](docs/pet-animations.md) 本地生成；缺失时自动回退静态立绘。
 
@@ -177,8 +177,9 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |
-| [更新日志](docs/CHANGELOG.md) | 1.0.0 与历史版本变更 |
+| [更新日志](docs/CHANGELOG.md) | 1.0.1 / 1.0.0 与历史版本变更 |
 | [架构设计](docs/architecture.md) | 控制面 / 任务面、数据流 |
 | [插件与信息源](docs/sources.md) | 59 个插件、218 个工具清单 |
 | [插件开发](docs/plugins.md) | 自定义插件 SDK |

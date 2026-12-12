@@ -37,7 +37,6 @@ OUT_VIDEOS = os.path.join(ANIM, "videos")
 CANVAS_W, CANVAS_H = 448, 512
 BOTTOM_MARGIN = 12
 TARGET_H = 452
-GREEN = (0, 255, 0)
 
 
 def key_green(rgb: np.ndarray) -> np.ndarray:
@@ -57,17 +56,87 @@ def key_green(rgb: np.ndarray) -> np.ndarray:
     return out.astype(np.uint8)
 
 
-def place(rgba: np.ndarray) -> Image.Image:
-    ys, xs = np.where(rgba[..., 3] > 16)
+def alpha_bbox(rgba: np.ndarray, threshold: int = 16) -> tuple[int, int, int, int] | None:
+    ys, xs = np.where(rgba[..., 3] > threshold)
     if len(xs) == 0:
-        return Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-    crop = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
-    scale = min(TARGET_H / crop.height, (CANVAS_W - 2) / crop.width)
-    crop = crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.LANCZOS)
-    canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    canvas.alpha_composite(crop, ((CANVAS_W - crop.width) // 2, CANVAS_H - BOTTOM_MARGIN - crop.height))
-    return canvas
+        return None
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+
+# Scenes whose feet must stay planted while the body rises (sit → stand). Every
+# other clip keeps ONE transform for every frame: a static transform preserves
+# real vertical motion (jumps, being lifted) and avoids per-frame rescaling,
+# which used to pump the character's size and pin jumps to the floor.
+PER_FRAME_GROUND = {"greeting"}
+PLACEMENT_PAD = 24
+TOP_MARGIN = 8
+GROUND_SMOOTH_RADIUS = 3
+
+
+def _rolling_median(values: list[int], radius: int) -> list[int]:
+    out = []
+    for i in range(len(values)):
+        lo, hi = max(0, i - radius), min(len(values), i + radius + 1)
+        window = sorted(values[lo:hi])
+        out.append(window[len(window) // 2])
+    return out
+
+
+def place_frames(frames: list[np.ndarray], per_frame_ground: bool) -> list[Image.Image]:
+    """Keyed source frames → 448×512 canvas with one shared geometric transform.
+
+    - `scale` sizes the median silhouette to TARGET_H (width and headroom capped)
+      so consecutive scenes keep the same character scale.
+    - the lowest alpha row across the clip is the floor and maps to
+      `CANVAS_H - BOTTOM_MARGIN`, so airborne frames stay visibly higher.
+    - `per_frame_ground` (sit → stand) pins each frame's lowest row to the floor
+      instead, with a rolling median so a wing tip cannot make the body bob.
+    """
+    boxes = [alpha_bbox(frame) for frame in frames]
+    valid = [b for b in boxes if b is not None]
+    if not valid:
+        return [Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0)) for _ in frames]
+    max_h = max(b[3] - b[1] for b in valid)
+    max_w = max(b[2] - b[0] for b in valid)
+    heights = sorted(b[3] - b[1] for b in valid)
+    median_h = heights[len(heights) // 2]
+    ground = max(b[3] for b in valid)
+    ground_y = CANVAS_H - BOTTOM_MARGIN
+    # Size the *typical* body to TARGET_H so consecutive scenes keep the same
+    # character scale; the tallest silhouette may use the headroom up to the top
+    # margin, which is what a raised-arm / jump pose needs.
+    scale = min(
+        TARGET_H / median_h,
+        (CANVAS_H - BOTTOM_MARGIN - TOP_MARGIN) / max_h,
+        (CANVAS_W - 2) / max_w,
+    )
+    first = valid[0]
+    anchor_x = (first[0] + first[2]) / 2
+    crop = (
+        max(0, min(b[0] for b in valid) - PLACEMENT_PAD),
+        max(0, min(b[1] for b in valid) - PLACEMENT_PAD),
+        min(frames[0].shape[1], max(b[2] for b in valid) + PLACEMENT_PAD),
+        min(frames[0].shape[0], max(b[3] for b in valid) + PLACEMENT_PAD),
+    )
+    bottoms = [b[3] if b is not None else ground for b in boxes]
+    if per_frame_ground:
+        bottoms = _rolling_median(bottoms, GROUND_SMOOTH_RADIUS)
+
+    placed: list[Image.Image] = []
+    for rgba, bottom in zip(frames, bottoms):
+        x0, y0, x1, y1 = crop
+        crop_img = Image.fromarray(np.ascontiguousarray(rgba[y0:y1, x0:x1]), "RGBA")
+        resized = crop_img.resize(
+            (max(1, round(crop_img.width * scale)), max(1, round(crop_img.height * scale))),
+            Image.LANCZOS,
+        )
+        floor = bottom if per_frame_ground else ground
+        dx = round(CANVAS_W / 2 - (anchor_x - x0) * scale)
+        dy = round(ground_y - (floor - y0) * scale)
+        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+        canvas.alpha_composite(resized, (dx, dy))
+        placed.append(canvas)
+    return placed
 
 
 def checkerboard(w: int, h: int, step: int = 16) -> Image.Image:
@@ -99,19 +168,20 @@ def loop_iou(a: np.ndarray, b: np.ndarray) -> float:
     return float(inter / union) if union else 1.0
 
 
-def decode_keyed(mp4: str, max_seconds: float = 30.0) -> tuple[list[Image.Image], float]:
+def decode_keyed(mp4: str, max_seconds: float = 30.0) -> tuple[list[np.ndarray], float]:
+    """Decode an MP4 to raw green-keyed RGBA frames (still in source pixels)."""
     import imageio_ffmpeg
 
     gen = imageio_ffmpeg.read_frames(mp4, pix_fmt="rgb24")
     meta = next(gen)
     fps = float(meta.get("fps") or 24)
     size = meta.get("size")
-    frames: list[Image.Image] = []
+    frames: list[np.ndarray] = []
     for raw in gen:
         if len(frames) / fps >= max_seconds:
             break
         rgb = np.frombuffer(raw, dtype=np.uint8).reshape((size[1], size[0], 3))
-        frames.append(place(key_green(rgb)))
+        frames.append(key_green(rgb))
     return frames, fps
 
 
@@ -170,12 +240,20 @@ def encode_webm(frames: list[Image.Image], fps: float, out_webm: str) -> None:
 
 
 def process_one(scene: dict, mp4: str, out_dir: str, update_catalog: bool) -> dict:
-    frames, fps = decode_keyed(mp4)
-    if not frames:
+    raw, fps = decode_keyed(mp4)
+    if not raw:
         raise RuntimeError("no frames decoded")
+    # One shared transform for the whole clip; see `place_frames` for why.
+    frames = place_frames(raw, per_frame_ground=scene["id"] in PER_FRAME_GROUND)
     target_s = float(scene.get("seconds") or 2)
     loop = scene.get("kind") == "loop"
     start, end = pick_window(frames, fps, target_s, loop)
+    clip_start_ms = float(scene.get("clipStartMs") or 0)
+    if clip_start_ms > 0 and not loop:
+        # One-shots can skip the generation's wind-up (e.g. the ground→air lift of
+        # the drag scene, whose loop must stay airborne).
+        start = min(len(frames) - 1, max(0, int(round(clip_start_ms * fps / 1000))))
+        end = min(len(frames), start + max(1, int(round(target_s * fps))))
     trimmed = frames[start:end]
     os.makedirs(out_dir, exist_ok=True)
     webm = os.path.join(out_dir, f"{scene['id']}.webm")
@@ -218,17 +296,20 @@ def main() -> None:
             raise SystemExit("--input requires --scene <id> and --out <dir>")
         scene = next((s for s in catalog["scenes"] if s["id"] == args.scene), {"id": args.scene, "kind": "once", "seconds": args.max_seconds})
         frames, fps = decode_keyed(args.input, args.max_seconds)
+        placed = place_frames(frames, per_frame_ground=False)
         os.makedirs(args.out, exist_ok=True)
-        for i, frame in enumerate(frames):
+        for i, frame in enumerate(placed):
             frame.save(os.path.join(args.out, f"f{i:04d}.png"))
-        contact_sheet(frames).save(os.path.join(args.out, "contact.png"))
-        print(f"[qa] {scene['id']}: {len(frames)} frames @ {fps:.1f}fps -> {args.out}")
+        contact_sheet(placed).save(os.path.join(args.out, "contact.png"))
+        print(f"[qa] {scene['id']}: {len(placed)} frames @ {fps:.1f}fps -> {args.out}")
         return
 
     if not args.all and not args.only:
         ap.error("choose --all / --only, or --input for a single-clip QA")
     only = [s for s in args.only.split(",") if s]
-    scenes = [s for s in catalog["scenes"] if s["status"] != "done"]
+    # `--only` also reaches first-generation `done` scenes: the 10 original frame
+    # scenes are upgraded to video through this same post-processing path.
+    scenes = catalog["scenes"] if only else [s for s in catalog["scenes"] if s["status"] != "done"]
     if only:
         scenes = [s for s in scenes if s["id"] in only]
     if args.category:

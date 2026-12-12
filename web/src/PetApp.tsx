@@ -897,15 +897,13 @@ export default function PetApp() {
       setDragLooping(false);
       if (wasDrag) {
         const dragScene = getPetAnimationScene(manifest, "drag");
-        if (dragScene) {
-          if (isVideoPetAnimationScene(dragScene)) {
-            // Video drag scene: play the whole clip once; frame windows only apply to frames.
-            playFrameScene("drag");
-          } else {
-            const landingFrame = Math.max(0, dragScene.frames.length - 1);
-            playFrameScene("drag", { fromFrame: landingFrame, toFrame: landingFrame });
-          }
+        if (dragScene && !isVideoPetAnimationScene(dragScene)) {
+          const landingFrame = Math.max(0, dragScene.frames.length - 1);
+          playFrameScene("drag", { fromFrame: landingFrame, toFrame: landingFrame });
         }
+        // A video drag clip loops while the pointer moves and is cut while airborne;
+        // replaying it on drop would lift her again, so the land-squash reaction is
+        // what covers touch-down before the pet falls back to idle.
         playReaction("land-squash", ["✦"], 520);
         return;
       }

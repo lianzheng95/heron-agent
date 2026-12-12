@@ -54,9 +54,9 @@ export function TasksWorkspace({
   const [dailyTime, setDailyTime] = useState(bootstrap.settings.briefingDailyTime || "09:00");
   const [weeklyEnabled, setWeeklyEnabled] = useState(Boolean(bootstrap.settings.briefingWeeklyEnabled));
   const [weeklyDay, setWeeklyDay] = useState(
-    typeof bootstrap.settings.briefingWeeklyDay === "number" ? bootstrap.settings.briefingWeeklyDay : 0,
+    typeof bootstrap.settings.briefingWeeklyDay === "number" ? bootstrap.settings.briefingWeeklyDay : 1,
   );
-  const [weeklyTime, setWeeklyTime] = useState(bootstrap.settings.briefingWeeklyTime || "20:00");
+  const [weeklyTime, setWeeklyTime] = useState(bootstrap.settings.briefingWeeklyTime || "09:00");
   const [briefingBusy, setBriefingBusy] = useState(false);
 
   useEffect(() => {
@@ -68,9 +68,9 @@ export function TasksWorkspace({
     setDailyTime(bootstrap.settings.briefingDailyTime || "09:00");
     setWeeklyEnabled(Boolean(bootstrap.settings.briefingWeeklyEnabled));
     setWeeklyDay(
-      typeof bootstrap.settings.briefingWeeklyDay === "number" ? bootstrap.settings.briefingWeeklyDay : 0,
+      typeof bootstrap.settings.briefingWeeklyDay === "number" ? bootstrap.settings.briefingWeeklyDay : 1,
     );
-    setWeeklyTime(bootstrap.settings.briefingWeeklyTime || "20:00");
+    setWeeklyTime(bootstrap.settings.briefingWeeklyTime || "09:00");
   }, [
     bootstrap.settings.briefingDailyEnabled,
     bootstrap.settings.briefingDailyTime,
@@ -413,8 +413,9 @@ export function TasksWorkspace({
                 </button>
               </div>
               <p className="view-muted">
-                开启后，Heron 将在每天指定时间自动汇总当天各任务的产出、跳过记录与关键脉络，并更新左侧「简报 → 日报」。
+                开启后，Heron 将在每天指定时间自动汇总前一天各任务的产出、重点与来源脉络，并更新左侧「简报 → 日报」。
               </p>
+              <p className="briefing2-hint">默认 09:00，可自行调整；到点自动汇总，错过会顺延补推一次。</p>
               <div className="briefing-task-controls">
                 <label className="field" style={{ flex: 1 }}>
                   <span>每日更新时间</span>
@@ -480,8 +481,9 @@ export function TasksWorkspace({
                 </button>
               </div>
               <p className="view-muted">
-                开启后，Heron 将按自然周汇总产出分布、近 4 周趋势对比与精选收藏，并更新左侧「简报 → 周报」。
+                开启后，Heron 将按自然周汇总产出分布、近 4 周趋势对比与精选重点，并更新左侧「简报 → 周报」。
               </p>
+              <p className="briefing2-hint">默认 周一 09:00，可自行调整；到点自动汇总上一自然周。</p>
               <div className="briefing-task-controls">
                 <label className="field">
                   <span>每周执行日</span>

@@ -4,7 +4,130 @@ import { ProvenanceChips } from "./WorkspaceViews";
 import type { ActivityEntry, ActivityKind, ChatSession, Digest, Monitor, Schedule, Task, WeeklyReport } from "./types";
 import type { BriefingPeriod, MonitorSubTab } from "./Sidebar";
 
+/**
+ * Briefing V2 — the daily digest / weekly report surface.
+ *
+ * The server now emits a layered briefing (overview sentence, 3-5 (weekly 5-8)
+ * "highlights" with one-sentence gists, per-task statistics, an appendix of
+ * references only). This view renders those layers instead of dumping every
+ * task summary into one long list. The component's external props are kept
+ * identical, so App.tsx can keep wiring it exactly as before.
+ */
+
+type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+interface BriefingComparison {
+  currentDone: number;
+  currentCancelled: number;
+  currentTotal: number;
+  currentCompletionRate: number;
+  previousDone: number;
+  previousCancelled: number;
+  previousTotal: number;
+  previousCompletionRate: number;
+  deltaDone: number;
+  deltaCancelled: number;
+  rateDelta: number;
+  previousLabel: string;
+  line: string;
+}
+
+interface BriefingHighlight {
+  id: string;
+  title: string;
+  point: string;
+  source: string;
+  monitor?: string;
+  monitorId?: string;
+  status: "done" | "cancelled";
+  bookmarked: boolean;
+  finishedAt?: string;
+  url: string;
+}
+
+interface BriefingSection {
+  key: string;
+  name: string;
+  monitorId?: string;
+  done: number;
+  cancelled: number;
+  total: number;
+  bookmarked: number;
+  percent: number;
+  completionRate: number;
+  bestTitle?: string;
+  bestItemId?: string;
+  bestUrl?: string;
+}
+
+interface BriefingAppendixEntry {
+  id: string;
+  title: string;
+  status: "done" | "cancelled";
+  source: string;
+  monitor?: string;
+  monitorId?: string;
+  url: string;
+  finishedAt?: string;
+  bookmarked: boolean;
+}
+
+interface BriefingSourceSplit {
+  label: string;
+  done: number;
+  cancelled: number;
+  total?: number;
+  percent?: number;
+  completionRate?: number;
+}
+
+interface BriefingThemes {
+  topTheme?: string;
+  keywords: string[];
+  line: string;
+}
+
+type BriefingDigest = Digest & {
+  summaryLine?: string;
+  completionRate?: number;
+  comparison?: BriefingComparison;
+  highlights?: BriefingHighlight[];
+  sections?: BriefingSection[];
+  sourceSections?: BriefingSection[];
+  appendix?: BriefingAppendixEntry[];
+  otherCount?: number;
+};
+
+type BriefingWeekly = WeeklyReport & {
+  summaryLine?: string;
+  completionRate?: number;
+  comparison?: BriefingComparison;
+  highlights?: BriefingHighlight[];
+  sourceDistribution?: BriefingSourceSplit[];
+  taskDistribution?: BriefingSection[];
+  themes?: BriefingThemes;
+  rhythm?: string;
+  appendix?: BriefingAppendixEntry[];
+};
+
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+/** Default schedule for a fresh install; mirrors server/briefing-schedule.ts. */
+const DEFAULT_DAILY_TIME = "09:00";
+const DEFAULT_WEEKLY_DAY = 1;
+const DEFAULT_WEEKLY_TIME = "09:00";
+
+const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function normaliseTime(value: string | undefined, fallback: string): string {
+  return typeof value === "string" && TIME_PATTERN.test(value.trim()) ? value.trim() : fallback;
+}
+
+function normaliseWeekday(value: number | undefined): Weekday {
+  return Number.isFinite(value) && (value as number) >= 0 && (value as number) <= 6
+    ? (Math.round(value as number) as Weekday)
+    : (DEFAULT_WEEKLY_DAY as Weekday);
+}
 
 function timeLabel(iso?: string): string {
   if (!iso) return "";
@@ -17,9 +140,25 @@ function timeLabel(iso?: string): string {
   return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
 
+function clockLabel(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** "M/D HH:MM" for weekly highlight lines. */
+function dayClockLabel(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getMonth() + 1}/${date.getDate()} ${clockLabel(iso)}`;
+}
+
 function statusWord(status: Task["status"]): string {
   return ({ queued: "排队", running: "处理中", waiting_user: "需要你", done: "已完成", cancelled: "已跳过", failed: "失败" })[status];
 }
+
 function localDayString(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -32,6 +171,16 @@ function shiftLocalDay(day: string, deltaDays: number): string {
   if (!match) return localDayString(new Date());
   const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays);
   return localDayString(d);
+}
+
+function fallbackDigestSummary(digest: Digest): string {
+  const rate = digest.done + digest.cancelled > 0 ? Math.round((digest.done / (digest.done + digest.cancelled)) * 100) : 0;
+  return `完成 ${digest.done} 条 · 跳过 ${digest.cancelled} 条 · 完成率 ${rate}% · 涉及 ${digest.monitorCount} 个关注任务 · 收藏 ${digest.bookmarked ?? 0} 条`;
+}
+
+function fallbackWeeklySummary(weekly: WeeklyReport): string {
+  const rate = weekly.done + weekly.cancelled > 0 ? Math.round((weekly.done / (weekly.done + weekly.cancelled)) * 100) : 0;
+  return `完成 ${weekly.done} 条 · 跳过 ${weekly.cancelled} 条 · 完成率 ${rate}% · 活跃任务 ${weekly.monitorCount} 个 · 收藏 ${weekly.bookmarked} 条`;
 }
 
 const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
@@ -60,17 +209,14 @@ function ActivityJournalSection({
     <section className="activity-journal-card">
       <div className="activity-journal-head">
         <div>
-          <strong style={{ fontSize: 14.5 }}>{title}（{entries.length}）</strong>
+          <strong style={{ fontSize: 14.5 }}>
+            {title}（{entries.length}）
+          </strong>
           <div className="view-muted" style={{ fontSize: 12, marginTop: 2 }}>
             自动感知已开启信息源中的个人动态（飞书云文档编辑、飞书协同、本地工作区与 Git 提交）并落盘至本地 journal/YYYY-MM-DD.md。
           </div>
         </div>
-        <button
-          type="button"
-          className="secondary-btn small"
-          disabled={scanning}
-          onClick={onScanNow}
-        >
+        <button type="button" className="secondary-btn small" disabled={scanning} onClick={onScanNow}>
           {scanning ? "同步中…" : "🔄 立即同步足迹"}
         </button>
       </div>
@@ -85,13 +231,11 @@ function ActivityJournalSection({
         </div>
       ) : (
         <div className="activity-journal-list">
-          {entries.slice(0, 30).map((entry) => (
+          {entries.slice(0, 10).map((entry) => (
             <article key={entry.id} className="activity-journal-item">
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-                  <span className="activity-kind-badge">
-                    {ACTIVITY_KIND_LABELS[entry.kind] ?? entry.kind}
-                  </span>
+                  <span className="activity-kind-badge">{ACTIVITY_KIND_LABELS[entry.kind] ?? entry.kind}</span>
                   {entry.title}
                 </div>
                 {entry.summary && (
@@ -104,13 +248,7 @@ function ActivityJournalSection({
                 </div>
               </div>
               {entry.url && (
-                <a
-                  href={entry.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-btn"
-                  style={{ whiteSpace: "nowrap" }}
-                >
+                <a href={entry.url} target="_blank" rel="noreferrer" className="text-btn" style={{ whiteSpace: "nowrap" }}>
                   打开原文档 ↗
                 </a>
               )}
@@ -122,15 +260,278 @@ function ActivityJournalSection({
   );
 }
 
+export function PlanPicker({
+  period,
+  dailyTime,
+  weeklyDay,
+  weeklyTime,
+  onDailyTime,
+  onWeeklyDay,
+  onWeeklyTime,
+}: {
+  period: BriefingPeriod;
+  dailyTime: string;
+  weeklyDay: Weekday;
+  weeklyTime: string;
+  onDailyTime: (value: string) => void;
+  onWeeklyDay: (value: Weekday) => void;
+  onWeeklyTime: (value: string) => void;
+}) {
+  if (period === "day") {
+    return (
+      <label className="briefing2-pick-field">
+        <span>每天更新时间</span>
+        <input
+          type="time"
+          className="briefing2-time-input"
+          value={dailyTime}
+          onChange={(event) => onDailyTime(event.target.value)}
+          aria-label="每日简报更新时间"
+        />
+      </label>
+    );
+  }
+  return (
+    <div className="briefing2-pick-group">
+      <label className="briefing2-pick-field">
+        <span>每周执行日</span>
+        <select
+          className="briefing2-select"
+          value={weeklyDay}
+          onChange={(event) => onWeeklyDay(Number(event.target.value) as Weekday)}
+          aria-label="周报执行日"
+        >
+          {WEEKDAYS.map((label, index) => (
+            <option key={label} value={index}>
+              每{label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="briefing2-pick-field">
+        <span>更新时间</span>
+        <input
+          type="time"
+          className="briefing2-time-input"
+          value={weeklyTime}
+          onChange={(event) => onWeeklyTime(event.target.value)}
+          aria-label="周报更新时间"
+        />
+      </label>
+    </div>
+  );
+}
+
+export function OverviewCard({
+  label,
+  summaryLine,
+  comparison,
+  completionRate,
+}: {
+  label: string;
+  summaryLine: string;
+  comparison?: BriefingComparison;
+  completionRate?: number;
+}) {
+  return (
+    <section className="briefing2-overview">
+      <div className="briefing2-overview-head">
+        <h2>概览</h2>
+        {typeof completionRate === "number" && (
+          <span className="briefing2-rate" title="完成率 = 完成 /（完成 + 跳过）">
+            <strong>{completionRate}%</strong> 完成率
+          </span>
+        )}
+      </div>
+      <p className="briefing2-summary-line">{summaryLine}</p>
+      {comparison && (
+        <div className="briefing2-compare">
+          <div className="briefing2-compare-head">
+            <span className="briefing2-compare-label">{label}对比</span>
+            <span className={`briefing2-delta ${comparison.deltaDone > 0 ? "is-up" : comparison.deltaDone < 0 ? "is-down" : "is-flat"}`}>
+              完成 {comparison.deltaDone > 0 ? "+" : ""}
+              {comparison.deltaDone} 条
+            </span>
+            <span
+              className={`briefing2-delta ${comparison.rateDelta > 0 ? "is-up" : comparison.rateDelta < 0 ? "is-down" : "is-flat"}`}
+            >
+              完成率 {comparison.rateDelta > 0 ? "+" : ""}
+              {comparison.rateDelta} 个百分点
+            </span>
+          </div>
+          <p className="briefing2-compare-line">{comparison.line}</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function HighlightCard({
+  highlight,
+  index,
+  showDate,
+  monitors,
+  chatSessions,
+  schedules,
+  discussed,
+  discussedSessions,
+  onOpenMonitor,
+  onOpenChat,
+  onOpenInbox,
+  onDiscuss,
+}: {
+  highlight: BriefingHighlight;
+  index: number;
+  showDate: boolean;
+  monitors: Monitor[];
+  chatSessions: ChatSession[];
+  schedules: Schedule[];
+  discussed: Set<string>;
+  discussedSessions: Map<string, string>;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+  onOpenChat: (id: string) => void;
+  onOpenInbox: (monitorId?: string, eventId?: string) => void;
+  onDiscuss: (id: string, title: string) => void;
+}) {
+  return (
+    <article className="briefing2-highlight">
+      <span className="briefing2-highlight-rank" aria-hidden>
+        {String(index + 1).padStart(2, "0")}
+      </span>
+      <div className="briefing2-highlight-main">
+        <div className="briefing2-highlight-title">
+          {highlight.bookmarked && (
+            <span className="briefing2-star" title="收藏">
+              ★
+            </span>
+          )}
+          <span>{highlight.title}</span>
+        </div>
+        {highlight.point && <p className="briefing2-highlight-point">{highlight.point}</p>}
+        <div className="briefing2-highlight-meta">
+          <ProvenanceChips
+            item={{
+              id: highlight.id,
+              monitorId: highlight.monitorId,
+              monitorName: highlight.monitor,
+              sourceName: highlight.source,
+            }}
+            monitors={monitors}
+            chatSessions={chatSessions}
+            schedules={schedules}
+            discussed={discussed}
+            discussedSessions={discussedSessions}
+            onOpenMonitor={onOpenMonitor}
+            onOpenChat={onOpenChat}
+            onOpenInbox={onOpenInbox}
+          />
+          <span className="briefing2-highlight-time">
+            {showDate ? dayClockLabel(highlight.finishedAt) : clockLabel(highlight.finishedAt) || timeLabel(highlight.finishedAt)}
+          </span>
+          {highlight.url && (
+            <a className="briefing2-link" href={highlight.url} target="_blank" rel="noreferrer">
+              详见原文 ↗
+            </a>
+          )}
+        </div>
+      </div>
+      <div className="briefing2-highlight-actions">
+        <button type="button" className="text-btn ask-btn" onClick={() => onDiscuss(highlight.id, highlight.title)}>
+          问 Agent
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export function SectionRow({
+  section,
+  label,
+  onOpenMonitor,
+}: {
+  section: BriefingSection;
+  label: string;
+  onOpenMonitor: (id: string, tab?: MonitorSubTab) => void;
+}) {
+  const rate = section.total > 0 ? `${section.completionRate}%` : "—";
+  return (
+    <div className="briefing2-row">
+      <div className="briefing2-row-head">
+        {section.monitorId ? (
+          <button type="button" className="text-btn briefing2-row-name" onClick={() => onOpenMonitor(section.monitorId!, "results")}>
+            {section.name} ↗
+          </button>
+        ) : (
+          <span className="briefing2-row-name">{section.name}</span>
+        )}
+        <span className="briefing2-row-stats">
+          完成 {section.done} · 跳过 {section.cancelled} · 完成率 {rate}
+        </span>
+      </div>
+      <div className="briefing2-meter" aria-hidden>
+        <span style={{ width: `${Math.max(2, Math.min(100, section.percent))}%` }} />
+      </div>
+      <div className="briefing2-row-sub">
+        占{label} {section.percent}%{section.bookmarked > 0 ? ` · 收藏 ${section.bookmarked}` : ""}
+        {section.bestTitle ? (
+          <>
+            {" · "}本期最佳{" "}
+            {section.bestUrl ? (
+              <a className="briefing2-link" href={section.bestUrl} target="_blank" rel="noreferrer">
+                《{section.bestTitle}》
+              </a>
+            ) : (
+              <span>《{section.bestTitle}》</span>
+            )}
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function AppendixList({
+  entries,
+  highlightIds,
+  emptyText,
+}: {
+  entries: BriefingAppendixEntry[];
+  highlightIds: Set<string>;
+  emptyText: string;
+}) {
+  if (!entries.length) return <p className="view-muted">{emptyText}</p>;
+  return (
+    <ul className="briefing2-appendix-list">
+      {entries.map((entry) => (
+        <li key={entry.id} className="briefing2-appendix-item">
+          <span className={`briefing2-status ${entry.status}`}>{entry.status === "done" ? "完成" : "跳过"}</span>
+          {entry.url ? (
+            <a className="briefing2-appendix-link" href={entry.url} target="_blank" rel="noreferrer">
+              {entry.title} ↗
+            </a>
+          ) : (
+            <span className="briefing2-appendix-link">{entry.title}</span>
+          )}
+          {highlightIds.has(entry.id) && <span className="briefing2-inline-flag">重点</span>}
+          <span className="briefing2-appendix-meta">
+            {entry.source}
+            {entry.monitor ? ` · ${entry.monitor}` : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** First-class Briefing workspace: Daily Digest + Weekly Report with clickable provenance chips. */
 export function BriefingWorkspace({
   period,
   onPeriodChange,
   dailyEnabled = false,
-  dailyTime = "09:00",
+  dailyTime = DEFAULT_DAILY_TIME,
   weeklyEnabled = false,
-  weeklyDay = 0,
-  weeklyTime = "20:00",
+  weeklyDay = DEFAULT_WEEKLY_DAY,
+  weeklyTime = DEFAULT_WEEKLY_TIME,
   monitors,
   chatSessions,
   schedules,
@@ -165,6 +566,8 @@ export function BriefingWorkspace({
   onSettingsChanged?: () => Promise<void> | void;
 }) {
   const [enabling, setEnabling] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [planSaved, setPlanSaved] = useState("");
   const currentPeriodEnabled = period === "day" ? dailyEnabled : weeklyEnabled;
   const today = localDayString(new Date());
   const [date, setDate] = useState(today);
@@ -178,6 +581,33 @@ export function BriefingWorkspace({
   const [scanningActivities, setScanningActivities] = useState(false);
   const [scanMessage, setScanMessage] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Draft schedule values for the opt-in card / the "改时间" control.
+  const [draftDailyTime, setDraftDailyTime] = useState(() => normaliseTime(dailyTime, DEFAULT_DAILY_TIME));
+  const [draftWeeklyDay, setDraftWeeklyDay] = useState<Weekday>(() => normaliseWeekday(weeklyDay));
+  const [draftWeeklyTime, setDraftWeeklyTime] = useState(() => normaliseTime(weeklyTime, DEFAULT_WEEKLY_TIME));
+
+  const effectiveDailyTime = normaliseTime(dailyTime, DEFAULT_DAILY_TIME);
+  const effectiveWeeklyDay = normaliseWeekday(weeklyDay);
+  const effectiveWeeklyTime = normaliseTime(weeklyTime, DEFAULT_WEEKLY_TIME);
+
+  useEffect(() => {
+    setDraftDailyTime(normaliseTime(dailyTime, DEFAULT_DAILY_TIME));
+  }, [dailyTime]);
+
+  useEffect(() => {
+    setDraftWeeklyDay(normaliseWeekday(weeklyDay));
+  }, [weeklyDay]);
+
+  useEffect(() => {
+    setDraftWeeklyTime(normaliseTime(weeklyTime, DEFAULT_WEEKLY_TIME));
+  }, [weeklyTime]);
+
+  useEffect(() => {
+    if (!planSaved) return;
+    const timer = window.setTimeout(() => setPlanSaved(""), 2400);
+    return () => window.clearTimeout(timer);
+  }, [planSaved]);
 
   const effectiveMonitorFilter =
     monitorFilter !== "all" && monitors.some((monitor) => monitor.id === monitorFilter) ? monitorFilter : "all";
@@ -286,25 +716,51 @@ export function BriefingWorkspace({
     });
   };
 
+  const savePlan = async () => {
+    setSavingPlan(true);
+    setError("");
+    setPlanSaved("");
+    try {
+      if (period === "day") {
+        const time = normaliseTime(draftDailyTime, DEFAULT_DAILY_TIME);
+        await saveSettings({ briefingDailyEnabled: true, briefingDailyTime: time });
+        setDraftDailyTime(time);
+      } else {
+        const time = normaliseTime(draftWeeklyTime, DEFAULT_WEEKLY_TIME);
+        await saveSettings({
+          briefingWeeklyEnabled: true,
+          briefingWeeklyDay: draftWeeklyDay,
+          briefingWeeklyTime: time,
+        });
+        setDraftWeeklyTime(time);
+      }
+      await onSettingsChanged?.();
+      setPlanSaved("已保存计划时间");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存简报时间失败");
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
   const weekLabel = weeksAgo === 0 ? "本周" : weeksAgo === 1 ? "上周" : `${weeksAgo} 周前`;
   const maxDaily = Math.max(1, ...(weekly?.daily ?? []).map((point) => point.done + point.cancelled));
   const maxSeries = Math.max(1, ...(weekly?.series ?? []).map((point) => point.done + point.cancelled));
-  const bookmarkedWeeklyItems = useMemo(
-    () => (weekly?.groups ?? []).flatMap((group) => group.items.filter((item) => item.bookmarked)),
-    [weekly],
-  );
 
   const handleEnableNow = async () => {
     setEnabling(true);
     setError("");
     try {
       if (period === "day") {
-        await saveSettings({ briefingDailyEnabled: true, briefingDailyTime: dailyTime });
+        await saveSettings({
+          briefingDailyEnabled: true,
+          briefingDailyTime: normaliseTime(draftDailyTime, DEFAULT_DAILY_TIME),
+        });
       } else {
         await saveSettings({
           briefingWeeklyEnabled: true,
-          briefingWeeklyDay: weeklyDay,
-          briefingWeeklyTime: weeklyTime,
+          briefingWeeklyDay: draftWeeklyDay,
+          briefingWeeklyTime: normaliseTime(draftWeeklyTime, DEFAULT_WEEKLY_TIME),
         });
       }
       await onSettingsChanged?.();
@@ -315,6 +771,82 @@ export function BriefingWorkspace({
     }
   };
 
+  // ------------------------------------------------------------ derived report data
+  const v2Digest = digest as BriefingDigest | null;
+  const digestHighlights = (v2Digest?.highlights ?? []) as BriefingHighlight[];
+  const digestSections = (v2Digest?.sections ?? []) as BriefingSection[];
+  const digestAppendix = (v2Digest?.appendix ?? []) as BriefingAppendixEntry[];
+  const digestSummaryLine = v2Digest?.summaryLine ?? (digest ? fallbackDigestSummary(digest) : "");
+  const digestCompared = v2Digest?.comparison;
+  const digestRate =
+    typeof v2Digest?.completionRate === "number"
+      ? v2Digest.completionRate
+      : digest && digest.done + digest.cancelled > 0
+        ? Math.round((digest.done / (digest.done + digest.cancelled)) * 100)
+        : 0;
+  const digestHighlightIds = useMemo(() => new Set(digestHighlights.map((item) => item.id)), [digestHighlights]);
+  const digestOtherDone = useMemo(
+    () => digestAppendix.filter((entry) => entry.status === "done" && !digestHighlightIds.has(entry.id)),
+    [digestAppendix, digestHighlightIds],
+  );
+
+  const v2Weekly = weekly as BriefingWeekly | null;
+  const weeklyHighlights = (v2Weekly?.highlights ?? []) as BriefingHighlight[];
+  const weeklyTaskRows = (v2Weekly?.taskDistribution ?? []).length
+    ? (v2Weekly!.taskDistribution as BriefingSection[])
+    : ((weekly?.groups ?? []) as unknown as Array<{
+        monitorId?: string;
+        name: string;
+        done: number;
+        cancelled: number;
+        bookmarked: number;
+      }>).map((group) => ({
+        key: group.monitorId ?? `group:${group.name}`,
+        name: group.name,
+        monitorId: group.monitorId,
+        done: group.done,
+        cancelled: group.cancelled,
+        total: group.done + group.cancelled,
+        bookmarked: group.bookmarked,
+        percent: 0,
+        completionRate: group.done + group.cancelled > 0 ? Math.round((group.done / (group.done + group.cancelled)) * 100) : 0,
+      }));
+  const weeklySources: BriefingSourceSplit[] = (v2Weekly?.sourceDistribution ?? []).length
+    ? (v2Weekly!.sourceDistribution as BriefingSourceSplit[])
+    : (weekly?.sources ?? []).map((source) => ({
+        ...source,
+        total: source.done + source.cancelled,
+        percent: 0,
+        completionRate: source.done + source.cancelled > 0 ? Math.round((source.done / (source.done + source.cancelled)) * 100) : 0,
+      }));
+  const weeklyThemes = v2Weekly?.themes;
+  const weeklyRhythm = v2Weekly?.rhythm ?? "";
+  const weeklySummaryLine = v2Weekly?.summaryLine ?? (weekly ? fallbackWeeklySummary(weekly) : "");
+  const weeklyCompared = v2Weekly?.comparison;
+  const weeklyRate =
+    typeof v2Weekly?.completionRate === "number"
+      ? v2Weekly.completionRate
+      : weekly && weekly.done + weekly.cancelled > 0
+        ? Math.round((weekly.done / (weekly.done + weekly.cancelled)) * 100)
+        : 0;
+  const weeklyAppendix = useMemo<BriefingAppendixEntry[]>(() => {
+    if (v2Weekly?.appendix?.length) return v2Weekly.appendix as BriefingAppendixEntry[];
+    return (weekly?.groups ?? []).flatMap((group) =>
+      group.items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        status: item.status,
+        source: item.sourceName ?? "未知来源",
+        monitor: item.monitor,
+        monitorId: item.monitorId,
+        url: item.url ?? "",
+        finishedAt: item.finishedAt,
+        bookmarked: item.bookmarked,
+      })),
+    );
+  }, [v2Weekly?.appendix, weekly?.groups]);
+  const weeklyHighlightIds = useMemo(() => new Set(weeklyHighlights.map((item) => item.id)), [weeklyHighlights]);
+
   return (
     <section className="workspace-view briefing-view">
       <header className="view-head">
@@ -323,9 +855,9 @@ export function BriefingWorkspace({
           <p className="view-sub">
             {currentPeriodEnabled
               ? period === "day"
-                ? `已开启每日自动更新（每天 ${dailyTime}）· 汇总各任务的产出与来源脉络。`
-                : `已开启每周自动更新（每${WEEKDAYS[weeklyDay] ?? "周日"} ${weeklyTime}）· 汇总成果与趋势对比。`
-              : "简报属于按需开启的定时任务，在「任务 → 简报任务开关」开启后每日/每周自动更新。"}
+                ? `已开启每日自动更新（每天 ${effectiveDailyTime}）· 汇总各任务的产出与来源脉络。`
+                : `已开启每周自动更新（每${WEEKDAYS[effectiveWeeklyDay]} ${effectiveWeeklyTime}）· 汇总成果与趋势对比。`
+              : "简报属于按需开启的定时任务：选好时间并开启后，Heron 会到点自动汇总，不需要手动刷新。"}
           </p>
         </div>
         <div className="view-actions">
@@ -368,24 +900,37 @@ export function BriefingWorkspace({
       </header>
 
       {!currentPeriodEnabled ? (
-        <div className="briefing-optin-card">
+        <div className="briefing-optin-card briefing2-optin">
           <div className="briefing-optin-icon" aria-hidden>
             {period === "day" ? "☀" : "▦"}
           </div>
           <h2>{period === "day" ? "每日简报任务尚未开启" : "每周汇总任务尚未开启"}</h2>
           <p className="view-muted">
             {period === "day"
-              ? `开启后，Heron 将在每天 ${dailyTime} 自动汇总当天所有任务的完成产出并更新到日报栏。`
-              : `开启后，Heron 将在每${WEEKDAYS[weeklyDay] ?? "周日"} ${weeklyTime} 自动生成自然周复盘与趋势图并更新到周报栏。`}
+              ? `先选一个每天自动汇总的时间，开启后 Heron 会在到点时把昨天的结果整理成分层日报。`
+              : `先选一个每周自动汇总的日子与时间，开启后 Heron 会在到点时整理上一自然周的周报。`}
+          </p>
+          <div className="briefing2-plan-picker">
+            <PlanPicker
+              period={period}
+              dailyTime={draftDailyTime}
+              weeklyDay={draftWeeklyDay}
+              weeklyTime={draftWeeklyTime}
+              onDailyTime={setDraftDailyTime}
+              onWeeklyDay={setDraftWeeklyDay}
+              onWeeklyTime={setDraftWeeklyTime}
+            />
+          </div>
+          <p className="briefing2-hint">
+            {period === "day" ? "默认 09:00，可自行调整" : "默认 周一 09:00，可自行调整"}
           </p>
           <div className="briefing-optin-actions">
-            <button
-              type="button"
-              className="primary-btn"
-              disabled={enabling}
-              onClick={() => void handleEnableNow()}
-            >
-              {enabling ? "开启中…" : period === "day" ? "立即开启每日简报任务" : "立即开启每周周报任务"}
+            <button type="button" className="primary-btn" disabled={enabling} onClick={() => void handleEnableNow()}>
+              {enabling
+                ? "开启中…"
+                : period === "day"
+                  ? `开启每日简报（每天 ${normaliseTime(draftDailyTime, DEFAULT_DAILY_TIME)}）`
+                  : `开启每周周报（每${WEEKDAYS[draftWeeklyDay]} ${normaliseTime(draftWeeklyTime, DEFAULT_WEEKLY_TIME)}）`}
             </button>
             {onOpenTaskBriefingConfig && (
               <button type="button" className="secondary-btn" onClick={onOpenTaskBriefingConfig}>
@@ -396,117 +941,155 @@ export function BriefingWorkspace({
         </div>
       ) : (
         <>
-
-      <div className="thread-toolbar briefing-toolbar">
-        {period === "day" ? (
-          <div className="briefing-nav">
-            <button type="button" className="ghost-btn small" onClick={() => setDate((current) => shiftLocalDay(current, -1))}>
-              ← 前一天
-            </button>
-            <input
-              type="date"
-              className="briefing-date"
-              value={date}
-              max={today}
-              onChange={(event) => event.target.value && setDate(event.target.value)}
-              aria-label="选择日报日期"
-            />
-            <button
-              type="button"
-              className="ghost-btn small"
-              disabled={date >= today}
-              onClick={() => setDate((current) => shiftLocalDay(current, 1))}
-            >
-              后一天 →
-            </button>
-            {date !== today && (
-              <button type="button" className="text-btn" onClick={() => setDate(today)}>
-                回到今天
-              </button>
+          <div className="thread-toolbar briefing-toolbar">
+            {period === "day" ? (
+              <div className="briefing-nav">
+                <button type="button" className="ghost-btn small" onClick={() => setDate((current) => shiftLocalDay(current, -1))}>
+                  ← 前一天
+                </button>
+                <input
+                  type="date"
+                  className="briefing-date"
+                  value={date}
+                  max={today}
+                  onChange={(event) => event.target.value && setDate(event.target.value)}
+                  aria-label="选择日报日期"
+                />
+                <button
+                  type="button"
+                  className="ghost-btn small"
+                  disabled={date >= today}
+                  onClick={() => setDate((current) => shiftLocalDay(current, 1))}
+                >
+                  后一天 →
+                </button>
+                {date !== today && (
+                  <button type="button" className="text-btn" onClick={() => setDate(today)}>
+                    回到今天
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="briefing-nav">
+                <button type="button" className="ghost-btn small" onClick={() => setWeeksAgo((current) => Math.min(52, current + 1))}>
+                  ← 上一周
+                </button>
+                <span className="briefing-week-pill">
+                  <strong>{weekLabel}</strong>
+                  {weekly && (
+                    <span className="view-muted">
+                      {" "}
+                      · {weekly.start} ~ {weekly.end}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="ghost-btn small"
+                  disabled={weeksAgo === 0}
+                  onClick={() => setWeeksAgo((current) => Math.max(0, current - 1))}
+                >
+                  下一周 →
+                </button>
+                {weeksAgo !== 0 && (
+                  <button type="button" className="text-btn" onClick={() => setWeeksAgo(0)}>
+                    回到本周
+                  </button>
+                )}
+              </div>
             )}
-          </div>
-        ) : (
-          <div className="briefing-nav">
-            <button type="button" className="ghost-btn small" onClick={() => setWeeksAgo((current) => Math.min(52, current + 1))}>
-              ← 上一周
-            </button>
-            <span className="briefing-week-pill">
-              <strong>{weekLabel}</strong>
-              {weekly && <span className="view-muted"> · {weekly.start} ~ {weekly.end}</span>}
-            </span>
-            <button
-              type="button"
-              className="ghost-btn small"
-              disabled={weeksAgo === 0}
-              onClick={() => setWeeksAgo((current) => Math.max(0, current - 1))}
-            >
-              下一周 →
-            </button>
-            {weeksAgo !== 0 && (
-              <button type="button" className="text-btn" onClick={() => setWeeksAgo(0)}>
-                回到本周
+
+            <select value={effectiveMonitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按任务筛选简报">
+              <option value="all">全部任务</option>
+              {monitors.map((monitor) => (
+                <option key={monitor.id} value={monitor.id}>
+                  {monitor.name}
+                </option>
+              ))}
+            </select>
+
+            <div className="briefing2-plan" role="group" aria-label="简报自动更新时间">
+              <span className="briefing2-plan-label">
+                ⏰{" "}
+                {period === "day"
+                  ? `每天 ${effectiveDailyTime} 自动更新`
+                  : `每${WEEKDAYS[effectiveWeeklyDay]} ${effectiveWeeklyTime} 自动更新`}
+              </span>
+              <PlanPicker
+                period={period}
+                dailyTime={draftDailyTime}
+                weeklyDay={draftWeeklyDay}
+                weeklyTime={draftWeeklyTime}
+                onDailyTime={setDraftDailyTime}
+                onWeeklyDay={setDraftWeeklyDay}
+                onWeeklyTime={setDraftWeeklyTime}
+              />
+              <button type="button" className="ghost-btn small" disabled={savingPlan} onClick={() => void savePlan()}>
+                {savingPlan ? "保存中…" : "保存时间"}
               </button>
-            )}
-          </div>
-        )}
-
-        <select value={effectiveMonitorFilter} onChange={(event) => setMonitorFilter(event.target.value)} aria-label="按任务筛选简报">
-          <option value="all">全部任务</option>
-          {monitors.map((monitor) => (
-            <option key={monitor.id} value={monitor.id}>{monitor.name}</option>
-          ))}
-        </select>
-      </div>
-
-      {error && <div className="banner error">{error}</div>}
-      {loading && <p className="view-muted">正在生成{period === "day" ? "日报" : "周报"}…</p>}
-
-      {!loading && period === "day" && digest && (
-        <div className="briefing-body">
-          <div className="briefing-kpis">
-            <div className="briefing-kpi"><span>完成</span><strong>{digest.done}</strong></div>
-            <div className="briefing-kpi"><span>跳过</span><strong>{digest.cancelled}</strong></div>
-            <div className="briefing-kpi"><span>涉及任务</span><strong>{digest.monitorCount}</strong></div>
-            <div className="briefing-kpi"><span>个人足迹</span><strong>{digest.activityCount ?? digest.activities?.length ?? 0}</strong></div>
-            <div className="briefing-kpi"><span>收藏</span><strong>{digest.bookmarked ?? 0}</strong></div>
-          </div>
-
-          <ActivityJournalSection
-            title="📌 今日个人工作足迹（飞书文档 / 协作 / 工作区）"
-            entries={digest.activities ?? []}
-            scanning={scanningActivities}
-            scanMessage={scanMessage}
-            onScanNow={() => void handleScanActivities()}
-          />
-
-          {digest.items.length === 0 ? (
-            <div className="thread-empty">
-              <p>{digest.date} 还没有完成的结果。</p>
-              <p className="view-muted">任务在后台持续运行，或者可以翻看前一天或切换到周报。</p>
+              {planSaved && <span className="briefing2-plan-saved">{planSaved}</span>}
             </div>
-          ) : (
-            <div className="briefing-list">
-              {digest.items.map((item) => (
-                <article key={item.id} className="result-row briefing-row">
-                  <span className={`thread-status ${item.status}`}>{statusWord(item.status)}</span>
-                  <div className="result-main">
-                    <div className="result-title">
-                      {item.bookmarked ? "★ " : ""}
-                      {item.title}
-                    </div>
-                    <div className="result-sub">
-                      <ProvenanceChips
-                        item={{
-                          id: item.id,
-                          monitorId: item.monitorId,
-                          monitorName: item.monitor,
-                          sourceName: item.source,
-                          triggerKind: item.triggerKind,
-                          originChatSessionId: item.originChatSessionId,
-                          scheduleId: item.scheduleId,
-                          eventId: item.eventId,
-                          provenanceTags: item.provenanceTags,
-                        }}
+          </div>
+
+          {error && <div className="banner error">{error}</div>}
+          {loading && <p className="view-muted">正在生成{period === "day" ? "日报" : "周报"}…</p>}
+
+          {!loading && period === "day" && digest && (
+            <div className="briefing-body briefing2-body">
+              <div className="briefing-kpis">
+                <div className="briefing-kpi">
+                  <span>完成</span>
+                  <strong>{digest.done}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>跳过</span>
+                  <strong>{digest.cancelled}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>完成率</span>
+                  <strong>{digest.done + digest.cancelled > 0 ? `${digestRate}%` : "—"}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>涉及任务</span>
+                  <strong>{digest.monitorCount}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>个人足迹</span>
+                  <strong>{digest.activityCount ?? digest.activities?.length ?? 0}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>收藏</span>
+                  <strong>{digest.bookmarked ?? 0}</strong>
+                </div>
+              </div>
+
+              <OverviewCard
+                label="较前一天"
+                summaryLine={digestSummaryLine}
+                comparison={digestCompared}
+                completionRate={digest.done + digest.cancelled > 0 ? digestRate : undefined}
+              />
+
+              {digest.items.length === 0 ? (
+                <div className="thread-empty">
+                  <p>{digest.date} 还没有完成的结果。</p>
+                  <p className="view-muted">任务在后台持续运行，或者可以翻看前一天或切换到周报。</p>
+                </div>
+              ) : null}
+
+              {digestHighlights.length > 0 && (
+                <section className="briefing2-panel">
+                  <div className="briefing2-panel-head">
+                    <h2>今日重点</h2>
+                    <span className="briefing2-panel-count">{digestHighlights.length} 条精选</span>
+                  </div>
+                  <div className="briefing2-highlights">
+                    {digestHighlights.map((highlight, index) => (
+                      <HighlightCard
+                        key={highlight.id}
+                        highlight={highlight}
+                        index={index}
+                        showDate={false}
                         monitors={monitors}
                         chatSessions={chatSessions}
                         schedules={schedules}
@@ -515,222 +1098,261 @@ export function BriefingWorkspace({
                         onOpenMonitor={onOpenMonitor}
                         onOpenChat={onOpenChat}
                         onOpenInbox={onOpenInbox}
+                        onDiscuss={discussById}
                       />
-                      <span>{timeLabel(item.finishedAt)}</span>
-                    </div>
-                    {(item.summary || item.skipReason) && (
-                      <div className="result-summary">{item.summary ?? `已跳过：${item.skipReason}`}</div>
-                    )}
+                    ))}
                   </div>
-                  <div className="result-actions">
-                    <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
-                      问 Agent
-                    </button>
+                </section>
+              )}
+
+              {digestSections.length > 0 && (
+                <section className="briefing2-panel">
+                  <div className="briefing2-panel-head">
+                    <h2>按关注任务</h2>
+                    <span className="briefing2-panel-count">{digestSections.length} 个任务</span>
                   </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                  <div className="briefing2-rows">
+                    {digestSections.map((section) => (
+                      <SectionRow key={section.key} section={section} label="今日" onOpenMonitor={onOpenMonitor} />
+                    ))}
+                  </div>
+                </section>
+              )}
 
-      {!loading && period === "week" && weekly && (
-        <div className="briefing-body">
-          <div className="briefing-kpis">
-            <div className="briefing-kpi"><span>本周完成</span><strong>{weekly.done}</strong></div>
-            <div className="briefing-kpi"><span>跳过</span><strong>{weekly.cancelled}</strong></div>
-            <div className="briefing-kpi"><span>活跃任务</span><strong>{weekly.monitorCount}</strong></div>
-            <div className="briefing-kpi"><span>个人足迹</span><strong>{weekly.activityCount ?? weekly.activities?.length ?? 0}</strong></div>
-            <div className="briefing-kpi"><span>收藏精选</span><strong>{weekly.bookmarked}</strong></div>
-            {typeof weekly.costUsd === "number" && weekly.costUsd > 0 && (
-              <div className="briefing-kpi"><span>运行花费</span><strong>${weekly.costUsd.toFixed(3)}</strong></div>
-            )}
-          </div>
+              <ActivityJournalSection
+                title="📌 今日个人工作足迹（飞书文档 / 协作 / 工作区）"
+                entries={digest.activities ?? []}
+                scanning={scanningActivities}
+                scanMessage={scanMessage}
+                onScanNow={() => void handleScanActivities()}
+              />
 
-          <ActivityJournalSection
-            title="📌 本周个人工作足迹汇总（飞书文档 / 协作 / 工作区）"
-            entries={weekly.activities ?? []}
-            scanning={scanningActivities}
-            scanMessage={scanMessage}
-            onScanNow={() => void handleScanActivities()}
-          />
+              {digestOtherDone.length > 0 && (
+                <details className="briefing2-appendix">
+                  <summary>其余产出（{digestOtherDone.length} 条，仅标题）</summary>
+                  <AppendixList
+                    entries={digestOtherDone}
+                    highlightIds={digestHighlightIds}
+                    emptyText="没有其余产出。"
+                  />
+                </details>
+              )}
 
-          <div className="briefing-trend">
-            <strong>周报趋势：</strong>
-            <span>{weekly.trend}</span>
-          </div>
-
-          <div className="briefing-charts">
-            {weekly.daily && weekly.daily.length > 0 && (
-              <section className="briefing-card">
-                <h3>本周每日产出（周一 – 周日）</h3>
-                <div className="briefing-bars">
-                  {weekly.daily.map((point) => {
-                    const total = point.done + point.cancelled;
-                    const heightPct = Math.round((total / maxDaily) * 100);
-                    return (
-                      <div key={point.date} className="briefing-bar-col" title={`${point.date}：完成 ${point.done} · 跳过 ${point.cancelled}`}>
-                        <span className="briefing-bar-num">{total || ""}</span>
-                        <div className="briefing-bar-track">
-                          <div className="briefing-bar-fill" style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }} />
-                        </div>
-                        <span className="briefing-bar-label">{point.label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {weekly.series.length > 0 && (
-              <section className="briefing-card">
-                <h3>近 4 周节奏对比</h3>
-                <div className="briefing-bars">
-                  {weekly.series.map((point) => {
-                    const total = point.done + point.cancelled;
-                    const heightPct = Math.round((total / maxSeries) * 100);
-                    return (
-                      <div key={point.start} className="briefing-bar-col" title={`${point.start} ~ ${point.end}：完成 ${point.done} · 跳过 ${point.cancelled}`}>
-                        <span className="briefing-bar-num">{point.done}</span>
-                        <div className="briefing-bar-track">
-                          <div className="briefing-bar-fill is-accent" style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }} />
-                        </div>
-                        <span className="briefing-bar-label">{point.label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-          </div>
-
-          {weekly.sources.length > 0 && (
-            <div className="briefing-sources">
-              <span className="view-muted">按来源分布：</span>
-              {weekly.sources.map((src) => (
-                <span key={src.label} className="prov-chip prov-source">
-                  {src.label} · 完成 {src.done}{src.cancelled ? ` / 跳过 ${src.cancelled}` : ""}
-                </span>
-              ))}
+              <details className="briefing2-appendix">
+                <summary>附录 · 全部 {digestAppendix.length} 条（仅标题 + 链接）</summary>
+                <AppendixList entries={digestAppendix} highlightIds={digestHighlightIds} emptyText="今天没有条目。" />
+              </details>
             </div>
           )}
 
-          {bookmarkedWeeklyItems.length > 0 && (
-            <section className="briefing-section">
-              <h2>★ 本周精选收藏（{bookmarkedWeeklyItems.length}）</h2>
-              <div className="briefing-list">
-                {bookmarkedWeeklyItems.map((item) => (
-                  <article key={item.id} className="result-row briefing-row">
-                    <span className="thread-status done">精选</span>
-                    <div className="result-main">
-                      <div className="result-title">{item.title}</div>
-                      <div className="result-sub">
-                        <ProvenanceChips
-                          item={{
-                            id: item.id,
-                            monitorId: item.monitorId,
-                            monitorName: item.monitor,
-                            sourceName: item.sourceName,
-                            triggerKind: item.triggerKind,
-                            originChatSessionId: item.originChatSessionId,
-                            scheduleId: item.scheduleId,
-                            eventId: item.eventId,
-                            provenanceTags: item.provenanceTags,
-                          }}
-                          monitors={monitors}
-                          chatSessions={chatSessions}
-                          schedules={schedules}
-                          discussed={discussed}
-                          discussedSessions={discussedSessions}
-                          onOpenMonitor={onOpenMonitor}
-                          onOpenChat={onOpenChat}
-                          onOpenInbox={onOpenInbox}
-                        />
-                      </div>
-                      {item.summary && <div className="result-summary">{item.summary}</div>}
-                    </div>
-                    <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
-                      问 Agent
-                    </button>
-                  </article>
-                ))}
+          {!loading && period === "week" && weekly && (
+            <div className="briefing-body briefing2-body">
+              <div className="briefing-kpis">
+                <div className="briefing-kpi">
+                  <span>本周完成</span>
+                  <strong>{weekly.done}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>跳过</span>
+                  <strong>{weekly.cancelled}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>完成率</span>
+                  <strong>{weekly.done + weekly.cancelled > 0 ? `${weeklyRate}%` : "—"}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>活跃任务</span>
+                  <strong>{weekly.monitorCount}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>个人足迹</span>
+                  <strong>{weekly.activityCount ?? weekly.activities?.length ?? 0}</strong>
+                </div>
+                <div className="briefing-kpi">
+                  <span>收藏精选</span>
+                  <strong>{weekly.bookmarked}</strong>
+                </div>
+                {typeof weekly.costUsd === "number" && weekly.costUsd > 0 && (
+                  <div className="briefing-kpi">
+                    <span>运行花费</span>
+                    <strong>${weekly.costUsd.toFixed(3)}</strong>
+                  </div>
+                )}
               </div>
-            </section>
-          )}
 
-          {weekly.groups.length === 0 ? (
-            <div className="thread-empty">
-              <p>这一周还没有结果。</p>
-              <p className="view-muted">可以翻看「上一周」，或在对话里给 Heron 布置新的关注任务。</p>
-            </div>
-          ) : (
-            weekly.groups.map((group) => (
-              <section key={group.name} className="briefing-section">
-                <header className="session-head">
-                  <span className="session-title">
-                    {group.monitorId ? (
-                      <button type="button" className="text-btn" onClick={() => onOpenMonitor(group.monitorId!, "results")}>
-                        {group.name} ↗
-                      </button>
-                    ) : (
-                      group.name
-                    )}
-                  </span>
-                  <span className="session-meta">
-                    完成 {group.done} · 跳过 {group.cancelled}
-                    {group.bookmarked > 0 ? ` · 收藏 ${group.bookmarked}` : ""}
-                  </span>
-                </header>
-                <div className="briefing-list">
-                  {group.items.map((item) => (
-                    <article key={item.id} className="result-row briefing-row">
-                      <span className={`thread-status ${item.status}`}>{statusWord(item.status)}</span>
-                      <div className="result-main">
-                        <div className="result-title">
-                          {item.bookmarked ? "★ " : ""}
-                          {item.title}
-                        </div>
-                        <div className="result-sub">
-                          <ProvenanceChips
-                            item={{
-                              id: item.id,
-                              monitorId: item.monitorId,
-                              monitorName: item.monitor,
-                              sourceName: item.sourceName,
-                              triggerKind: item.triggerKind,
-                              originChatSessionId: item.originChatSessionId,
-                              scheduleId: item.scheduleId,
-                              eventId: item.eventId,
-                              provenanceTags: item.provenanceTags,
-                            }}
-                            monitors={monitors}
-                            chatSessions={chatSessions}
-                            schedules={schedules}
-                            discussed={discussed}
-                            discussedSessions={discussedSessions}
-                            hideMonitor={Boolean(group.monitorId)}
-                            onOpenMonitor={onOpenMonitor}
-                            onOpenChat={onOpenChat}
-                            onOpenInbox={onOpenInbox}
-                          />
-                          <span>{timeLabel(item.finishedAt)}</span>
-                        </div>
-                        {item.summary && <div className="result-summary">{item.summary}</div>}
-                      </div>
-                      <button type="button" className="text-btn ask-btn" onClick={() => discussById(item.id, item.title)}>
-                        问 Agent
-                      </button>
-                    </article>
-                  ))}
+              <OverviewCard
+                label="较前一周"
+                summaryLine={weeklySummaryLine}
+                comparison={weeklyCompared}
+                completionRate={weekly.done + weekly.cancelled > 0 ? weeklyRate : undefined}
+              />
+
+              {weeklyHighlights.length > 0 && (
+                <section className="briefing2-panel">
+                  <div className="briefing2-panel-head">
+                    <h2>本周重点</h2>
+                    <span className="briefing2-panel-count">{weeklyHighlights.length} 条精选</span>
+                  </div>
+                  <div className="briefing2-highlights">
+                    {weeklyHighlights.map((highlight, index) => (
+                      <HighlightCard
+                        key={highlight.id}
+                        highlight={highlight}
+                        index={index}
+                        showDate
+                        monitors={monitors}
+                        chatSessions={chatSessions}
+                        schedules={schedules}
+                        discussed={discussed}
+                        discussedSessions={discussedSessions}
+                        onOpenMonitor={onOpenMonitor}
+                        onOpenChat={onOpenChat}
+                        onOpenInbox={onOpenInbox}
+                        onDiscuss={discussById}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {weekly.groups.length === 0 ? (
+                <div className="thread-empty">
+                  <p>这一周还没有结果。</p>
+                  <p className="view-muted">可以翻看「上一周」，或在对话里给 Heron 布置新的关注任务。</p>
                 </div>
+              ) : null}
+
+              <section className="briefing2-panel">
+                <div className="briefing2-panel-head">
+                  <h2>趋势与主题</h2>
+                </div>
+                <div className="briefing2-trend">
+                  <span className="briefing2-trend-label">趋势</span>
+                  <p>{weekly.trend}</p>
+                </div>
+                {weeklyThemes && (
+                  <div className="briefing2-themes">
+                    <p className="briefing2-themes-line">{weeklyThemes.line}</p>
+                    {weeklyThemes.keywords.length > 0 && (
+                      <div className="briefing2-theme-chips">
+                        {weeklyThemes.keywords.map((keyword) => (
+                          <span key={keyword} className="briefing2-theme-chip">
+                            {keyword}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
-            ))
+
+              <div className="briefing-charts">
+                {weekly.daily && weekly.daily.length > 0 && (
+                  <section className="briefing-card">
+                    <h3>本周每日产出（周一 – 周日）</h3>
+                    <div className="briefing-bars">
+                      {weekly.daily.map((point) => {
+                        const total = point.done + point.cancelled;
+                        const heightPct = Math.round((total / maxDaily) * 100);
+                        return (
+                          <div
+                            key={point.date}
+                            className="briefing-bar-col"
+                            title={`${point.date}：完成 ${point.done} · 跳过 ${point.cancelled}`}
+                          >
+                            <span className="briefing-bar-num">{total || ""}</span>
+                            <div className="briefing-bar-track">
+                              <div className="briefing-bar-fill" style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }} />
+                            </div>
+                            <span className="briefing-bar-label">{point.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {weeklyRhythm && <p className="briefing2-rhythm">{weeklyRhythm}</p>}
+                  </section>
+                )}
+
+                {weekly.series.length > 0 && (
+                  <section className="briefing-card">
+                    <h3>近 4 周节奏对比</h3>
+                    <div className="briefing-bars">
+                      {weekly.series.map((point) => {
+                        const total = point.done + point.cancelled;
+                        const heightPct = Math.round((total / maxSeries) * 100);
+                        return (
+                          <div
+                            key={point.start}
+                            className="briefing-bar-col"
+                            title={`${point.start} ~ ${point.end}：完成 ${point.done} · 跳过 ${point.cancelled}`}
+                          >
+                            <span className="briefing-bar-num">{point.done}</span>
+                            <div className="briefing-bar-track">
+                              <div
+                                className="briefing-bar-fill is-accent"
+                                style={{ height: `${Math.max(total ? 12 : 4, heightPct)}%` }}
+                              />
+                            </div>
+                            <span className="briefing-bar-label">{point.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
+
+              <section className="briefing2-panel">
+                <div className="briefing2-panel-head">
+                  <h2>来源与任务分布</h2>
+                </div>
+                {weeklyTaskRows.length > 0 && (
+                  <div className="briefing2-rows">
+                    {weeklyTaskRows.map((section) => (
+                      <SectionRow key={section.key} section={section} label="本周" onOpenMonitor={onOpenMonitor} />
+                    ))}
+                  </div>
+                )}
+                {weeklySources.length > 0 && (
+                  <div className="briefing2-source-grid">
+                    {weeklySources.map((source) => {
+                      const total = source.total ?? source.done + source.cancelled;
+                      const percent = source.percent ?? 0;
+                      return (
+                        <div key={source.label} className="briefing2-source">
+                          <div className="briefing2-source-head">
+                            <span className="briefing2-source-label">{source.label}</span>
+                            <span className="briefing2-source-num">
+                              {source.done} <em>/</em> {total}
+                            </span>
+                            <span className="briefing2-source-pct">{percent}%</span>
+                          </div>
+                          <div className="briefing2-meter" aria-hidden>
+                            <span style={{ width: `${Math.max(2, Math.min(100, percent))}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <ActivityJournalSection
+                title="📌 本周个人工作足迹汇总（飞书文档 / 协作 / 工作区）"
+                entries={(weekly.activities ?? []).slice(0, 10)}
+                scanning={scanningActivities}
+                scanMessage={scanMessage}
+                onScanNow={() => void handleScanActivities()}
+              />
+
+              <details className="briefing2-appendix">
+                <summary>附录清单 · 全部 {weeklyAppendix.length} 条（仅标题 + 链接）</summary>
+                <AppendixList entries={weeklyAppendix} highlightIds={weeklyHighlightIds} emptyText="这一周没有条目。" />
+              </details>
+            </div>
           )}
-        </div>
-      )}
         </>
       )}
     </section>
   );
 }
-

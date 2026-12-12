@@ -1,9 +1,11 @@
 # 桌宠动画 50 场景清单与剧本（已生成并接入）
 
-> 目标：为 Heron 白鹭桌宠设计 **50 个场景动画** = 已交付 10 个逐帧 + 已生成 40 个 Seedance 视频；
+> **2026-12-12 更新**：第一代 10 个逐帧场景（待机/开场/悬停/点击/拖拽/思考/回复/工作/订票/休息）已用 Seedance 重制为 24fps 透明视频，运行时 `manifest.json` 现为 **50 个视频场景 / 0 个逐帧场景**。下文各场景标题中的「已交付逐帧版」保留为设计阶段记录，实际播放资产以 `videos/<id>/` 为准。
+>
+> 目标：为 Heron 白鹭桌宠设计 **50 个场景动画** = 50 个 Seedance 透明视频（其中 10 个由第一代逐帧升级）；
 > 完整流程「剧本 → 首帧图 → 图生视频 → 色键透明化 → 接入/验收」已经执行完毕。
 >
-> 生成时间：2026-12-11 22:09 · 角色参考：`assets/pet/animations/reference/master-ref.png` · 总场景 50（逐帧 10 / 视频 40）
+> 生成时间：2026-12-11 22:09（10 个核心场景视频化：2026-12-12） · 角色参考：`assets/pet/animations/reference/master-ref.png` · 总场景 50（逐帧 0 / 视频 50）
 
 ---
 
@@ -15,11 +17,11 @@
 | 验收画廊截图 | `screenshots/pet-anim/final-gallery-top.png` / `final-gallery-full.png` / `final-gallery-section-0..3.png` |
 | 50 动画展示视频（带标签） | `screenshots/pet-anim/50-scenes-showcase.mp4` |
 | 透明视频资产 | `assets/pet/animations/videos/<id>/<id>.webm` + `poster.png` |
-| 运行时清单 | `assets/pet/animations/manifest.json`（50 场景，10 逐帧 + 40 视频） |
+| 运行时清单 | `assets/pet/animations/manifest.json`（50 场景，视频 50 / 逐帧 0） |
 | 生产/成本记录 | `docs/pet-animation-batch-notes.md` |
 
 **验收方式**：`npm run desktop` 呼出桌宠 → 抽屉「场景」chips 可预览 50 个；或浏览器打开
-`http://127.0.0.1:8787/?mode=pet-gallery` 查看分类画廊（进度「已就绪 50 / 目标 50」）。
+`http://127.0.0.1:8787/?mode=pet-gallery` 查看分类画廊（进度「已就绪 50 / 目标 50 · 视频 50 · 逐帧 0」）。
 
 ---
 

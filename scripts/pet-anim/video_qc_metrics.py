@@ -18,8 +18,23 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 def load_alpha_frames(path: str):
     tmp = tempfile.mkdtemp(prefix="qc-")
     try:
+        # `libvpx-vp9` is required: ffmpeg's native VP9 decoder drops the alpha
+        # plane, which made every metric read as a perfect 1.000/0.000 before.
         subprocess.run(
-            [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-pix_fmt", "rgba", os.path.join(tmp, "f%05d.png")],
+            [
+                FFMPEG,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-c:v",
+                "libvpx-vp9",
+                "-i",
+                path,
+                "-pix_fmt",
+                "rgba",
+                os.path.join(tmp, "f%05d.png"),
+            ],
             check=True,
             timeout=180,
         )
