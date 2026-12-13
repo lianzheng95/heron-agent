@@ -167,12 +167,15 @@ export function Sidebar({
     });
   };
 
-  // Every conversation (ordinary, task-bound and workbench) lives in one list.
+  // Ordinary and workbench conversations live here; auto-spawned task result
+  // feeds stay exclusively in the Tasks section below so they are not duplicated.
   const conversationList = useMemo(() => {
-    return [...chatSessions].sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
+    return chatSessions
+      .filter((s) => !(s.automationId && /^任务\s*·/.test(s.title)))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
   }, [chatSessions]);
 
   const taskEntries = useMemo(() => {
@@ -223,7 +226,7 @@ export function Sidebar({
       <div className="rail-scroll">
         {/* 1. Primary entries — one per row: 新会话 · 新任务 · 工作台 · 收藏 */}
         <nav className="rail-primary-list" aria-label="快捷入口">
-          <button type="button" className="rail-line-btn" onClick={onNewChat} title="开始一段新对话">
+          <button type="button" className="rail-line-btn" onClick={onNewChat} title="开始一段新会话">
             <IconChat size={17} className="rail-line-ico" />
             <span className="rail-line-label">新会话</span>
           </button>
@@ -299,18 +302,20 @@ export function Sidebar({
                     </div>
                   );
                 }
+                const displaySessionTitle =
+                  session.title === "新对话" ? "新会话" : session.title;
                 return (
                   <div key={session.id} className={`rail-chat-row ${active ? "active" : ""}`}>
                     <button
                       type="button"
                       className={`rail-item ${active ? "active" : ""}`}
                       onClick={() => onSelectChat(session.id)}
-                      title={wb ? `工作台 · ${wb.scenarioName}` : session.title}
+                      title={wb ? `工作台 · ${wb.scenarioName}` : displaySessionTitle}
                     >
                       <span className="rail-ico" aria-hidden>
                         {wb ? <IconComputer size={14} /> : session.automationId ? <IconTask size={14} /> : <IconChat size={14} />}
                       </span>
-                      <span className="rail-label">{wb ? wb.name : session.title}</span>
+                      <span className="rail-label">{wb ? wb.name : displaySessionTitle}</span>
                       <span className="rail-time">{relativeTime(session.updatedAt)}</span>
                     </button>
                     <div className="rail-row-ops">
@@ -333,7 +338,7 @@ export function Sidebar({
                           onClick={(e) => {
                             e.stopPropagation();
                             setRenamingId(session.id);
-                            setRenameText(session.title);
+                            setRenameText(displaySessionTitle);
                           }}
                         >
                           <IconPencil size={13} />
@@ -346,7 +351,7 @@ export function Sidebar({
                           title="删除会话"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (window.confirm(`删除会话「${session.title}」？`)) {
+                            if (window.confirm(`删除会话「${displaySessionTitle}」？`)) {
                               onDeleteChat(session.id);
                             }
                           }}
@@ -391,7 +396,7 @@ export function Sidebar({
                       type="button"
                       className={`rail-monitor ${isActive ? "active" : ""} ${!item.enabled ? "paused" : ""}`}
                       onClick={() => onSelectAutomation(item.id)}
-                      title={`打开「${item.name}」的结果对话`}
+                      title={`打开任务「${item.name}」`}
                     >
                       <span className={`rail-dot ${item.enabled ? "on" : ""} ${running ? "busy" : ""}`} aria-hidden />
                       <span className="rail-ico" aria-hidden>

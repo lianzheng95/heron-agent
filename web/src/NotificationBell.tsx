@@ -73,17 +73,17 @@ export function NotificationBell({
         type="button"
         className={`topbar-cmdk notif-bell-btn ${badgeCount > 0 ? "has-unread" : ""}`}
         onClick={() => setOpen((v) => !v)}
-        title="主动投递通知与待审批消息"
-        aria-label="通知中心"
+        title="通知"
+        aria-label="通知"
       >
         <IconBell size={16} />
         {badgeCount > 0 && <em className="notif-badge">{badgeCount}</em>}
       </button>
 
       {open && (
-        <div className="notif-popover" role="dialog" aria-label="通知中心">
+        <div className="notif-popover" role="dialog" aria-label="通知">
           <div className="notif-head">
-            <strong>通知与主动投递</strong>
+            <strong>通知</strong>
             <div className="evo-head-btns">
               {pending > 0 && (
                 <button
@@ -108,7 +108,7 @@ export function NotificationBell({
           <div className="notif-list">
             {items.length === 0 ? (
               <div className="view-muted" style={{ padding: "18px 14px", textAlign: "center" }}>
-                暂无主动投递通知。当自动化任务产出重要结论时会第一时间推送到这里。
+                暂无通知。
               </div>
             ) : (
               items.map((msg) => {

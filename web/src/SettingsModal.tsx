@@ -1,126 +1,75 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  activateApiConnection,
   deleteApiConnection,
   exportIdentity,
+  getMemory,
   importIdentity,
   runBackup,
   saveApiConnection,
+  saveMemory,
   saveOwner,
   saveSettings,
   updateControls,
   updateProfileProbeConfig,
 } from "./api";
-import { relativeTime } from "./shared/format";
-import type { ApiConnectionView, Bootstrap, CustomProviderConfig, ProfileProbeStatus } from "./types";
-import { WorkspacePickerBar } from "./WorkspacePickerBar";
 import { PetAvatarStudio } from "./PetAvatarStudio";
+import { relativeTime } from "./shared/format";
+import type { ApiConnectionView, Bootstrap, CustomProviderConfig } from "./types";
 
-/** The built-in local runtime is provisioned server-side; users only manage external API-key providers. */
+const CUSTOM_NEW_PROVIDER_VALUE = "__new_custom_openai__";
+const VIDEO_CAPABLE_PROVIDER_IDS = new Set(["doubao", "google", "openai", "minimax"]);
+
+const TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "Asia/Shanghai", label: "Asia/Shanghai (UTC+08:00)" },
+  { value: "Asia/Hong_Kong", label: "Asia/Hong_Kong (UTC+08:00)" },
+  { value: "Asia/Taipei", label: "Asia/Taipei (UTC+08:00)" },
+  { value: "Asia/Singapore", label: "Asia/Singapore (UTC+08:00)" },
+  { value: "Asia/Tokyo", label: "Asia/Tokyo (UTC+09:00)" },
+  { value: "Asia/Seoul", label: "Asia/Seoul (UTC+09:00)" },
+  { value: "Asia/Bangkok", label: "Asia/Bangkok (UTC+07:00)" },
+  { value: "Asia/Dubai", label: "Asia/Dubai (UTC+04:00)" },
+  { value: "Europe/London", label: "Europe/London (UTC+00:00)" },
+  { value: "Europe/Berlin", label: "Europe/Berlin (UTC+01:00)" },
+  { value: "Europe/Paris", label: "Europe/Paris (UTC+01:00)" },
+  { value: "America/New_York", label: "America/New_York (UTC-05:00)" },
+  { value: "America/Chicago", label: "America/Chicago (UTC-06:00)" },
+  { value: "America/Denver", label: "America/Denver (UTC-07:00)" },
+  { value: "America/Los_Angeles", label: "America/Los_Angeles (UTC-08:00)" },
+  { value: "Australia/Sydney", label: "Australia/Sydney (UTC+10:00)" },
+  { value: "Pacific/Auckland", label: "Pacific/Auckland (UTC+12:00)" },
+  { value: "UTC", label: "UTC (UTC+00:00)" },
+];
+
+function detectDefaultTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+  } catch {
+    return "Asia/Shanghai";
+  }
+}
+
+/** The built-in local runtime is provisioned server-side; users manage external API-key providers. */
 function userSelectableProviders(providers: Bootstrap["settings"]["providers"]) {
   return providers.filter((item) => item.isCustom || !item.keyless);
 }
 
-function ProfileProbeSettings({ status, refresh }: { status?: ProfileProbeStatus; refresh: () => void }) {
-  const enabled = status?.enabled !== false;
-  const currentK = status?.everyK ?? 5;
-  const [enabledDraft, setEnabledDraft] = useState(enabled);
-  const [kDraft, setKDraft] = useState(String(currentK));
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-
-  useEffect(() => {
-    setEnabledDraft(enabled);
-    setKDraft(String(currentK));
-  }, [enabled, currentK]);
-
-  const save = async (patch: { enabled?: boolean; everyK?: number }, msg: string) => {
-    setBusy(true);
-    try {
-      await updateProfileProbeConfig(patch);
-      setNote(msg);
-      refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="settings-block">
-      <div className="settings-block-head">
-        <strong>渐进画像询问</strong>
-        <small>每 K 轮对话附带一个三选一问题。</small>
-      </div>
-      <div className="settings-row">
-        <label>启用询问</label>
-        <div className="settings-actions">
-          <button
-            type="button"
-            className={`toggle ${enabledDraft ? "on" : ""}`}
-            aria-pressed={enabledDraft}
-            disabled={busy}
-            onClick={() => {
-              const next = !enabledDraft;
-              setEnabledDraft(next);
-              void save({ enabled: next }, next ? "已开启渐进询问" : "已关闭渐进询问");
-            }}
-          >
-            <span />
-          </button>
-          <input
-            type="number"
-            min={2}
-            max={50}
-            value={kDraft}
-            style={{ width: 80 }}
-            disabled={busy || !enabledDraft}
-            onChange={(e) => setKDraft(e.target.value)}
-          />
-          <span className="settings-note">轮 / 次</span>
-          {Number(kDraft) !== currentK && Number(kDraft) >= 2 && (
-            <button
-              type="button"
-              className="secondary-btn small"
-              onClick={() => void save({ everyK: Number(kDraft) }, `已改为每 ${kDraft} 轮询问一次`)}
-            >
-              保存间隔
-            </button>
-          )}
-        </div>
-      </div>
-      {status && (
-        <div className="settings-note">
-          累计回答 {status.answered} · 跳过 {status.skipped}
-          {status.lastAskedAt ? ` · 最近询问 ${relativeTime(status.lastAskedAt)}` : ""}
-          {note ? ` · ${note}` : ""}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** Section index shown on the left of the embedded 「用户配置」 page. */
-const SETTINGS_SECTIONS = [
-  { id: "connections", icon: "🔌", label: "API 连接" },
-  { id: "settings-model", icon: "🧠", label: "模型与路由" },
-  { id: "settings-identity", icon: "🧭", label: "工作区与身份" },
-  { id: "settings-runtime", icon: "🛡️", label: "调度护栏与备份" },
-  { id: "settings-probe", icon: "💬", label: "渐进画像询问" },
-  { id: "settings-pet", icon: "🐦", label: "桌宠形象" },
-] as const;
-
 export function SettingsModal({
   bootstrap,
   username,
+  userDir,
   onClose,
-  onOpenEvolutionMemory,
   onOpenWelcomeWizard,
   refresh,
   embedded = false,
   focus,
+  theme = "system",
+  onThemeChange,
+  petVisible = false,
+  onTogglePet,
 }: {
   bootstrap: Bootstrap;
   username: string;
+  userDir?: string;
   onClose: () => void;
   onLogout?: () => void;
   onSwitchAccount?: () => void;
@@ -129,198 +78,204 @@ export function SettingsModal({
   refresh: () => void;
   embedded?: boolean;
   focus?: string;
+  /** Colour theme for the whole app ("system" | "light" | "dark"). */
+  theme?: "system" | "light" | "dark";
+  onThemeChange?: (theme: "system" | "light" | "dark") => void;
+  /** Desktop companion pet window visibility (desktop shell only). */
+  petVisible?: boolean;
+  onTogglePet?: (visible: boolean) => void;
 }) {
   const providers = userSelectableProviders(bootstrap.settings.providers);
-  const [bgProvider, setBgProvider] = useState(() => {
-    const saved = bootstrap.settings.backgroundProvider ?? "";
-    return providers.some((item) => item.id === saved) ? saved : "";
-  });
-  const [bgModel, setBgModel] = useState(bootstrap.settings.backgroundModel ?? "");
-  const [customProviders, setCustomProviders] = useState<CustomProviderConfig[]>(
-    bootstrap.settings.customProviders ?? [],
+  const allConnections = bootstrap.settings.apiConnections ?? [];
+
+  /**
+   * Configured provider APIs: one entry per provider where an API Key is saved.
+   * One provider API supports multiple models without sub-classification here.
+   */
+  const configuredConnections = useMemo(() => {
+    const seen = new Set<string>();
+    const list: ApiConnectionView[] = [];
+    for (const conn of allConnections) {
+      if (!conn.hasKey) continue;
+      if (seen.has(conn.provider)) continue;
+      seen.add(conn.provider);
+      list.push(conn);
+    }
+    return list;
+  }, [allConnections]);
+
+  const hasVideoApiKey = useMemo(
+    () =>
+      configuredConnections.some(
+        (conn) =>
+          VIDEO_CAPABLE_PROVIDER_IDS.has(conn.provider) ||
+          /seedance|video|视频|ark|volces|kling|可灵|runway|veo|sora/i.test(
+            `${conn.name} ${conn.providerLabel}`,
+          ),
+      ),
+    [configuredConnections],
   );
-  const [newCpOpen, setNewCpOpen] = useState(false);
-  const [cpDraft, setCpDraft] = useState({ id: "", label: "", baseUrl: "", apiKey: "", modelsText: "" });
 
-  // Multi-API registry. Active switches write settings only: the next chat turn
-  // re-reads them, so an in-flight reply is never interrupted.
-  const connections = bootstrap.settings.apiConnections ?? [];
-  const activeConnection =
-    connections.find((item) => item.active) ??
-    connections.find((item) => item.id === bootstrap.settings.activeConnectionId);
-  const [connFormOpen, setConnFormOpen] = useState(false);
-  const [connEditId, setConnEditId] = useState<string | undefined>(undefined);
-  const [connName, setConnName] = useState("");
-  const [connProvider, setConnProvider] = useState("");
-  const [connModel, setConnModel] = useState("");
-  const [connApiKey, setConnApiKey] = useState("");
-  /** "form" | "activate:<id>" | "delete:<id>" | "key:<id>" | "endpoint" */
-  const [connBusy, setConnBusy] = useState<string | null>(null);
-  const [connError, setConnError] = useState("");
-
-  const [defaultWorkspace, setDefaultWorkspace] = useState(bootstrap.settings.defaultWorkspace ?? "");
-  const [ownerName, setOwnerName] = useState(bootstrap.settings.owner?.name ?? "");
-  const [timezone, setTimezone] = useState(bootstrap.settings.owner?.timezone ?? "");
-
-  const [paused, setPaused] = useState(Boolean(bootstrap.settings.paused));
-  const [quietStart, setQuietStart] = useState(bootstrap.settings.quietStart ?? "");
-  const [quietEnd, setQuietEnd] = useState(bootstrap.settings.quietEnd ?? "");
-  const [dailyCostCapUsd, setDailyCostCapUsd] = useState(String(bootstrap.settings.dailyCostCapUsd ?? 0));
-
-  const [busy, setBusy] = useState(false);
+  // Notice banner
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [activeSection, setActiveSection] = useState<string>(SETTINGS_SECTIONS[0].id);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const navLockRef = useRef(0);
-
-  // Highlight the section currently at the top of the scrolling body.
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!embedded || !body) return;
-    const onScroll = () => {
-      if (Date.now() < navLockRef.current) return;
-      const top = body.getBoundingClientRect().top;
-      let current: string = SETTINGS_SECTIONS[0].id;
-      for (const section of SETTINGS_SECTIONS) {
-        const el = document.getElementById(section.id);
-        if (el && el.getBoundingClientRect().top - top <= 96) current = section.id;
-        else break;
-      }
-      setActiveSection(current);
-    };
-    body.addEventListener("scroll", onScroll, { passive: true });
-    return () => body.removeEventListener("scroll", onScroll);
-  }, [embedded]);
-
-  const jumpToSection = (id: string) => {
-    navLockRef.current = Date.now() + 700;
-    setActiveSection(id);
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const flash = (text: string, error = false) => {
+    setNotice({ text, error });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 4000);
   };
 
-  const jumpToConnections = () => jumpToSection("connections");
+  useEffect(() => {
+    if (embedded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [embedded, onClose]);
 
-  // Deep-link support: the shell may pass a section id (e.g. the chat API
-  // switcher's "manage connections" entry); scroll there after first render.
   useEffect(() => {
     if (!focus) return;
     const timer = window.setTimeout(() => {
-      const target = document.getElementById(focus);
-      if (!target) return;
-      target.scrollIntoView({ block: "start" });
-      if (SETTINGS_SECTIONS.some((section) => section.id === focus)) setActiveSection(focus);
-    }, 120);
+      document.getElementById(focus)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
     return () => window.clearTimeout(timer);
   }, [focus]);
 
-  // bootstrap is the single source of truth after refresh(); keep the local
-  // custom-endpoint list in sync with the server snapshot.
+  // ==================== Section 1: 用户画像（含渐进画像询问）
+  const fallbackTz = useMemo(() => detectDefaultTimezone(), []);
+  const [ownerName, setOwnerName] = useState(bootstrap.settings.owner?.name ?? "");
+  const [timezone, setTimezone] = useState(bootstrap.settings.owner?.timezone || fallbackTz);
+  const [profileRaw, setProfileRaw] = useState("");
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+
+  const probeStatus = bootstrap.settings.profileProbe;
+  const probeEnabled = probeStatus?.enabled !== false;
+  const currentProbeK = probeStatus?.everyK ?? 5;
+  const [probeEnabledDraft, setProbeEnabledDraft] = useState(probeEnabled);
+  const [probeKDraft, setProbeKDraft] = useState(String(currentProbeK));
+  const [probeBusy, setProbeBusy] = useState(false);
+
+  useEffect(() => {
+    setOwnerName(bootstrap.settings.owner?.name ?? "");
+    setTimezone(bootstrap.settings.owner?.timezone || fallbackTz);
+  }, [bootstrap.settings.owner?.name, bootstrap.settings.owner?.timezone, fallbackTz]);
+
+  useEffect(() => {
+    setProbeEnabledDraft(probeEnabled);
+    setProbeKDraft(String(currentProbeK));
+  }, [probeEnabled, currentProbeK]);
+
+  const timezoneSelectOptions = useMemo(() => {
+    if (!timezone || TIMEZONE_OPTIONS.some((opt) => opt.value === timezone)) {
+      return TIMEZONE_OPTIONS;
+    }
+    return [{ value: timezone, label: timezone }, ...TIMEZONE_OPTIONS];
+  }, [timezone]);
+
+  const reloadProfileMemory = async () => {
+    try {
+      const doc = await getMemory();
+      setProfileRaw(doc.raw ?? "");
+      setProfileLoaded(true);
+    } catch {
+      setProfileLoaded(true);
+    }
+  };
+
+  useEffect(() => {
+    void reloadProfileMemory();
+  }, [username]);
+
+  const handleSaveProfile = async () => {
+    setProfileBusy(true);
+    try {
+      await saveOwner({ name: ownerName.trim(), timezone: timezone.trim() });
+      if (profileLoaded) {
+        await saveMemory({ raw: profileRaw });
+      }
+      refresh();
+      flash("用户画像已保存");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "保存用户画像失败", true);
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleToggleProbe = async (nextEnabled: boolean) => {
+    setProbeEnabledDraft(nextEnabled);
+    setProbeBusy(true);
+    try {
+      await updateProfileProbeConfig({ enabled: nextEnabled });
+      refresh();
+      flash(nextEnabled ? "已开启渐进画像询问" : "已关闭渐进画像询问");
+    } catch (err) {
+      setProbeEnabledDraft(probeEnabled);
+      flash(err instanceof Error ? err.message : "更新渐进询问状态失败", true);
+    } finally {
+      setProbeBusy(false);
+    }
+  };
+
+  const handleSaveProbeInterval = async () => {
+    if (!probeEnabledDraft) return;
+    const parsed = Math.max(2, Math.min(50, Math.round(Number(probeKDraft) || 5)));
+    setProbeKDraft(String(parsed));
+    setProbeBusy(true);
+    try {
+      await updateProfileProbeConfig({ everyK: parsed });
+      refresh();
+      flash(`询问频率已更新为每 ${parsed} 轮会话一次`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "保存询问频率失败", true);
+    } finally {
+      setProbeBusy(false);
+    }
+  };
+
+  // ==================== Section 2: API 连接
+  const [customProviders, setCustomProviders] = useState<CustomProviderConfig[]>(
+    bootstrap.settings.customProviders ?? [],
+  );
   useEffect(() => {
     setCustomProviders(bootstrap.settings.customProviders ?? []);
   }, [bootstrap.settings.customProviders]);
 
-  const flash = (text: string, error = false) => {
-    setNotice({ text, error });
-    window.setTimeout(() => setNotice(null), 4000);
-  };
+  const [connFormOpen, setConnFormOpen] = useState(false);
+  const [connEditId, setConnEditId] = useState<string | undefined>(undefined);
+  const [connProvider, setConnProvider] = useState("");
+  const [customLabel, setCustomLabel] = useState("");
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [connApiKey, setConnApiKey] = useState("");
+  const [connBusy, setConnBusy] = useState<string | null>(null);
+  const [connError, setConnError] = useState("");
 
-  const connProviders = providers;
-  const connProviderInfo = connProviders.find((item) => item.id === connProvider);
-  const connModelOptions = connProviderInfo?.models ?? [];
-  const connEditConnection = connEditId ? connections.find((item) => item.id === connEditId) : undefined;
-  const bgProviderInfo = connProviders.find((item) => item.id === bgProvider);
+  const isAddingNewCustom = connProvider === CUSTOM_NEW_PROVIDER_VALUE;
+  const connProviderInfo = providers.find((item) => item.id === connProvider);
+  const existingForSelectedProvider = useMemo(
+    () =>
+      connEditId
+        ? allConnections.find((item) => item.id === connEditId)
+        : allConnections.find((item) => item.provider === connProvider),
+    [allConnections, connEditId, connProvider],
+  );
 
-  // ----------------------------------------------------- custom endpoints
-
-  const handleAddCustomProvider = async () => {
-    const slug = cpDraft.id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
-    const models = cpDraft.modelsText
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!slug || !cpDraft.baseUrl.trim() || models.length === 0) {
-      flash("请填写端点 ID、Base URL 与至少一个模型名称", true);
-      return;
-    }
-    const providerId = slug.startsWith("custom-") ? slug : `custom-${slug}`;
-    const label = cpDraft.label.trim() || slug;
-    // Keys belong to the connection credential store; they are never written
-    // into customProviders (bootstrap exposes that list back to the browser).
-    const next: CustomProviderConfig = {
-      id: providerId,
-      label,
-      baseUrl: cpDraft.baseUrl.trim(),
-      models,
-    };
-    const nextList = [...customProviders.filter((p) => p.id !== providerId), next];
-    const apiKey = cpDraft.apiKey.trim();
-    setConnBusy("endpoint");
-    setConnError("");
-    try {
-      await saveSettings({ customProviders: nextList });
-      setCustomProviders(nextList);
-      await saveApiConnection({
-        name: label,
-        provider: providerId,
-        model: models[0],
-        ...(apiKey ? { apiKey } : {}),
-        makeActive: true,
-      });
-      setCpDraft({ id: "", label: "", baseUrl: "", apiKey: "", modelsText: "" });
-      setNewCpOpen(false);
-      refresh();
-      flash(`已添加「${label}」，下一轮对话生效`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "添加自定义端点失败";
-      setConnError(message);
-      flash(message, true);
-    } finally {
-      setConnBusy(null);
-    }
-  };
-
-  const handleRemoveCustomProvider = async (cp: CustomProviderConfig) => {
-    const related = connections.filter((connection) => connection.provider === cp.id);
-    const extra = related.length > 0 ? `\n同时会删除使用该端点的 ${related.length} 个 API 连接。` : "";
-    if (!window.confirm(`确定移除自定义端点「${cp.label}」吗？${extra}`)) return;
-    setConnBusy("endpoint");
-    setConnError("");
-    try {
-      const nextList = customProviders.filter((p) => p.id !== cp.id);
-      await saveSettings({ customProviders: nextList });
-      setCustomProviders(nextList);
-      for (const connection of related) {
-        try {
-          await deleteApiConnection(connection.id);
-        } catch {
-          // The endpoint is already gone; a stale connection row is harmless.
-        }
-      }
-      if (connEditId && related.some((connection) => connection.id === connEditId)) closeConnectionForm();
-      refresh();
-      flash(`已移除自定义端点「${cp.label}」`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "移除自定义端点失败";
-      setConnError(message);
-      flash(message, true);
-    } finally {
-      setConnBusy(null);
-    }
-  };
-
-  // ------------------------------------------------------- API connections
-
-  const openNewConnection = () => {
-    const fallbackProvider =
-      activeConnection && connProviders.some((item) => item.id === activeConnection.provider)
-        ? activeConnection.provider
-        : connProviders[0]?.id ?? "";
-    const info = connProviders.find((item) => item.id === fallbackProvider);
-    const options = info?.models ?? [];
+  const openNewConnection = (preferredProviderId?: string) => {
+    const firstUnconfigured =
+      providers.find((p) => !configuredConnections.some((c) => c.provider === p.id))?.id ??
+      providers[0]?.id ??
+      "";
+    const chosenProvider =
+      preferredProviderId && providers.some((p) => p.id === preferredProviderId)
+        ? preferredProviderId
+        : firstUnconfigured;
     setConnEditId(undefined);
-    setConnName("");
-    setConnProvider(fallbackProvider);
-    setConnModel(activeConnection?.provider === fallbackProvider ? activeConnection.model : options[0] ?? "");
+    setConnProvider(chosenProvider);
+    const matchedCp = customProviders.find((cp) => cp.id === chosenProvider);
+    setCustomLabel(matchedCp?.label ?? "");
+    setCustomBaseUrl(matchedCp?.baseUrl ?? "");
     setConnApiKey("");
     setConnError("");
     setConnFormOpen(true);
@@ -328,9 +283,10 @@ export function SettingsModal({
 
   const openEditConnection = (conn: ApiConnectionView) => {
     setConnEditId(conn.id);
-    setConnName(conn.name);
     setConnProvider(conn.provider);
-    setConnModel(conn.model);
+    const matchedCp = customProviders.find((cp) => cp.id === conn.provider);
+    setCustomLabel(matchedCp?.label ?? "");
+    setCustomBaseUrl(matchedCp?.baseUrl ?? "");
     setConnApiKey("");
     setConnError("");
     setConnFormOpen(true);
@@ -339,44 +295,113 @@ export function SettingsModal({
   const closeConnectionForm = () => {
     setConnFormOpen(false);
     setConnEditId(undefined);
-    setConnName("");
-    setConnModel("");
+    setCustomLabel("");
+    setCustomBaseUrl("");
     setConnApiKey("");
+    setConnError("");
   };
 
   const handleConnectionProviderChange = (nextId: string) => {
     setConnProvider(nextId);
-    const info = connProviders.find((item) => item.id === nextId);
-    const options = info?.models ?? [];
-    setConnModel(options[0] ?? "");
+    if (nextId === CUSTOM_NEW_PROVIDER_VALUE) {
+      setCustomLabel("");
+      setCustomBaseUrl("");
+      return;
+    }
+    const matchedCp = customProviders.find((cp) => cp.id === nextId);
+    setCustomLabel(matchedCp?.label ?? "");
+    setCustomBaseUrl(matchedCp?.baseUrl ?? "");
+  };
+
+  const handleJumpToAddVideoApi = () => {
+    openNewConnection("doubao");
+    flash("请先配置视频生成模型的 API Key");
+    window.setTimeout(() => {
+      document.getElementById("connections")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.setTimeout(() => {
+        (document.getElementById("ucfg-conn-key") as HTMLInputElement | null)?.focus();
+      }, 220);
+    }, 60);
   };
 
   const handleSaveConnection = async () => {
-    const info = connProviders.find((item) => item.id === connProvider);
-    if (!info) {
-      setConnError("请选择服务商");
-      return;
-    }
-    const model = connModel.trim() || info.models[0] || bootstrap.settings.model;
-    if (!model) {
-      setConnError("请填写模型 ID");
-      return;
-    }
     const apiKey = connApiKey.trim();
+    if (!apiKey && !existingForSelectedProvider?.hasKey) {
+      setConnError("请输入 API Key");
+      return;
+    }
+
     setConnBusy("form");
     setConnError("");
     try {
+      let targetProviderId = connProvider;
+      let providerDisplayLabel = connProviderInfo?.label ?? connProvider;
+      let defaultModelForProvider = connProviderInfo?.models?.[0] ?? "deepseek-flash";
+
+      if (isAddingNewCustom) {
+        const cleanUrl = customBaseUrl.trim();
+        const cleanLabel = customLabel.trim();
+        if (!cleanLabel) {
+          setConnError("请填写服务商名称");
+          setConnBusy(null);
+          return;
+        }
+        if (!cleanUrl) {
+          setConnError("请填写接口地址（Base URL）");
+          setConnBusy(null);
+          return;
+        }
+        const slugBase = cleanLabel
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        const providerId = `custom-${slugBase || Date.now().toString(36)}`;
+        const existingCp = customProviders.find((cp) => cp.id === providerId);
+        const cpModels = existingCp?.models?.length ? existingCp.models : ["gpt-4o-mini"];
+        const nextCp: CustomProviderConfig = {
+          id: providerId,
+          label: cleanLabel,
+          baseUrl: cleanUrl,
+          models: cpModels,
+        };
+        const nextList = [...customProviders.filter((cp) => cp.id !== providerId), nextCp];
+        await saveSettings({ customProviders: nextList });
+        setCustomProviders(nextList);
+        targetProviderId = providerId;
+        providerDisplayLabel = cleanLabel;
+        defaultModelForProvider = cpModels[0]!;
+      } else if (connProviderInfo?.isCustom && customBaseUrl.trim()) {
+        const existingCp = customProviders.find((cp) => cp.id === connProvider);
+        if (existingCp) {
+          const updatedCp: CustomProviderConfig = {
+            ...existingCp,
+            baseUrl: customBaseUrl.trim(),
+          };
+          const nextList = customProviders.map((cp) => (cp.id === updatedCp.id ? updatedCp : cp));
+          await saveSettings({ customProviders: nextList });
+          setCustomProviders(nextList);
+        }
+      } else if (!connProviderInfo) {
+        setConnError("请选择服务商");
+        setConnBusy(null);
+        return;
+      }
+
+      const targetExisting =
+        (connEditId ? allConnections.find((item) => item.id === connEditId) : undefined) ??
+        allConnections.find((item) => item.provider === targetProviderId);
+
       await saveApiConnection({
-        ...(connEditId ? { id: connEditId } : {}),
-        name: connName.trim() || info.label,
-        provider: info.id,
-        model,
+        ...(targetExisting ? { id: targetExisting.id } : {}),
+        name: providerDisplayLabel,
+        provider: targetProviderId,
+        model: targetExisting?.model || defaultModelForProvider,
         ...(apiKey ? { apiKey } : {}),
-        makeActive: true,
+        makeActive: configuredConnections.length === 0,
       });
       closeConnectionForm();
       refresh();
-      flash("已保存，下一轮对话生效");
+      flash("API 连接已保存");
     } catch (err) {
       setConnError(err instanceof Error ? err.message : "保存 API 连接失败");
     } finally {
@@ -384,31 +409,18 @@ export function SettingsModal({
     }
   };
 
-  const handleActivateConnection = async (conn: ApiConnectionView) => {
-    if (conn.active || connBusy) return;
-    setConnBusy(`activate:${conn.id}`);
-    setConnError("");
-    try {
-      await activateApiConnection(conn.id);
-      refresh();
-      flash(`已切换为「${conn.name}」，下一轮对话生效`);
-    } catch (err) {
-      setConnError(err instanceof Error ? err.message : "切换 API 连接失败");
-    } finally {
-      setConnBusy(null);
-    }
-  };
-
   const handleDeleteConnection = async (conn: ApiConnectionView) => {
-    const activeNote = conn.active ? "当前连接会顺延到列表中的下一个连接。" : "";
-    if (!window.confirm(`确定删除 API 连接「${conn.name}」吗？删除后需要重新注册才能使用该服务商。${activeNote}`)) return;
+    if (!window.confirm(`确定删除「${conn.providerLabel}」API 连接吗？`)) return;
     setConnBusy(`delete:${conn.id}`);
     setConnError("");
     try {
-      await deleteApiConnection(conn.id);
+      const sameProvider = allConnections.filter((item) => item.provider === conn.provider);
+      for (const item of sameProvider) {
+        await deleteApiConnection(item.id);
+      }
       if (connEditId === conn.id) closeConnectionForm();
       refresh();
-      flash(`已删除 API 连接「${conn.name}」`);
+      flash(`已删除「${conn.providerLabel}」API 连接`);
     } catch (err) {
       setConnError(err instanceof Error ? err.message : "删除 API 连接失败");
     } finally {
@@ -416,58 +428,156 @@ export function SettingsModal({
     }
   };
 
-  const handleClearConnectionKey = async (conn: ApiConnectionView) => {
-    if (!window.confirm(`确定清除「${conn.name}」已保存的 API Key 吗？`)) return;
-    setConnBusy(`key:${conn.id}`);
-    setConnError("");
+  // ==================== Section 3: 模型路由（默认编排模型 / 默认执行模型）
+  const modelRouteOptions = useMemo(() => {
+    const opts: Array<{
+      spec: string;
+      connId: string;
+      provider: string;
+      providerLabel: string;
+      model: string;
+      label: string;
+    }> = [];
+    for (const conn of configuredConnections) {
+      const pInfo = providers.find((p) => p.id === conn.provider);
+      const models = pInfo?.models?.length ? pInfo.models : [conn.model];
+      for (const modelId of models) {
+        opts.push({
+          spec: `${conn.id}::${modelId}`,
+          connId: conn.id,
+          provider: conn.provider,
+          providerLabel: conn.providerLabel,
+          model: modelId,
+          label: `${conn.providerLabel} · ${modelId}`,
+        });
+      }
+    }
+    return opts;
+  }, [configuredConnections, providers]);
+
+  const orchestratorRouteSpec = useMemo(() => {
+    if (modelRouteOptions.length === 0) return "";
+    const exact = modelRouteOptions.find(
+      (opt) =>
+        opt.connId === bootstrap.settings.activeConnectionId &&
+        opt.model === bootstrap.settings.model,
+    );
+    if (exact) return exact.spec;
+    const byProviderModel = modelRouteOptions.find(
+      (opt) =>
+        opt.provider === bootstrap.settings.provider &&
+        opt.model === bootstrap.settings.model,
+    );
+    if (byProviderModel) return byProviderModel.spec;
+    return modelRouteOptions[0]!.spec;
+  }, [
+    modelRouteOptions,
+    bootstrap.settings.activeConnectionId,
+    bootstrap.settings.provider,
+    bootstrap.settings.model,
+  ]);
+
+  const resolvedWorkerRouteSpec = useMemo(() => {
+    const explicit = bootstrap.settings.backgroundConnectionId?.trim() ?? "";
+    if (explicit) {
+      const exact = modelRouteOptions.find((opt) => opt.spec === explicit);
+      if (exact) return exact.spec;
+      const byConnAndModel = modelRouteOptions.find(
+        (opt) =>
+          opt.connId === explicit &&
+          (!bootstrap.settings.backgroundModel || opt.model === bootstrap.settings.backgroundModel),
+      );
+      if (byConnAndModel) return byConnAndModel.spec;
+    }
+    if (bootstrap.settings.backgroundProvider) {
+      const matched = modelRouteOptions.find(
+        (opt) =>
+          opt.provider === bootstrap.settings.backgroundProvider &&
+          (!bootstrap.settings.backgroundModel || opt.model === bootstrap.settings.backgroundModel),
+      );
+      if (matched) return matched.spec;
+    }
+    return "";
+  }, [
+    modelRouteOptions,
+    bootstrap.settings.backgroundConnectionId,
+    bootstrap.settings.backgroundProvider,
+    bootstrap.settings.backgroundModel,
+  ]);
+
+  const [routingBusy, setRoutingBusy] = useState(false);
+
+  const handleOrchestratorRouteChange = async (nextSpec: string) => {
+    if (!nextSpec || nextSpec === orchestratorRouteSpec) return;
+    const opt = modelRouteOptions.find((item) => item.spec === nextSpec);
+    if (!opt) return;
+    setRoutingBusy(true);
     try {
-      await saveApiConnection({
-        id: conn.id,
-        name: conn.name,
-        provider: conn.provider,
-        model: conn.model,
-        clearKey: true,
-        makeActive: false,
+      await saveSettings({
+        activeConnectionId: opt.connId,
+        provider: opt.provider,
+        model: opt.model,
       });
       refresh();
-      flash("已清除该连接保存的 API Key");
+      flash(`默认编排模型已设为「${opt.label}」`);
     } catch (err) {
-      setConnError(err instanceof Error ? err.message : "清除 API Key 失败");
+      flash(err instanceof Error ? err.message : "更新默认编排模型失败", true);
     } finally {
-      setConnBusy(null);
+      setRoutingBusy(false);
     }
   };
 
-  /** Jump to the connection editor for a custom endpoint (creating one if none). */
-  const handleEditCustomEndpoint = (cp: CustomProviderConfig) => {
-    const existing = connections.find((connection) => connection.provider === cp.id);
-    if (existing) {
-      openEditConnection(existing);
-    } else {
-      setConnEditId(undefined);
-      setConnName(cp.label);
-      setConnProvider(cp.id);
-      setConnModel(cp.models[0] ?? "");
-      setConnApiKey("");
-      setConnError("");
-      setConnFormOpen(true);
-    }
-    jumpToConnections();
-  };
-
-  // ------------------------------------------------------------ main save
-
-  const handleSaveMain = async () => {
-    setBusy(true);
+  const handleWorkerRouteChange = async (nextSpec: string) => {
+    setRoutingBusy(true);
     try {
-      // Provider/model/apiKey now live in the API-connections registry above.
-      await saveSettings({
-        backgroundProvider: bgProvider || "",
-        backgroundModel: bgModel || "",
-        customProviders,
-        defaultWorkspace: defaultWorkspace || undefined,
-      });
-      await saveOwner({ name: ownerName.trim(), timezone: timezone.trim() });
+      if (!nextSpec) {
+        await saveSettings({
+          backgroundConnectionId: "",
+          backgroundProvider: "",
+          backgroundModel: "",
+        });
+        refresh();
+        flash("默认执行模型已设为跟随默认编排模型");
+      } else {
+        const opt = modelRouteOptions.find((item) => item.spec === nextSpec);
+        if (!opt) return;
+        await saveSettings({
+          backgroundConnectionId: opt.spec,
+          backgroundProvider: opt.provider,
+          backgroundModel: opt.model,
+        });
+        refresh();
+        flash(`默认执行模型已设为「${opt.label}」`);
+      }
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "更新默认执行模型失败", true);
+    } finally {
+      setRoutingBusy(false);
+    }
+  };
+
+  // ==================== Section 4: 全局调度护栏与数据备份
+  const [paused, setPaused] = useState(Boolean(bootstrap.settings.paused));
+  const [quietStart, setQuietStart] = useState(bootstrap.settings.quietStart ?? "");
+  const [quietEnd, setQuietEnd] = useState(bootstrap.settings.quietEnd ?? "");
+  const [dailyCostCapUsd, setDailyCostCapUsd] = useState(String(bootstrap.settings.dailyCostCapUsd ?? 0));
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+
+  useEffect(() => {
+    setPaused(Boolean(bootstrap.settings.paused));
+    setQuietStart(bootstrap.settings.quietStart ?? "");
+    setQuietEnd(bootstrap.settings.quietEnd ?? "");
+    setDailyCostCapUsd(String(bootstrap.settings.dailyCostCapUsd ?? 0));
+  }, [
+    bootstrap.settings.paused,
+    bootstrap.settings.quietStart,
+    bootstrap.settings.quietEnd,
+    bootstrap.settings.dailyCostCapUsd,
+  ]);
+
+  const handleSaveRuntimeGuardrails = async () => {
+    setRuntimeBusy(true);
+    try {
       await updateControls({
         paused,
         quietStart,
@@ -475,231 +585,359 @@ export function SettingsModal({
         dailyCostCapUsd: Math.max(0, Number(dailyCostCapUsd) || 0),
       });
       refresh();
-      flash("设置已保存");
-      if (!embedded) onClose();
+      flash("全局调度护栏已保存");
     } catch (err) {
-      flash(err instanceof Error ? err.message : "保存失败", true);
+      flash(err instanceof Error ? err.message : "保存调度护栏失败", true);
     } finally {
-      setBusy(false);
+      setRuntimeBusy(false);
     }
   };
+
+  const fixedWorkspaceDisplay =
+    userDir || (bootstrap.settings.defaultWorkspace ?? "").replace(/[\\/]files$/i, "");
 
   return (
     <div
       className={embedded ? "embedded-view settings-embedded" : "modal-backdrop"}
       onMouseDown={embedded ? undefined : (event) => event.target === event.currentTarget && onClose()}
     >
-      <div className={embedded ? "settings-shell" : "modal settings-modal"}>
-        <div className="modal-head">
-          <div>
-                        <h2>用户配置</h2>
-            <p className="modal-sub">
-              当前用户 <strong>{username}</strong>，数据保存在 workspace/{username}/。
-            </p>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {onOpenWelcomeWizard && (
-              <button type="button" className="secondary-btn small" onClick={onOpenWelcomeWizard}>
-                ✨ 重看欢迎引导
-              </button>
-            )}
-            {!embedded && (
-              <button className="icon-btn" onClick={onClose} aria-label="关闭">
-                ✕
-              </button>
-            )}
-          </div>
-        </div>
+      <div className={embedded ? "settings-shell settings-single-doc" : "modal settings-modal settings-single-doc"}>
+        <header className="ucfg-page-head">
+          <h1>用户配置</h1>
+          {!embedded && (
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+              ✕
+            </button>
+          )}
+        </header>
 
         {notice && (
-          <div className={`banner ${notice.error ? "error" : ""}`} style={{ margin: "0 24px 12px" }}>
+          <div
+            className={`ucfg-floating-toast ${notice.error ? "is-error" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
             {notice.text}
           </div>
         )}
 
-        <div className="modal-body form-grid settings-body" ref={bodyRef}>
-          {embedded && (
-            <nav className="settings-nav" aria-label="用户配置目录">
-              <div className="settings-nav-title">配置目录</div>
-              {SETTINGS_SECTIONS.map((section) => (
-                <button
-                  key={section.id}
-                  type="button"
-                  className={`settings-nav-item ${activeSection === section.id ? "active" : ""}`}
-                  onClick={() => jumpToSection(section.id)}
+        <div className="ucfg-scroll">
+          {/* 0. 注册后固定不变的用户名与工作目录 */}
+          <section className="ucfg-section" id="settings-account" aria-label="账户固定信息">
+            <div className="auto-config-row">
+              <span className="auto-config-label">用户名</span>
+              <div className="auto-config-value auto-config-readonly">{username}</div>
+            </div>
+
+            <div className="auto-config-row">
+              <span className="auto-config-label">工作目录</span>
+              <div className="auto-config-value auto-config-readonly">{fixedWorkspaceDisplay}</div>
+            </div>
+          </section>
+
+          {/* 1. 第一部分：用户画像（含渐进画像询问） */}
+          <section className="ucfg-section" id="settings-profile">
+            <h2 className="ucfg-section-title">用户画像</h2>
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-owner-name">
+                我的称呼
+              </label>
+              <div className="auto-config-value">
+                <input
+                  id="ucfg-owner-name"
+                  className="auto-clean-input"
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  placeholder="例如：Alex"
+                />
+              </div>
+            </div>
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-timezone">
+                所在时区
+              </label>
+              <div className="auto-config-value">
+                <select
+                  id="ucfg-timezone"
+                  className="auto-clean-input"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
                 >
-                  <span aria-hidden>{section.icon}</span>
-                  <span>{section.label}</span>
-                </button>
-              ))}
-              <div className="settings-nav-user">
-                <span className="settings-nav-avatar">{(username || "?").slice(0, 1).toUpperCase()}</span>
-                <div>
-                  <strong>{username}</strong>
-                  <small>{bootstrap.settings.providerLabel} · {bootstrap.settings.model}</small>
+                  {timezoneSelectOptions.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-profile-md">
+                用户画像
+              </label>
+              <div className="auto-config-value ucfg-profile-stack">
+                <textarea
+                  id="ucfg-profile-md"
+                  className="auto-clean-textarea"
+                  rows={6}
+                  value={profileRaw}
+                  onChange={(e) => setProfileRaw(e.target.value)}
+                  placeholder="记录你的关注领域、工作背景、表达偏好与判断边界…"
+                />
+                <div className="ucfg-inline-actions">
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    disabled={profileBusy}
+                    onClick={() => void handleSaveProfile()}
+                  >
+                    {profileBusy ? "保存中…" : "保存用户画像"}
+                  </button>
+                  <label className="secondary-btn small" style={{ cursor: "pointer" }}>
+                    导入用户画像
+                    <input
+                      type="file"
+                      accept="application/json"
+                      style={{ display: "none" }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const parsed = JSON.parse(await file.text());
+                          const imported = await importIdentity(parsed, true);
+                          setOwnerName(imported.name ?? "");
+                          if (imported.timezone) setTimezone(imported.timezone);
+                          await reloadProfileMemory();
+                          refresh();
+                          flash("已导入用户画像");
+                        } catch (err) {
+                          flash(err instanceof Error ? err.message : "导入用户画像失败", true);
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="secondary-btn small"
+                    onClick={async () => {
+                      const card = await exportIdentity();
+                      const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
+                      const href = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = href;
+                      a.download = `heron-profile-${username}.json`;
+                      a.click();
+                      URL.revokeObjectURL(href);
+                      flash("已导出用户画像");
+                    }}
+                  >
+                    导出用户画像
+                  </button>
                 </div>
               </div>
-            </nav>
-          )}
-          <div className="settings-cards">
-          {/* 1. Multi-API connections: register / switch / edit the active model API */}
-          <section className="settings-block settings-wide" id="connections">
-            <div className="settings-block-head">
-              <div className="api-conn-head">
-                <strong>API 连接</strong>
-                <span className={`api-conn-count ${activeConnection ? "active" : ""}`}>
-                  {connections.length > 0 ? `共 ${connections.length} 个连接` : "未注册连接"}
-                  {activeConnection ? ` · 当前使用「${activeConnection.name}」` : ""}
-                </span>
-              </div>
-              <small>切换只写入设置，下一轮对话生效。</small>
             </div>
+
+            <div className="auto-config-row" id="settings-probe">
+              <span className="auto-config-label">渐进画像询问</span>
+              <div className="auto-config-value">
+                <div className="auto-seg-group" role="radiogroup" aria-label="渐进画像询问">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={probeEnabledDraft}
+                    disabled={probeBusy}
+                    className={`auto-seg-btn ${probeEnabledDraft ? "is-active" : ""}`}
+                    onClick={() => !probeEnabledDraft && void handleToggleProbe(true)}
+                  >
+                    开启
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!probeEnabledDraft}
+                    disabled={probeBusy}
+                    className={`auto-seg-btn ${!probeEnabledDraft ? "is-active" : ""}`}
+                    onClick={() => probeEnabledDraft && void handleToggleProbe(false)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className={`auto-config-row ${!probeEnabledDraft ? "is-disabled" : ""}`}>
+              <label className="auto-config-label" htmlFor="ucfg-probe-k">
+                询问频率
+              </label>
+              <div className="auto-config-value auto-freq-line">
+                <span className="auto-freq-prefix">每</span>
+                <input
+                  id="ucfg-probe-k"
+                  type="number"
+                  min={2}
+                  max={50}
+                  className="auto-freq-input"
+                  disabled={!probeEnabledDraft || probeBusy}
+                  value={probeKDraft}
+                  onChange={(e) => setProbeKDraft(e.target.value)}
+                />
+                <span className="auto-freq-prefix">轮会话询问一次</span>
+                {Number(probeKDraft) !== currentProbeK && Number(probeKDraft) >= 2 && (
+                  <button
+                    type="button"
+                    className="secondary-btn small"
+                    disabled={!probeEnabledDraft || probeBusy}
+                    onClick={() => void handleSaveProbeInterval()}
+                  >
+                    保存频率
+                  </button>
+                )}
+                {probeStatus && (
+                  <span className="ucfg-inline-hint">
+                    累计回答 {probeStatus.answered} · 跳过 {probeStatus.skipped}
+                    {probeStatus.lastAskedAt ? ` · 最近询问 ${relativeTime(probeStatus.lastAskedAt)}` : ""}
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 第二部分：API 连接 */}
+          <section className="ucfg-section" id="connections">
+            <h2 className="ucfg-section-title">API 连接</h2>
 
             {connError && <div className="api-conn-error">{connError}</div>}
 
-            {connections.length === 0 ? (
-              <div className="api-conn-empty">
-                <span>
-                  还没有注册任何 API 连接，当前对话沿用旧配置：{bootstrap.settings.providerLabel} ·{" "}
-                  {bootstrap.settings.model}。
-                </span>
+            {configuredConnections.length === 0 ? (
+              <div className="auto-config-row">
+                <span className="auto-config-label">已配置连接</span>
+                <div className="auto-config-value auto-config-readonly">尚未添加任何 API 连接</div>
               </div>
             ) : (
-              <div className="api-conn-list">
-                {connections.map((conn) => (
-                  <div key={conn.id} className={`api-conn-card ${conn.active ? "active" : ""}`}>
-                    <div className="api-conn-main">
-                      <div className="api-conn-title">
-                        <strong>{conn.name}</strong>
-                        {conn.active && <span className="api-conn-badge">当前</span>}
-                        <span className={`api-conn-key ${conn.hasKey ? "ok" : "warn"}`}>
-                          {conn.hasKey ? "Key 已保存" : "无 Key"}
-                        </span>
-                      </div>
-                      <div className="api-conn-meta">
-                        <span>{conn.providerLabel}</span>
-                        <span aria-hidden>·</span>
-                        <code>{conn.model}</code>
-                      </div>
-                      {!conn.hasKey && (
-                        <div className="api-conn-warn">尚未保存 API Key，调用模型可能失败。点「编辑」补填。</div>
-                      )}
-                    </div>
-                    <div className="api-conn-actions">
-                      <button
-                        type="button"
-                        className="secondary-btn small"
-                        disabled={conn.active || connBusy !== null}
-                        onClick={() => void handleActivateConnection(conn)}
-                      >
-                        {conn.active ? "使用中" : connBusy === `activate:${conn.id}` ? "切换中…" : "设为当前"}
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost-btn small"
-                        disabled={connBusy !== null}
-                        onClick={() => openEditConnection(conn)}
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        className="text-btn danger"
-                        disabled={connBusy !== null}
-                        onClick={() => void handleDeleteConnection(conn)}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {!connFormOpen ? (
-              <div className="settings-actions">
-                <button
-                  type="button"
-                  className="primary-btn small"
-                  disabled={connBusy !== null}
-                  onClick={openNewConnection}
-                >
-                  ＋ 注册新 API 连接
-                </button>
-              </div>
-            ) : (
-              <div className="api-conn-form">
-                <div className="api-conn-form-head">
-                  <strong>{connEditId ? "编辑 API 连接" : "注册新 API 连接"}</strong>
-                </div>
-                <div className="auto-form-grid">
-                  <label className="field">
-                    <span>连接名称</span>
-                    <input
-                      value={connName}
-                      onChange={(e) => setConnName(e.target.value)}
-                      placeholder={connProviderInfo?.label ?? "例如：主力 DeepSeek"}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>服务商</span>
-                    <select value={connProvider} onChange={(e) => handleConnectionProviderChange(e.target.value)}>
-                      {connProviders.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                          {item.isCustom ? "（自定义端点）" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="auto-form-grid">
-                  <label className="field">
-                    <span>模型 ID</span>
-                    <input
-                      list="api-conn-model-options"
-                      value={connModel}
-                      onChange={(e) => setConnModel(e.target.value)}
-                      placeholder="输入或选择模型 ID…"
-                    />
-                    <datalist id="api-conn-model-options">
-                      {connModelOptions.map((id) => (
-                        <option key={id} value={id} />
-                      ))}
-                    </datalist>
-                  </label>
-                  <label className="field">
-                    <span>API Key</span>
-                    <input
-                      type="password"
-                      value={connApiKey}
-                      autoComplete="off"
-                      onChange={(e) => setConnApiKey(e.target.value)}
-                      placeholder={connEditConnection?.hasKey ? "留空保持已保存的 Key" : "输入 API Key"}
-                    />
-                  </label>
-                </div>
-                {connEditConnection?.hasKey && (
-                  <div className="api-conn-keyhint">
-                    <span className="settings-note">填写新 Key 会覆盖，留空不变。</span>
+              configuredConnections.map((conn) => (
+                <div key={conn.id} className="auto-config-row ucfg-conn-item">
+                  <span className="auto-config-label">{conn.providerLabel}</span>
+                  <div className="auto-config-value ucfg-inline-actions">
+                    <button
+                      type="button"
+                      className="secondary-btn small"
+                      disabled={connBusy !== null}
+                      onClick={() => openEditConnection(conn)}
+                    >
+                      编辑
+                    </button>
                     <button
                       type="button"
                       className="text-btn danger"
                       disabled={connBusy !== null}
-                      onClick={() => void handleClearConnectionKey(connEditConnection)}
+                      onClick={() => void handleDeleteConnection(conn)}
                     >
-                      清除已保存的 Key
+                      删除
                     </button>
                   </div>
+                </div>
+              ))
+            )}
+
+            {!connFormOpen ? (
+              <div className="ucfg-section-actions">
+                <button
+                  type="button"
+                  className="secondary-btn small"
+                  disabled={connBusy !== null}
+                  onClick={() => openNewConnection()}
+                >
+                  ＋ 添加 API 连接
+                </button>
+              </div>
+            ) : (
+              <div className="ucfg-conn-editor">
+                <div className="auto-config-row">
+                  <label className="auto-config-label" htmlFor="ucfg-conn-provider">
+                    服务商
+                  </label>
+                  <div className="auto-config-value">
+                    <select
+                      id="ucfg-conn-provider"
+                      className="auto-clean-input"
+                      value={connProvider}
+                      disabled={Boolean(connEditId)}
+                      onChange={(e) => handleConnectionProviderChange(e.target.value)}
+                    >
+                      {providers.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                      {!connEditId && (
+                        <option value={CUSTOM_NEW_PROVIDER_VALUE}>＋ 新增自定义 OpenAI 兼容服务商…</option>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                {isAddingNewCustom && (
+                  <div className="auto-config-row">
+                    <label className="auto-config-label" htmlFor="ucfg-custom-label">
+                      服务商名称
+                    </label>
+                    <div className="auto-config-value">
+                      <input
+                        id="ucfg-custom-label"
+                        className="auto-clean-input"
+                        value={customLabel}
+                        onChange={(e) => setCustomLabel(e.target.value)}
+                        placeholder="例如：硅基流动 / OpenRouter"
+                      />
+                    </div>
+                  </div>
                 )}
-                <div className="settings-actions">
+
+                {(isAddingNewCustom || connProviderInfo?.isCustom) && (
+                  <div className="auto-config-row">
+                    <label className="auto-config-label" htmlFor="ucfg-custom-url">
+                      接口地址
+                    </label>
+                    <div className="auto-config-value">
+                      <input
+                        id="ucfg-custom-url"
+                        className="auto-clean-input"
+                        value={customBaseUrl}
+                        onChange={(e) => setCustomBaseUrl(e.target.value)}
+                        placeholder="https://api.example.com/v1"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="auto-config-row">
+                  <label className="auto-config-label" htmlFor="ucfg-conn-key">
+                    API Key
+                  </label>
+                  <div className="auto-config-value">
+                    <input
+                      id="ucfg-conn-key"
+                      type="password"
+                      className="auto-clean-input"
+                      value={connApiKey}
+                      autoComplete="off"
+                      onChange={(e) => setConnApiKey(e.target.value)}
+                      placeholder={existingForSelectedProvider?.hasKey ? "输入新 API Key 更新密钥" : "输入 API Key"}
+                    />
+                  </div>
+                </div>
+
+                <div className="ucfg-section-actions">
                   <button
                     type="button"
                     className="primary-btn small"
                     disabled={connBusy !== null}
                     onClick={() => void handleSaveConnection()}
                   >
-                    {connBusy === "form" ? "保存中…" : "保存并启用"}
+                    {connBusy === "form" ? "保存中…" : "保存连接"}
                   </button>
                   <button
                     type="button"
@@ -714,317 +952,246 @@ export function SettingsModal({
             )}
           </section>
 
-          {/* 2. Primary & Background Model Routing */}
-          <section className="settings-block settings-wide" id="settings-model">
-            <div className="settings-block-head">
-              <strong>模型路由</strong>
-              <small>主力对话使用当前 API 连接；后台任务可单独指定轻量模型。</small>
-            </div>
+          {/* 3. 第三部分：模型路由（默认编排模型 / 默认执行模型） */}
+          <section className="ucfg-section" id="settings-model">
+            <h2 className="ucfg-section-title">模型路由</h2>
 
-            <div className="settings-split">
-            <div className="settings-col">
-            <div className="settings-row">
-              <label>当前 API 连接</label>
-              <div className="settings-actions api-conn-current">
-                <span className="api-conn-current-text">
-                  {activeConnection ? (
-                    <>
-                      <strong>{activeConnection.name}</strong>
-                      <span>
-                        {activeConnection.providerLabel} · {activeConnection.model}
-                      </span>
-                    </>
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-route-orchestrator">
+                默认编排模型
+              </label>
+              <div className="auto-config-value">
+                <select
+                  id="ucfg-route-orchestrator"
+                  className="auto-clean-input"
+                  disabled={routingBusy || modelRouteOptions.length === 0}
+                  value={orchestratorRouteSpec}
+                  onChange={(e) => void handleOrchestratorRouteChange(e.target.value)}
+                >
+                  {modelRouteOptions.length === 0 ? (
+                    <option value="">请先在上方添加 API 连接</option>
                   ) : (
-                    <>
-                      <strong>尚未注册</strong>
-                      <span>
-                        沿用旧配置：{bootstrap.settings.providerLabel} · {bootstrap.settings.model}
-                      </span>
-                    </>
+                    modelRouteOptions.map((opt) => (
+                      <option key={opt.spec} value={opt.spec}>
+                        {opt.label}
+                      </option>
+                    ))
                   )}
-                </span>
-                <button type="button" className="secondary-btn small" onClick={jumpToConnections}>
-                  管理 API 连接 →
-                </button>
+                </select>
               </div>
             </div>
 
-            </div>
-
-            <div className="settings-col">
-            <div className="settings-row">
-              <label>后台轻量模型</label>
-              <div className="auto-form-grid" style={{ flex: 1 }}>
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-route-worker">
+                默认执行模型
+              </label>
+              <div className="auto-config-value">
                 <select
-                  value={bgProvider}
-                  onChange={(e) => {
-                    const nextBg = e.target.value;
-                    setBgProvider(nextBg);
-                    const info = connProviders.find((p) => p.id === nextBg);
-                    setBgModel(info?.models[0] ?? "");
-                  }}
+                  id="ucfg-route-worker"
+                  className="auto-clean-input"
+                  disabled={routingBusy || modelRouteOptions.length === 0}
+                  value={resolvedWorkerRouteSpec}
+                  onChange={(e) => void handleWorkerRouteChange(e.target.value)}
                 >
-                  <option value="">跟随主力模型（默认）</option>
-                  {connProviders.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
+                  <option value="">跟随默认编排模型</option>
+                  {modelRouteOptions.map((opt) => (
+                    <option key={opt.spec} value={opt.spec}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
-                {bgProvider && (
-                  <>
-                    <input
-                      list="settings-bg-models"
-                      value={bgModel}
-                      onChange={(e) => setBgModel(e.target.value)}
-                      placeholder="输入或选择后台模型 ID…"
-                    />
-                    <datalist id="settings-bg-models">
-                      {(bgProviderInfo?.models ?? []).map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                  </>
-                )}
               </div>
-            </div>
-
-            {/* Custom OpenAI-Compatible Endpoints */}
-            <div style={{ marginTop: 10 }}>
-              <div className="auto-field-head">
-                <span className="settings-note">自定义 OpenAI 兼容端点</span>
-                <button type="button" className="text-btn" onClick={() => setNewCpOpen((v) => !v)}>
-                  {newCpOpen ? "收起" : "＋ 添加自定义端点"}
-                </button>
-              </div>
-              {customProviders.length > 0 && (
-                <div className="evo-commit-list" style={{ marginTop: 8 }}>
-                  {customProviders.map((cp) => {
-                    const endpointHasKey = connProviders.find((p) => p.id === cp.id)?.hasKey ?? false;
-                    return (
-                      <div key={cp.id} className="evo-commit-row">
-                        <div>
-                          <strong>{cp.label}</strong> <code>{cp.baseUrl}</code>
-                          <small className="view-muted">
-                            {" "}
-                            · 模型：{cp.models.join(", ")} · Key：{endpointHasKey ? "已保存" : "未保存"}
-                          </small>
-                        </div>
-                        <div className="api-conn-inline-actions">
-                          <button
-                            type="button"
-                            className="text-btn"
-                            disabled={connBusy !== null}
-                            onClick={() => handleEditCustomEndpoint(cp)}
-                          >
-                            编辑 Key
-                          </button>
-                          <button
-                            type="button"
-                            className="text-btn danger"
-                            disabled={connBusy !== null}
-                            onClick={() => void handleRemoveCustomProvider(cp)}
-                          >
-                            移除
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {newCpOpen && (
-                <div className="evo-inline-editor" style={{ marginTop: 8 }}>
-                  <div className="auto-form-grid">
-                    <input
-                      value={cpDraft.id}
-                      onChange={(e) => setCpDraft({ ...cpDraft, id: e.target.value })}
-                      placeholder="英文标识（如 siliconflow）"
-                    />
-                    <input
-                      value={cpDraft.label}
-                      onChange={(e) => setCpDraft({ ...cpDraft, label: e.target.value })}
-                      placeholder="显示名称（如 硅基流动）"
-                    />
-                  </div>
-                  <div className="auto-form-grid">
-                    <input
-                      value={cpDraft.baseUrl}
-                      onChange={(e) => setCpDraft({ ...cpDraft, baseUrl: e.target.value })}
-                      placeholder="Base URL (如 https://api.siliconflow.cn/v1)"
-                    />
-                    <input
-                      type="password"
-                      value={cpDraft.apiKey}
-                      onChange={(e) => setCpDraft({ ...cpDraft, apiKey: e.target.value })}
-                      placeholder="API Key（可留空）"
-                    />
-                  </div>
-                  <input
-                    value={cpDraft.modelsText}
-                    onChange={(e) => setCpDraft({ ...cpDraft, modelsText: e.target.value })}
-                    placeholder="支持的模型列表，用英文逗号分隔（如 Qwen/Qwen2.5-72B-Instruct）"
-                  />
-                  <div className="settings-actions">
-                    <button
-                      type="button"
-                      className="secondary-btn small"
-                      disabled={connBusy !== null}
-                      onClick={() => void handleAddCustomProvider()}
-                    >
-                      {connBusy === "endpoint" ? "保存中…" : "保存端点并注册连接"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-            </div>
             </div>
           </section>
 
-          {/* 3. Default Workspace & Owner Identity */}
-          <section className="settings-block" id="settings-identity">
-            <div className="settings-block-head">
-              <strong>默认工作区与主人身份</strong>
+          {/* 4. 第四部分：全局调度护栏与数据备份 */}
+          <section className="ucfg-section" id="settings-runtime">
+            <h2 className="ucfg-section-title">全局调度护栏与数据备份</h2>
+
+            <div className="auto-config-row">
+              <span className="auto-config-label">后台常驻调度</span>
+              <div className="auto-config-value">
+                <div className="auto-seg-group" role="radiogroup" aria-label="后台常驻调度">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!paused}
+                    className={`auto-seg-btn ${!paused ? "is-active" : ""}`}
+                    onClick={() => setPaused(false)}
+                  >
+                    开启
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={paused}
+                    className={`auto-seg-btn ${paused ? "is-active" : ""}`}
+                    onClick={() => setPaused(true)}
+                  >
+                    暂停
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="field">
-              <span>默认会话工作区目录</span>
-              <WorkspacePickerBar
-                value={defaultWorkspace}
-                defaultWorkspace={bootstrap.settings.defaultWorkspace ?? ""}
-                recentWorkspaces={bootstrap.settings.recentWorkspaces}
-                onChange={setDefaultWorkspace}
-              />
-            </div>
-            <div className="auto-form-grid" style={{ marginTop: 10 }}>
-              <label className="field">
-                <span>主人称呼</span>
-                <input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="例如：Alex" />
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-quiet-start">
+                免打扰开始时间
               </label>
-              <label className="field">
-                <span>时区</span>
-                <input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Shanghai" />
-              </label>
-            </div>
-            <div className="settings-actions" style={{ marginTop: 10 }}>
-              {onOpenEvolutionMemory && (
-                <button type="button" className="secondary-btn small" onClick={onOpenEvolutionMemory}>
-                  前往维护 USER.md 画像与四层记忆 →
-                </button>
-              )}
-              <button
-                type="button"
-                className="ghost-btn small"
-                onClick={async () => {
-                  const card = await exportIdentity();
-                  const blob = new Blob([JSON.stringify(card, null, 2)], { type: "application/json" });
-                  const href = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = href;
-                  a.download = `heron-identity-${username}.json`;
-                  a.click();
-                  URL.revokeObjectURL(href);
-                  flash("已导出身份与画像备份卡（不含密钥）");
-                }}
-              >
-                导出身份画像卡
-              </button>
-              <label className="ghost-btn small" style={{ cursor: "pointer" }}>
-                导入身份画像卡
+              <div className="auto-config-value">
                 <input
-                  type="file"
-                  accept="application/json"
-                  style={{ display: "none" }}
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const parsed = JSON.parse(await file.text());
-                    await importIdentity(parsed, true);
-                    refresh();
-                    flash("已导入身份与画像备份卡");
-                  }}
+                  id="ucfg-quiet-start"
+                  type="time"
+                  className="auto-clean-time"
+                  value={quietStart}
+                  onChange={(e) => setQuietStart(e.target.value)}
                 />
-              </label>
-            </div>
-          </section>
-
-          {/* 4. Global Runtime Controls & Backup */}
-          <section className="settings-block" id="settings-runtime">
-            <div className="settings-block-head">
-              <strong>全局调度护栏与数据备份</strong>
-            </div>
-            <div className="settings-row">
-              <label>后台总开关</label>
-              <div className="settings-actions">
-                <button
-                  type="button"
-                  className={`toggle ${!paused ? "on" : ""}`}
-                  aria-pressed={!paused}
-                  onClick={() => setPaused((v) => !v)}
-                >
-                  <span />
-                </button>
-                <span className="settings-note">{paused ? "已全局暂停后台派发" : "后台常驻调度运行中"}</span>
               </div>
             </div>
-            <div className="auto-form-grid">
-              <label className="field">
-                <span>免打扰开始时间</span>
-                <input type="time" value={quietStart} onChange={(e) => setQuietStart(e.target.value)} />
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-quiet-end">
+                免打扰结束时间
               </label>
-              <label className="field">
-                <span>免打扰结束时间</span>
-                <input type="time" value={quietEnd} onChange={(e) => setQuietEnd(e.target.value)} />
-              </label>
-              <label className="field">
-                <span>每日花费上限（USD，0 为不限）</span>
+              <div className="auto-config-value">
                 <input
+                  id="ucfg-quiet-end"
+                  type="time"
+                  className="auto-clean-time"
+                  value={quietEnd}
+                  onChange={(e) => setQuietEnd(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="auto-config-row">
+              <label className="auto-config-label" htmlFor="ucfg-cost-cap">
+                每日花费上限（USD，0 为不限）
+              </label>
+              <div className="auto-config-value">
+                <input
+                  id="ucfg-cost-cap"
                   type="number"
                   min={0}
                   step={0.5}
+                  className="auto-clean-input"
                   value={dailyCostCapUsd}
                   onChange={(e) => setDailyCostCapUsd(e.target.value)}
                 />
-              </label>
+              </div>
             </div>
-            <div style={{ marginTop: 10 }}>
-              <button
-                type="button"
-                className="secondary-btn small"
-                onClick={async () => {
-                  const b = await runBackup();
-                  flash(`SQLite 在线备份完成：${b.path}`);
-                }}
-              >
-                💾 立即备份本地 SQLite 数据库
-              </button>
+
+            <div className="auto-config-row">
+              <span className="auto-config-label">护栏配置保存</span>
+              <div className="auto-config-value">
+                <button
+                  type="button"
+                  className="primary-btn small"
+                  disabled={runtimeBusy}
+                  onClick={() => void handleSaveRuntimeGuardrails()}
+                >
+                  {runtimeBusy ? "保存中…" : "保存调度护栏"}
+                </button>
+              </div>
+            </div>
+
+            <div className="auto-config-row">
+              <span className="auto-config-label">本地数据备份</span>
+              <div className="auto-config-value">
+                <button
+                  type="button"
+                  className="secondary-btn small"
+                  onClick={async () => {
+                    try {
+                      const b = await runBackup();
+                      flash(`SQLite 在线备份完成：${b.path}`);
+                    } catch (err) {
+                      flash(err instanceof Error ? err.message : "数据库备份失败", true);
+                    }
+                  }}
+                >
+                  立即备份本地 SQLite 数据库
+                </button>
+              </div>
             </div>
           </section>
 
-          <div className="settings-anchor" id="settings-probe">
-            <ProfileProbeSettings status={bootstrap.settings.profileProbe} refresh={refresh} />
-          </div>
+          {/* 5. 第五部分：外观 */}
+          <section className="ucfg-section" id="settings-appearance">
+            <h2 className="ucfg-section-title">外观</h2>
 
-          {/* 5. Companion Desktop Pet & Custom Avatar Studio */}
-          <section className="settings-block" id="settings-pet">
-            <PetAvatarStudio onSaved={() => flash("陪伴桌宠形象已更新并同步")} />
+            <div className="auto-config-row">
+              <span className="auto-config-label">界面主题</span>
+              <div className="auto-config-value">
+                <div className="auto-seg-group" role="radiogroup" aria-label="界面主题">
+                  {(["system", "light", "dark"] as const).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={theme === option}
+                      className={`auto-seg-btn ${theme === option ? "is-active" : ""}`}
+                      onClick={() => onThemeChange?.(option)}
+                    >
+                      {option === "system" ? "跟随系统" : option === "light" ? "浅色" : "深色"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {onOpenWelcomeWizard && (
+              <div className="auto-config-row">
+                <span className="auto-config-label">欢迎引导</span>
+                <div className="auto-config-value">
+                  <button type="button" className="secondary-btn small" onClick={onOpenWelcomeWizard}>
+                    重新查看欢迎引导
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
-          </div>
-        </div>
 
-        <div className="modal-foot settings-foot">
-          <span className="settings-note">
-            即时生效：API 连接、自定义端点、画像、桌宠；其余设置需保存。
-          </span>
-          <div className="spacer" />
-          {!embedded && (
-            <button className="secondary-btn" onClick={onClose}>
-              关闭
-            </button>
-          )}
-          <button className="primary-btn" onClick={() => void handleSaveMain()} disabled={busy}>
-            {busy ? "保存中…" : "保存工作区与运行设置"}
-          </button>
+          {/* 6. 第六部分（最后）：桌宠 */}
+          <section className="ucfg-section" id="settings-pet">
+            <h2 className="ucfg-section-title">桌宠</h2>
+
+            <div className="auto-config-row">
+              <span className="auto-config-label">桌面陪伴窗口</span>
+              <div className="auto-config-value ucfg-inline-actions">
+                <div className="auto-seg-group" role="radiogroup" aria-label="桌面陪伴桌宠">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={petVisible}
+                    disabled={!onTogglePet}
+                    className={`auto-seg-btn ${petVisible ? "is-active" : ""}`}
+                    onClick={() => !petVisible && onTogglePet?.(true)}
+                  >
+                    显示
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!petVisible}
+                    disabled={!onTogglePet}
+                    className={`auto-seg-btn ${!petVisible ? "is-active" : ""}`}
+                    onClick={() => petVisible && onTogglePet?.(false)}
+                  >
+                    隐藏
+                  </button>
+                </div>
+                {!onTogglePet && <span className="ucfg-inline-hint">仅桌面版可用</span>}
+              </div>
+            </div>
+
+            <PetAvatarStudio
+              singleColumn
+              hasVideoApiKey={hasVideoApiKey}
+              onRequireVideoApiKey={handleJumpToAddVideoApi}
+              onSaved={() => flash("桌宠设置已保存")}
+            />
+          </section>
         </div>
       </div>
     </div>

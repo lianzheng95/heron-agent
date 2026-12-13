@@ -97,11 +97,13 @@ function userHeaders(): Record<string, string> {
 /** Error that keeps the HTTP status so callers can react to 401 (logout). */
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -155,13 +157,15 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const body = await response.text();
     let message = body;
+    let code: string | undefined;
     try {
-      const parsed = JSON.parse(body) as { error?: unknown };
+      const parsed = JSON.parse(body) as { error?: unknown; code?: unknown };
       if (typeof parsed?.error === "string") message = parsed.error;
+      if (typeof parsed?.code === "string") code = parsed.code;
     } catch {
       // not JSON; keep the raw body
     }
-    throw new ApiError(message || `HTTP ${response.status}`, response.status);
+    throw new ApiError(message || `HTTP ${response.status}`, response.status, code);
   }
   return (await response.json()) as T;
 }
@@ -447,7 +451,9 @@ export async function saveSettings(input: {
   clearKey?: boolean;
   provider?: string;
   model?: string;
+  activeConnectionId?: string;
   demoMode?: boolean;
+  backgroundConnectionId?: string;
   backgroundProvider?: string;
   backgroundModel?: string;
   ollamaBaseUrl?: string;
@@ -1039,6 +1045,24 @@ export async function restoreIntent(monitorId: string, entryId: string): Promise
   return body.monitor;
 }
 
+export async function getAutomationHistory(id: string): Promise<IntentHistoryEntry[]> {
+  const body = await request<{ history: IntentHistoryEntry[] }>(
+    `/api/automations/${encodeURIComponent(id)}/history`,
+  );
+  return body.history;
+}
+
+export async function restoreAutomationHistory(
+  id: string,
+  entryId: string,
+): Promise<{ monitor?: Monitor; schedule?: Schedule }> {
+  const body = await request<{ monitor?: Monitor; schedule?: Schedule }>(
+    `/api/automations/${encodeURIComponent(id)}/history/${encodeURIComponent(entryId)}/restore`,
+    { method: "POST" },
+  );
+  return body;
+}
+
 export async function cloneMonitor(id: string): Promise<Monitor> {
   const body = await request<{ monitor: Monitor }>(`/api/monitors/${encodeURIComponent(id)}/clone`, { method: "POST" });
   return body.monitor;
@@ -1176,6 +1200,7 @@ export interface StreamChatOptions {
   workbenchId?: string;
   workspaceDir?: string;
   references?: ChatEntityRef[];
+  apiConnectionId?: string;
 }
 
 export async function streamChat(
@@ -1197,6 +1222,7 @@ export async function streamChat(
       ...(opts.workbenchId ? { workbenchId: opts.workbenchId } : {}),
       ...(opts.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
       ...(opts.references?.length ? { references: opts.references } : {}),
+      ...(opts.apiConnectionId ? { apiConnectionId: opts.apiConnectionId } : {}),
     }),
   });
   if (!response.ok || !response.body) {
@@ -1273,7 +1299,9 @@ export async function streamChat(
 
 
 export async function createChatSession(
-  titleOrOptions: string | { title?: string; workspaceDir?: string; automationId?: string } = "新对话",
+  titleOrOptions:
+    | string
+    | { title?: string; workspaceDir?: string; automationId?: string; apiConnectionId?: string } = "新会话",
 ): Promise<ChatSession> {
   const payload =
     typeof titleOrOptions === "string" ? { title: titleOrOptions } : titleOrOptions;
@@ -1288,6 +1316,17 @@ export async function updateChatSessionWorkspace(sessionId: string, workspaceDir
   const body = await request<{ session: ChatSession }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     body: JSON.stringify({ workspaceDir }),
+  });
+  return body.session;
+}
+
+export async function updateChatSessionApiConnection(
+  sessionId: string,
+  apiConnectionId: string | null,
+): Promise<ChatSession> {
+  const body = await request<{ session: ChatSession }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ apiConnectionId }),
   });
   return body.session;
 }
@@ -1550,6 +1589,15 @@ export async function ensureAutomationChat(id: string): Promise<ChatSession> {
   return body.session;
 }
 
+export async function cloneAutomation(id: string): Promise<{
+  id: string;
+  kind: "monitor" | "schedule";
+  monitor?: Monitor;
+  schedule?: Schedule;
+}> {
+  return request(`/api/automations/${encodeURIComponent(id)}/clone`, { method: "POST" });
+}
+
 export async function queryTasks(params: {
   status?: TaskStatus | "all";
   monitorId?: string;
@@ -1807,6 +1855,27 @@ export async function savePetAvatar(input: {
 
 export async function resetPetAvatar(): Promise<void> {
   await request("/api/pet/avatar", { method: "DELETE" });
+}
+
+export async function getPetAnimations(): Promise<import("./types").PetAnimationsSnapshot> {
+  return request("/api/pet/animations");
+}
+
+export async function getPetAnimationJob(): Promise<{
+  job: import("./types").PetAnimationJobState;
+  videoApi: import("./types").PetAnimationsSnapshot["videoApi"];
+}> {
+  return request("/api/pet/animations/job");
+}
+
+export async function generateCustomPetAnimations(input?: {
+  imageDataUrl?: string;
+  sceneIds?: string[];
+}): Promise<{ ok: boolean; job: import("./types").PetAnimationJobState }> {
+  return request("/api/pet/animations/generate", {
+    method: "POST",
+    body: JSON.stringify(input ?? {}),
+  });
 }
 
 /** Desktop-pet chat goes through the main chat orchestrator (dedicated "🐾 Heron 桌宠陪伴" session). */

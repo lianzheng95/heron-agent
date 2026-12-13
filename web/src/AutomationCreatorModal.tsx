@@ -3,18 +3,12 @@ import {
   addPluginSource,
   applyTemplate,
   createAutomation,
-  getFeishuChats,
-  getPlugins,
   getTemplates,
   importMonitor,
 } from "./api";
-import { CHANNEL_OPTIONS } from "./shared/format";
 import type {
-  FeishuChatSummary,
   MonitorOutput,
-  MonitorOutputChannel,
   MonitorTemplate,
-  PluginView,
   ScheduleFrequency,
   Source,
   VolumeMode,
@@ -44,21 +38,17 @@ export function AutomationCreatorModal({
 }: AutomationCreatorModalProps) {
   const [tab, setTab] = useState<CreatorTab>(initialTab);
   const [name, setName] = useState("");
-  const [group, setGroup] = useState("");
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspace);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>(sources[0] ? [sources[0].id] : []);
   const [intent, setIntent] = useState("");
   const [volumeMode, setVolumeMode] = useState<VolumeMode>("continuous");
+  const [freqAmount, setFreqAmount] = useState<number>(30);
+  const [freqUnit, setFreqUnit] = useState<"minutes" | "hours">("minutes");
   const [timeOfDay, setTimeOfDay] = useState("09:00");
   const [frequency, setFrequency] = useState<ScheduleFrequency>("daily");
   const [weekday, setWeekday] = useState(1);
   const [instruction, setInstruction] = useState("");
-  const [selectedTools, setSelectedTools] = useState<string[]>([]);
-  const [channel, setChannel] = useState<MonitorOutputChannel>("local");
   const [notifyMode, setNotifyMode] = useState<"always" | "approval">("always");
-  const [webhookUrl, setWebhookUrl] = useState("");
-  const [chatId, setChatId] = useState("");
-  const [target, setTarget] = useState("");
 
   // Inline quick-create source
   const [quickSourceOpen, setQuickSourceOpen] = useState(sources.length === 0);
@@ -67,41 +57,17 @@ export function AutomationCreatorModal({
   const [quickSourceVal, setQuickSourceVal] = useState("");
 
   // Auxiliary data
-  const [plugins, setPlugins] = useState<PluginView[]>([]);
-  const [feishuChats, setFeishuChats] = useState<FeishuChatSummary[]>([]);
   const [templates, setTemplates] = useState<MonitorTemplate[]>([]);
   const [importText, setImportText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    void getPlugins().then(setPlugins).catch(() => undefined);
     void getTemplates().then(setTemplates).catch(() => undefined);
   }, []);
 
-  useEffect(() => {
-    if (channel !== "feishu") return;
-    void getFeishuChats()
-      .then(setFeishuChats)
-      .catch(() => undefined);
-  }, [channel]);
-
-  const availableTools = plugins
-    .filter((p) => p.enabled)
-    .flatMap((p) =>
-      p.tools
-        .filter((t) => t.enabled)
-        .map((t) => ({ name: t.name, label: t.label, pluginName: p.name })),
-    );
-
   const toggleSource = (id: string) => {
     setSelectedSourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const toggleTool = (toolName: string) => {
-    setSelectedTools((prev) =>
-      prev.includes(toolName) ? prev.filter((x) => x !== toolName) : [...prev, toolName],
-    );
   };
 
   const handleQuickCreateSource = async () => {
@@ -132,11 +98,8 @@ export function AutomationCreatorModal({
   };
 
   const buildOutput = (): MonitorOutput => ({
-    channel,
+    channel: "local",
     notify: notifyMode,
-    ...(channel === "webhook" && webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
-    ...(channel === "feishu" && chatId.trim() ? { chatId: chatId.trim() } : {}),
-    ...(!["local", "webhook", "feishu"].includes(channel) && target.trim() ? { target: target.trim() } : {}),
   });
 
   const handleSubmit = async () => {
@@ -144,23 +107,27 @@ export function AutomationCreatorModal({
     if (tab === "monitor") {
       if (!name.trim()) return setError("请填写任务名称");
       if (!selectedSourceIds.length) return setError("请至少勾选或新建一个信息源");
-      if (!intent.trim()) return setError("请填写筛选与总结判断标准");
+      if (!intent.trim()) return setError("请填写任务内容");
       setBusy(true);
       try {
+        const computedMinutes =
+          volumeMode === "immediate"
+            ? 1
+            : volumeMode === "rate_limited"
+              ? Math.max(1, Math.min(10_080, Math.round((Number(freqAmount) || 1) * (freqUnit === "hours" ? 60 : 1))))
+              : 15;
         const res = await createAutomation({
           kind: "monitor",
           name: name.trim(),
-          group: group.trim() || undefined,
           workspaceDir: workspaceDir || undefined,
           sourceIds: selectedSourceIds,
           intent: intent.trim(),
           volume: {
             mode: volumeMode,
-            minIntervalMinutes: volumeMode === "immediate" ? 0 : volumeMode === "rate_limited" ? 60 : 15,
+            minIntervalMinutes: computedMinutes,
             topK: volumeMode === "immediate" ? 5 : 3,
             maxTasksPerDay: 30,
           },
-          tools: selectedTools.length ? selectedTools : undefined,
           output: buildOutput(),
         });
         await onChanged();
@@ -175,19 +142,17 @@ export function AutomationCreatorModal({
     }
 
     if (tab === "schedule") {
-      if (!instruction.trim()) return setError("请填写定时执行指令");
+      if (!instruction.trim()) return setError("请填写任务内容");
       setBusy(true);
       try {
         const res = await createAutomation({
           kind: "schedule",
           name: name.trim() || instruction.trim().slice(0, 36),
-          group: group.trim() || undefined,
           workspaceDir: workspaceDir || undefined,
           instruction: instruction.trim(),
           timeOfDay,
           frequency,
           weekday: frequency === "weekly" ? weekday : undefined,
-          tools: selectedTools.length ? selectedTools : undefined,
           output: buildOutput(),
         });
         await onChanged();
@@ -288,27 +253,17 @@ export function AutomationCreatorModal({
 
           {(tab === "monitor" || tab === "schedule") && (
             <div className="auto-form-stack">
-              <div className="auto-form-grid">
-                <label className="field">
-                  <span>任务名称</span>
-                  <input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder={tab === "monitor" ? "例如：arXiv 自进化论文雷达" : "例如：每日早间 AI 简报"}
-                  />
-                </label>
-                <label className="field">
-                  <span>分组（可选）</span>
-                  <input
-                    value={group}
-                    onChange={(e) => setGroup(e.target.value)}
-                    placeholder="例如：学术前沿 / 团队日常"
-                  />
-                </label>
-              </div>
+              <label className="field">
+                <span>任务名称</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={tab === "monitor" ? "例如：悦荔旗舰店荔枝冰酒盯货" : "例如：每日早间重点简报"}
+                />
+              </label>
 
               <div className="field">
-                <span>工作区目录</span>
+                <span>工作目录</span>
                 <WorkspacePickerBar
                   value={workspaceDir}
                   defaultWorkspace={defaultWorkspace}
@@ -380,161 +335,115 @@ export function AutomationCreatorModal({
                   </div>
 
                   <label className="field">
-                    <span>筛选与总结标准（Intent）</span>
+                    <span>任务内容</span>
                     <textarea
                       rows={4}
                       value={intent}
                       onChange={(e) => setIntent(e.target.value)}
-                      placeholder="说明哪些内容值得留下、哪些直接跳过，以及总结时要重点回答的问题…"
+                      placeholder="说明要关注什么、满足哪些条件时提醒你，以及整理结果时重点关注的内容…"
                     />
                   </label>
 
                   <label className="field">
-                    <span>触发节奏</span>
+                    <span>处理节奏</span>
                     <select value={volumeMode} onChange={(e) => setVolumeMode(e.target.value as VolumeMode)}>
-                      <option value="continuous">智能聚合（每 15 分钟挑最值得看的 Top 3）</option>
-                      <option value="immediate">实时响应（每条新事件立即处理）</option>
-                      <option value="rate_limited">低频节流（每小时最多一批，节省 Token）</option>
+                      <option value="immediate">实时响应（有新动态立刻处理）</option>
+                      <option value="rate_limited">触发响应（按自定义频率汇总）</option>
+                      <option value="continuous">智能合并（自动合并突发批次）</option>
                     </select>
                   </label>
+
+                  {volumeMode === "rate_limited" && (
+                    <div className="field">
+                      <span>触发频率</span>
+                      <div className="auto-freq-line">
+                        <span className="auto-freq-prefix">每</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={freqUnit === "hours" ? 168 : 10_080}
+                          className="auto-freq-input"
+                          value={freqAmount}
+                          onChange={(e) => setFreqAmount(Math.max(1, Number(e.target.value) || 1))}
+                        />
+                        <select
+                          className="auto-freq-unit"
+                          value={freqUnit}
+                          onChange={(e) => setFreqUnit(e.target.value as "minutes" | "hours")}
+                        >
+                          <option value="minutes">分钟</option>
+                          <option value="hours">小时</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
-                  <div className="auto-form-grid">
+                  <label className="field">
+                    <span>处理节奏</span>
+                    <select
+                      value={frequency}
+                      onChange={(e) => setFrequency(e.target.value as ScheduleFrequency)}
+                    >
+                      <option value="daily">每天</option>
+                      <option value="weekdays">工作日（周一至周五）</option>
+                      <option value="weekly">每周指定星期</option>
+                      <option value="once">单次执行</option>
+                    </select>
+                  </label>
+
+                  {frequency === "weekly" && (
                     <label className="field">
-                      <span>执行频率</span>
-                      <select
-                        value={frequency}
-                        onChange={(e) => setFrequency(e.target.value as ScheduleFrequency)}
-                      >
-                        <option value="daily">每天</option>
-                        <option value="weekdays">工作日（周一至周五）</option>
-                        <option value="weekly">每周指定星期</option>
-                        <option value="once">单次执行</option>
+                      <span>执行星期</span>
+                      <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+                        <option value={1}>周一</option>
+                        <option value={2}>周二</option>
+                        <option value={3}>周三</option>
+                        <option value={4}>周四</option>
+                        <option value={5}>周五</option>
+                        <option value={6}>周六</option>
+                        <option value={0}>周日</option>
                       </select>
                     </label>
-                    <label className="field">
-                      <span>执行时间（24 小时制）</span>
-                      <input
-                        type="time"
-                        value={timeOfDay}
-                        onChange={(e) => setTimeOfDay(e.target.value)}
-                      />
-                    </label>
-                    {frequency === "weekly" && (
-                      <label className="field">
-                        <span>星期</span>
-                        <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
-                          <option value={1}>周一</option>
-                          <option value={2}>周二</option>
-                          <option value={3}>周三</option>
-                          <option value={4}>周四</option>
-                          <option value={5}>周五</option>
-                          <option value={6}>周六</option>
-                          <option value={0}>周日</option>
-                        </select>
-                      </label>
-                    )}
-                  </div>
+                  )}
 
                   <label className="field">
-                    <span>定时执行指令</span>
+                    <span>执行时间</span>
+                    <input
+                      type="time"
+                      value={timeOfDay}
+                      onChange={(e) => setTimeOfDay(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>任务内容</span>
                     <textarea
                       rows={4}
                       value={instruction}
                       onChange={(e) => setInstruction(e.target.value)}
-                      placeholder="例如：汇总过去 24 小时所有自动化任务的高价值结果，结合当前工作区中的进度文档生成早报…"
+                      placeholder="例如：汇总过去 24 小时所有任务的高价值结果，生成一页早报…"
                     />
                   </label>
                 </>
               )}
 
-              <div className="auto-form-grid">
-                <label className="field">
-                  <span>结果投递通道</span>
-                  <select value={channel} onChange={(e) => setChannel(e.target.value)}>
-                    {CHANNEL_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>外发策略</span>
-                  <select
-                    value={notifyMode}
-                    onChange={(e) => setNotifyMode(e.target.value as "always" | "approval")}
-                  >
-                    <option value="always">完成后直接投递</option>
-                    <option value="approval">先进入待审批队列由我确认</option>
-                  </select>
-                </label>
+              <div className="field">
+                <span>通知方式</span>
+                <div className="auto-config-readonly">应用内通知</div>
               </div>
 
-              {channel === "feishu" && (
-                <label className="field">
-                  <span>飞书目标群 / 会话</span>
-                  {feishuChats.length > 0 ? (
-                    <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
-                      <option value="">使用飞书插件默认会话</option>
-                      {feishuChats.map((c) => (
-                        <option key={c.chatId} value={c.chatId}>
-                          {c.name} ({c.chatId})
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      value={chatId}
-                      onChange={(e) => setChatId(e.target.value)}
-                      placeholder="留空使用飞书默认会话，或填入 oc_xxx"
-                    />
-                  )}
-                </label>
-              )}
-
-              {channel === "webhook" && (
-                <label className="field">
-                  <span>Webhook URL</span>
-                  <input
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://example.com/webhook"
-                  />
-                </label>
-              )}
-
-              {!["local", "feishu", "webhook"].includes(channel) && (
-                <label className="field">
-                  <span>目标会话 / 频道 ID（可选，留空使用对应插件默认配置）</span>
-                  <input
-                    value={target}
-                    onChange={(e) => setTarget(e.target.value)}
-                    placeholder="例如 Telegram chat_id 或 Slack channel"
-                  />
-                </label>
-              )}
-
-              {availableTools.length > 0 && (
-                <details className="auto-tools-details">
-                  <summary>高级：授权 Worker 额外调用的插件工具（已选 {selectedTools.length} 个）</summary>
-                  <div className="auto-source-pills" style={{ marginTop: "8px" }}>
-                    {availableTools.slice(0, 32).map((t) => (
-                      <button
-                        key={t.name}
-                        type="button"
-                        className={`filter-chip ${selectedTools.includes(t.name) ? "active" : ""}`}
-                        onClick={() => toggleTool(t.name)}
-                        title={`${t.pluginName} · ${t.name}`}
-                      >
-                        {selectedTools.includes(t.name) ? "✓ " : ""}
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </details>
-              )}
+              <label className="field">
+                <span>外发策略</span>
+                <select
+                  value={notifyMode}
+                  onChange={(e) => setNotifyMode(e.target.value as "always" | "approval")}
+                >
+                  <option value="always">直接投递</option>
+                  <option value="approval">审批后投递</option>
+                </select>
+              </label>
             </div>
           )}
 

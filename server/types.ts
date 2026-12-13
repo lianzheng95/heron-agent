@@ -133,12 +133,29 @@ export type MonitorOutputChannel =
   | "telegram"
   | "slack_app";
 
+export interface TaskConfigSnapshot {
+  kind?: "monitor" | "schedule";
+  name?: string;
+  workspaceDir?: string;
+  intent?: string;
+  instruction?: string;
+  volume?: VolumePolicy;
+  frequency?: ScheduleFrequency;
+  timeOfDay?: string;
+  weekday?: number;
+  sourceIds?: string[];
+  sourceNames?: string[];
+  tools?: string[];
+  output?: MonitorOutput;
+}
+
 export interface IntentHistoryEntry {
   id: string;
   monitorId: string;
   intent: string;
   source: string;
   createdAt: string;
+  snapshot?: TaskConfigSnapshot;
 }
 
 export interface Monitor {
@@ -322,6 +339,8 @@ export interface ChatSession {
   workspaceDir?: string;
   automationId?: string;
   workbenchId?: string;
+  /** API connection selected for this conversation (independent across sessions). */
+  apiConnectionId?: string;
   /** Set when this conversation was branched from another one. */
   parentSessionId?: string;
   forkedFromMessageId?: string;
@@ -392,6 +411,11 @@ export interface ChatContext {
   monitors: string[];
   sources: string[];
   memoryFiles: string[];
+  /** Per-node API connection & model metadata bound to this message turn. */
+  apiConnectionId?: string;
+  apiConnectionName?: string;
+  provider?: string;
+  model?: string;
 }
 
 export interface ChatEntityRef {
@@ -500,9 +524,11 @@ export interface ApiConnection {
 export interface AppSettings {
   provider: string;
   model: string;
-  /** Multiple registered APIs; `activeConnectionId` picks the one in use. */
+  /** Multiple registered APIs; `activeConnectionId` picks the default orchestrator connection. */
   apiConnections?: ApiConnection[];
   activeConnectionId?: string;
+  /** Default execution (worker) API connection; empty/undefined follows the default orchestrator model. */
+  backgroundConnectionId?: string;
   /** Optional lighter/cheaper model for background workers, probes, and telemetry. */
   backgroundProvider?: string;
   backgroundModel?: string;
@@ -600,6 +626,7 @@ export interface AppConfig {
   connectionKeys?: Record<string, string>;
   provider?: string;
   model?: string;
+  backgroundConnectionId?: string;
   backgroundProvider?: string;
   backgroundModel?: string;
   customProviders?: CustomProviderConfig[];

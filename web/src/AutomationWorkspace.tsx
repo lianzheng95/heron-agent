@@ -1,23 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   cancelTask,
-  cloneMonitor,
+  cloneAutomation,
   deleteAutomation,
   downloadFile,
-  getFeishuChats,
-  getIntentHistory,
+  getAutomationHistory,
   getPlugins,
-  restoreIntent,
+  restoreAutomationHistory,
   retryTask,
-  runAutomationNow,
   setBookmark,
   updateAutomation,
 } from "./api";
 import { InboxWorkspace } from "./InboxWorkspace";
 import {
-  CHANNEL_OPTIONS,
   channelLabel,
-  folderBasename,
   frequencyLabel,
   statusWord,
   timeLabel,
@@ -26,9 +22,9 @@ import type { MonitorSubTab } from "./Sidebar";
 import { filterTasks } from "./thread-model";
 import type {
   ChatSession,
-  FeishuChatSummary,
   IntentHistoryEntry,
   Monitor,
+  MonitorOutput,
   MonitorOutputChannel,
   PluginView,
   Schedule,
@@ -36,11 +32,66 @@ import type {
   Session,
   Source,
   Task,
+  TaskConfigSnapshot,
   TaskStatus,
   VolumeMode,
+  VolumePolicy,
 } from "./types";
 import { WorkspacePickerBar } from "./WorkspacePickerBar";
 import { ProvenanceChips, sessionGroups } from "./WorkspaceViews";
+
+const HISTORY_SOURCE_LABEL: Record<string, string> = {
+  manual: "手动保存",
+  chat: "会话修改",
+  onboarding: "初始配置",
+  template: "模板创建",
+  clone: "克隆任务",
+  import: "导入配置",
+  restore: "历史恢复",
+  evolution: "自进化更新",
+};
+
+const BUILTIN_TOOL_LABELS: Record<string, string> = {
+  fetch_url: "网页正文抓取",
+  web_search: "联网搜索",
+  recall_memory: "长期记忆检索",
+  remember_fact: "写入长期记忆",
+  read_profile: "读取用户画像",
+  read_workspace_file: "读取工作目录文件",
+  write_workspace_file: "写入工作目录文件",
+  list_workspace_files: "浏览工作目录",
+};
+
+function splitIntervalMinutes(totalMinutes?: number): { amount: number; unit: "minutes" | "hours" } {
+  const safe = typeof totalMinutes === "number" && totalMinutes > 0 ? Math.round(totalMinutes) : 30;
+  if (safe >= 60 && safe % 60 === 0) {
+    return { amount: safe / 60, unit: "hours" };
+  }
+  return { amount: safe, unit: "minutes" };
+}
+
+function formatMonitorCadence(volume?: VolumePolicy): string {
+  if (!volume || volume.mode === "immediate") return "实时响应";
+  if (volume.mode === "rate_limited") {
+    const mins = Math.max(1, Math.round(volume.minIntervalMinutes || 30));
+    const unitText = mins >= 60 && mins % 60 === 0 ? `${mins / 60} 小时` : `${mins} 分钟`;
+    return `触发响应（每 ${unitText}）`;
+  }
+  return "智能合并";
+}
+
+function formatDeliveryChannelReadonly(output?: MonitorOutput): string {
+  const ch = output?.channel ?? "local";
+  if (!ch || ch === "local") return "应用内通知";
+  if (ch === "feishu") {
+    return output?.chatId ? `通过飞书通知（会话 ID：${output.chatId}）` : "通过飞书通知（默认会话）";
+  }
+  if (ch === "webhook") {
+    return output?.webhookUrl ? `通过 Webhook 通知（${output.webhookUrl}）` : "通过 Webhook 通知";
+  }
+  const label = channelLabel(ch);
+  return output?.target ? `通过 ${label} 通知（会话 ID：${output.target}）` : `通过 ${label} 通知`;
+}
 
 export type AutomationTab = "results" | "inbox" | "settings";
 
@@ -101,33 +152,28 @@ export function AutomationWorkspace({
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "all">("all");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
   // Settings form state
+  const initialInterval = splitIntervalMinutes(monitor?.volume.minIntervalMinutes);
   const [name, setName] = useState(monitor?.name ?? schedule?.name ?? schedule?.instruction.slice(0, 36) ?? "");
-  const [group, setGroup] = useState(monitor?.group ?? schedule?.group ?? "");
   const [workspaceDir, setWorkspaceDir] = useState(monitor?.workspaceDir ?? schedule?.workspaceDir ?? defaultWorkspace);
-  const [sourceIds, setSourceIds] = useState<string[]>(monitor?.sourceIds ?? []);
   const [intent, setIntent] = useState(monitor?.intent ?? "");
   const [volumeMode, setVolumeMode] = useState<VolumeMode>(monitor?.volume.mode ?? "continuous");
+  const [freqAmount, setFreqAmount] = useState<number>(initialInterval.amount);
+  const [freqUnit, setFreqUnit] = useState<"minutes" | "hours">(initialInterval.unit);
   const [instruction, setInstruction] = useState(schedule?.instruction ?? "");
   const [timeOfDay, setTimeOfDay] = useState(schedule?.timeOfDay ?? "09:00");
   const [frequency, setFrequency] = useState<ScheduleFrequency>(schedule?.frequency ?? "daily");
   const [weekday, setWeekday] = useState<number>(schedule?.weekday ?? 1);
-  const [tools, setTools] = useState<string[]>(monitor?.tools ?? schedule?.tools ?? []);
-  const [channel, setChannel] = useState<MonitorOutputChannel>(
-    monitor?.output?.channel ?? schedule?.output?.channel ?? "local",
-  );
   const [notifyMode, setNotifyMode] = useState<"always" | "approval">(
     monitor?.output?.notify ?? schedule?.output?.notify ?? "always",
   );
-  const [webhookUrl, setWebhookUrl] = useState(monitor?.output?.webhookUrl ?? schedule?.output?.webhookUrl ?? "");
-  const [chatId, setChatId] = useState(monitor?.output?.chatId ?? schedule?.output?.chatId ?? "");
-  const [target, setTarget] = useState(monitor?.output?.target ?? schedule?.output?.target ?? "");
 
   const [history, setHistory] = useState<IntentHistoryEntry[]>([]);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<PluginView[]>([]);
-  const [feishuChats, setFeishuChats] = useState<FeishuChatSummary[]>([]);
 
   useEffect(() => {
     setTab(initialTab === "inbox" && !isMonitor ? "results" : initialTab);
@@ -136,16 +182,11 @@ export function AutomationWorkspace({
   const [syncingMissing, setSyncingMissing] = useState(false);
 
   useEffect(() => {
-    if (tab === "settings") {
+    if (tab === "settings" && item) {
       void getPlugins().then(setPlugins).catch(() => undefined);
-      if (channel === "feishu") {
-        void getFeishuChats().then(setFeishuChats).catch(() => undefined);
-      }
-      if (monitor) {
-        void getIntentHistory(monitor.id).then(setHistory).catch(() => undefined);
-      }
+      void getAutomationHistory(item.id).then(setHistory).catch(() => undefined);
     }
-  }, [tab, monitor?.id, channel]);
+  }, [tab, item?.id]);
 
   useEffect(() => {
     if (item) {
@@ -166,22 +207,20 @@ export function AutomationWorkspace({
 
   useEffect(() => {
     if (!item) return;
+    const nextInterval = splitIntervalMinutes(monitor?.volume.minIntervalMinutes);
+    setDescExpanded(false);
+    setExpandedHistoryId(null);
     setName(monitor?.name ?? schedule?.name ?? schedule?.instruction.slice(0, 36) ?? "");
-    setGroup(monitor?.group ?? schedule?.group ?? "");
     setWorkspaceDir(monitor?.workspaceDir ?? schedule?.workspaceDir ?? defaultWorkspace);
-    setSourceIds(monitor?.sourceIds ?? []);
     setIntent(monitor?.intent ?? "");
     setVolumeMode(monitor?.volume.mode ?? "continuous");
+    setFreqAmount(nextInterval.amount);
+    setFreqUnit(nextInterval.unit);
     setInstruction(schedule?.instruction ?? "");
     setTimeOfDay(schedule?.timeOfDay ?? "09:00");
     setFrequency(schedule?.frequency ?? "daily");
     setWeekday(schedule?.weekday ?? 1);
-    setTools(monitor?.tools ?? schedule?.tools ?? []);
-    setChannel(monitor?.output?.channel ?? schedule?.output?.channel ?? "local");
     setNotifyMode(monitor?.output?.notify ?? schedule?.output?.notify ?? "always");
-    setWebhookUrl(monitor?.output?.webhookUrl ?? schedule?.output?.webhookUrl ?? "");
-    setChatId(monitor?.output?.chatId ?? schedule?.output?.chatId ?? "");
-    setTarget(monitor?.output?.target ?? schedule?.output?.target ?? "");
   }, [item?.id, defaultWorkspace]);
 
   const scopedTasks = useMemo(() => {
@@ -234,7 +273,7 @@ export function AutomationWorkspace({
     try {
       await updateAutomation(item.id, { enabled: !item.enabled });
       await onChanged();
-      flash(item.enabled ? "已暂停该自动化任务" : "已启用该自动化任务");
+      flash(item.enabled ? "已停止该任务" : "已开始运行该任务");
     } catch (err) {
       flash(err instanceof Error ? err.message : "操作失败", true);
     } finally {
@@ -242,36 +281,28 @@ export function AutomationWorkspace({
     }
   };
 
-  const handleRunNow = async () => {
-    setBusy(true);
-    try {
-      const res = await runAutomationNow(item.id);
-      await onChanged();
-      if (res.kind === "schedule") {
-        flash("已派发一次执行，结果见「处理结果」");
-      } else {
-        flash(`已立即拉取 ${res.polled ?? 0} 个信息源，捕获 ${res.newEvents ?? 0} 条新事件`);
-      }
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "立即执行失败", true);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleClone = async () => {
-    if (!monitor) return;
     setBusy(true);
     try {
-      const copy = await cloneMonitor(monitor.id);
+      const copy = await cloneAutomation(item.id);
       await onChanged();
       onOpenAutomation(copy.id, "results");
-      flash("已克隆自动化任务");
+      flash("已克隆任务（默认处于已停止状态）");
     } catch (err) {
       flash(err instanceof Error ? err.message : "克隆失败", true);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleExportResults = () => {
+    const param = isMonitor
+      ? `monitorId=${encodeURIComponent(item.id)}`
+      : `scheduleId=${encodeURIComponent(item.id)}`;
+    const safeName = (monitor ? monitor.name : schedule!.name || "定时任务").replace(/[\\/:*?"<>|]+/g, "-");
+    void downloadFile(`/api/export?format=md&${param}`, `${safeName}-结果.md`).catch((err: unknown) => {
+      flash(err instanceof Error ? err.message : "导出结果失败", true);
+    });
   };
 
   const handleDelete = async () => {
@@ -292,42 +323,46 @@ export function AutomationWorkspace({
   const handleSaveSettings = async () => {
     setBusy(true);
     try {
-      const output = {
-        channel,
+      const existingOutput = monitor?.output ?? schedule?.output;
+      const existingChannel: MonitorOutputChannel = existingOutput?.channel ?? "local";
+      const output: MonitorOutput = {
+        channel: existingChannel,
         notify: notifyMode,
-        ...(channel === "webhook" && webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
-        ...(channel === "feishu" && chatId.trim() ? { chatId: chatId.trim() } : {}),
-        ...(!["local", "webhook", "feishu"].includes(channel) && target.trim() ? { target: target.trim() } : {}),
+        ...(existingOutput?.webhookUrl ? { webhookUrl: existingOutput.webhookUrl } : {}),
+        ...(existingOutput?.chatId ? { chatId: existingOutput.chatId } : {}),
+        ...(existingOutput?.target ? { target: existingOutput.target } : {}),
       };
       if (monitor) {
+        const computedMinutes =
+          volumeMode === "rate_limited"
+            ? Math.max(1, Math.min(10_080, Math.round((Number(freqAmount) || 1) * (freqUnit === "hours" ? 60 : 1))))
+            : monitor.volume.minIntervalMinutes;
         await updateAutomation(monitor.id, {
           name: name.trim(),
-          group: group.trim(),
           workspaceDir,
-          sourceIds,
           intent: intent.trim(),
           volume: {
             ...monitor.volume,
             mode: volumeMode,
+            minIntervalMinutes: computedMinutes,
           },
-          tools,
           output,
         });
       } else if (schedule) {
         await updateAutomation(schedule.id, {
           name: name.trim(),
-          group: group.trim(),
           workspaceDir,
           instruction: instruction.trim(),
           timeOfDay,
           frequency,
           weekday: frequency === "weekly" ? weekday : undefined,
-          tools,
           output,
         });
       }
       await onChanged();
-      flash("任务设置已保存");
+      const refreshedHistory = await getAutomationHistory(item.id).catch(() => history);
+      setHistory(refreshedHistory);
+      flash("任务配置已保存");
     } catch (err) {
       flash(err instanceof Error ? err.message : "保存失败", true);
     } finally {
@@ -335,89 +370,189 @@ export function AutomationWorkspace({
     }
   };
 
-  const availableTools = plugins
-    .filter((p) => p.enabled)
-    .flatMap((p) =>
-      p.tools.filter((t) => t.enabled).map((t) => ({ name: t.name, label: t.label, pluginName: p.name })),
+  const toolLabelMap = useMemo(() => {
+    const map = new Map<string, string>(Object.entries(BUILTIN_TOOL_LABELS));
+    for (const p of plugins) {
+      for (const t of p.tools) {
+        map.set(t.name, t.label || t.name);
+      }
+    }
+    return map;
+  }, [plugins]);
+
+  const sourceNameMap = useMemo(() => new Map(sources.map((s) => [s.id, s.name])), [sources]);
+
+  const formatToolsReadonly = (toolIds?: string[]): string => {
+    if (!toolIds || toolIds.length === 0) {
+      return "由 Heron 根据任务内容自动调度所需工具";
+    }
+    return toolIds.map((id) => toolLabelMap.get(id) ?? id).join(" · ");
+  };
+
+  const formatSourcesReadonly = (ids?: string[], fallbackNames?: string[]): string => {
+    if (!isMonitor && (!ids || ids.length === 0)) {
+      return "按定时计划主动触发，无需外部订阅源";
+    }
+    if (fallbackNames && fallbackNames.length > 0) {
+      return fallbackNames.join(" · ");
+    }
+    const names = (ids ?? []).map((sid) => sourceNameMap.get(sid) ?? sid).filter(Boolean);
+    return names.length > 0 ? names.join(" · ") : "按任务内容自动匹配信息源";
+  };
+
+  const renderSnapshotDetails = (entry: IntentHistoryEntry) => {
+    const snap: TaskConfigSnapshot | undefined = entry.snapshot;
+    const isSchedSnap = snap?.kind === "schedule" || (!isMonitor && snap?.kind !== "monitor");
+    const snapCadence = isSchedSnap
+      ? `${frequencyLabel(snap?.frequency ?? schedule?.frequency, snap?.weekday ?? schedule?.weekday)} ${
+          snap?.timeOfDay ?? schedule?.timeOfDay ?? ""
+        }`.trim()
+      : formatMonitorCadence(snap?.volume ?? monitor?.volume);
+    const snapContent = snap?.intent ?? snap?.instruction ?? entry.intent;
+    const snapSources = isSchedSnap
+      ? "按定时计划主动触发，无需外部订阅源"
+      : formatSourcesReadonly(snap?.sourceIds ?? monitor?.sourceIds, snap?.sourceNames);
+    const snapTools = formatToolsReadonly(snap?.tools ?? monitor?.tools ?? schedule?.tools);
+    const snapOutput = snap?.output ?? monitor?.output ?? schedule?.output;
+
+    return (
+      <dl className="auto-history-detail">
+        <div className="auto-history-detail-row">
+          <dt>任务名称</dt>
+          <dd>{snap?.name || displayTitle}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>工作目录</dt>
+          <dd>{snap?.workspaceDir || defaultWorkspace || "默认工作目录"}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>任务内容</dt>
+          <dd>{snapContent}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>处理节奏</dt>
+          <dd>{snapCadence}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>信息源</dt>
+          <dd>{snapSources}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>关联工具</dt>
+          <dd>{snapTools}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>通知方式</dt>
+          <dd>{formatDeliveryChannelReadonly(snapOutput)}</dd>
+        </div>
+        <div className="auto-history-detail-row">
+          <dt>外发策略</dt>
+          <dd>{snapOutput?.notify === "approval" ? "审批后投递" : "直接投递"}</dd>
+        </div>
+      </dl>
     );
+  };
 
   const displayTitle = monitor ? monitor.name : schedule!.name || schedule!.instruction.slice(0, 42);
-  const effectiveWs = item.workspaceDir || defaultWorkspace;
+  const fullDescription = isMonitor
+    ? monitor!.intent
+    : `${frequencyLabel(schedule!.frequency, schedule!.weekday)} ${schedule!.timeOfDay} 执行 · ${schedule!.instruction}`;
+  const descChars = Array.from(fullDescription);
+  const isLongDesc = descChars.length > 100;
+  const visibleDescription =
+    !isLongDesc || descExpanded ? fullDescription : `${descChars.slice(0, 100).join("")}…`;
 
   return (
     <section className="workspace-view automation-view">
-      <header className="view-head">
-        <div>
-          <div className="auto-head-badges">
-            <span className="prov-chip">{isMonitor ? "📡 持续盯信息源" : "⏱ 定时主动执行"}</span>
-            <span className={`thread-status ${item.enabled ? "done" : "cancelled"}`}>
-              {item.enabled ? "运行中" : "已暂停"}
-            </span>
-            {item.group && <span className="prov-chip">分组：{item.group}</span>}
-            <span className="prov-chip" title={effectiveWs}>
-              📁 工作区：{folderBasename(effectiveWs)}
-            </span>
-            <span className="prov-chip">投递：{channelLabel(item.output?.channel)}</span>
-          </div>
-          <h1>{displayTitle}</h1>
-          <p className="view-sub">
-            {isMonitor
-              ? monitor!.intent
-              : `${frequencyLabel(schedule!.frequency, schedule!.weekday)} ${schedule!.timeOfDay} · 下次执行：${timeLabel(schedule!.nextAt)}`}
-          </p>
-        </div>
+      {/* 1. Top-most action bar */}
+      <div className="auto-top-bar" role="toolbar" aria-label="任务操作">
+        <button
+          type="button"
+          className={`secondary-btn small ${tab === "settings" ? "is-active" : ""}`}
+          aria-pressed={tab === "settings"}
+          onClick={() => switchTab(tab === "settings" ? "results" : "settings")}
+        >
+          {tab === "settings" ? "← 返回结果" : "任务配置"}
+        </button>
+        <button
+          type="button"
+          className="secondary-btn small"
+          onClick={() => onStartTaskChat(item.id, displayTitle, item.workspaceDir)}
+          title="在当前任务工作区内开启一段新会话"
+        >
+          在任务内新会话
+        </button>
+        <button
+          type="button"
+          className={`auto-toggle-btn small ${item.enabled ? "is-pause" : "is-start"}`}
+          disabled={busy}
+          onClick={() => void handleToggleEnabled()}
+        >
+          {item.enabled ? "暂停" : "开始"}
+        </button>
+        <button
+          type="button"
+          className="secondary-btn small"
+          disabled={busy}
+          onClick={() => void handleClone()}
+          title="复制当前任务配置，新任务默认处于已停止状态"
+        >
+          克隆任务
+        </button>
+        <button
+          type="button"
+          className="secondary-btn small"
+          disabled={busy}
+          onClick={handleExportResults}
+        >
+          导出结果
+        </button>
+        <button
+          type="button"
+          className="auto-delete-btn small"
+          disabled={busy}
+          onClick={() => void handleDelete()}
+        >
+          删除任务
+        </button>
+      </div>
 
-        <div className="view-actions">
-          <button
-            type="button"
-            className="primary-btn small"
-            onClick={() => onStartTaskChat(item.id, displayTitle, item.workspaceDir)}
-            title="新建一段自动继承该任务工作区的对话"
-          >
-            💬 在此任务工作区对话
-          </button>
-          <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleRunNow()}>
-            ▶ 立即执行
-          </button>
-          <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleToggleEnabled()}>
-            {item.enabled ? "暂停" : "启用"}
-          </button>
-          {monitor && (
-            <>
-              <button type="button" className="ghost-btn small" disabled={busy} onClick={() => void handleClone()}>
-                克隆
-              </button>
+      {/* 2. Task title + single status capsule (+ collapsible 100-char description on results view only) */}
+      <header className="auto-desc-block">
+        <div className="auto-title-row">
+          <h1>{displayTitle}</h1>
+          <span className={`auto-state-pill ${item.enabled ? "is-running" : "is-stopped"}`}>
+            {item.enabled ? "进行中" : "已停止"}
+          </span>
+        </div>
+        {tab !== "settings" && (
+          <p className="auto-desc-copy">
+            <span>{visibleDescription}</span>
+            {isLongDesc && (
               <button
                 type="button"
-                className="ghost-btn small"
-                onClick={() =>
-                  void downloadFile(
-                    `/api/monitors/${encodeURIComponent(monitor.id)}/export`,
-                    `${monitor.name}.json`,
-                  )
-                }
+                className="auto-desc-expand"
+                aria-expanded={descExpanded}
+                onClick={() => setDescExpanded((prev) => !prev)}
               >
-                导出
+                {descExpanded ? "收起" : "展开"}
               </button>
-            </>
-          )}
-          <button type="button" className="ghost-btn small danger" disabled={busy} onClick={() => void handleDelete()}>
-            删除
-          </button>
-        </div>
+            )}
+          </p>
+        )}
       </header>
 
       {notice && <div className={`banner ${notice.error ? "error" : ""}`}>{notice.text}</div>}
 
-      <div className="result-status-bar auto-subtabs" role="tablist">
-        <button
-          type="button"
-          className={`filter-chip ${tab === "results" ? "active" : ""}`}
-          onClick={() => switchTab("results")}
-        >
-          处理结果 <span>{scopedTasks.length}</span>
-        </button>
-        {isMonitor && (
+      {tab !== "settings" && isMonitor && (
+        <div className="result-status-bar auto-subtabs" role="tablist">
+          <button
+            type="button"
+            className={`filter-chip ${tab === "results" ? "active" : ""}`}
+            onClick={() => switchTab("results")}
+          >
+            处理结果 <span>{scopedTasks.length}</span>
+          </button>
           <button
             type="button"
             className={`filter-chip ${tab === "inbox" ? "active" : ""}`}
@@ -425,15 +560,8 @@ export function AutomationWorkspace({
           >
             收件箱
           </button>
-        )}
-        <button
-          type="button"
-          className={`filter-chip ${tab === "settings" ? "active" : ""}`}
-          onClick={() => switchTab("settings")}
-        >
-          任务设置
-        </button>
-      </div>
+        </div>
+      )}
 
       {tab === "results" && (
         <>
@@ -577,84 +705,177 @@ export function AutomationWorkspace({
 
       {tab === "settings" && (
         <div className="auto-settings-panel">
-          <div className="auto-form-grid">
-            <label className="field">
-              <span>任务名称</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} />
+          <div className="auto-config-row">
+            <label className="auto-config-label" htmlFor="auto-cfg-name">
+              任务名称
             </label>
-            <label className="field">
-              <span>分组</span>
-              <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="未分组" />
-            </label>
+            <div className="auto-config-value">
+              <input
+                id="auto-cfg-name"
+                className="auto-clean-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
           </div>
 
-          <div className="field">
-            <span>任务专属本地工作区目录</span>
-            <WorkspacePickerBar
-              value={workspaceDir}
-              defaultWorkspace={defaultWorkspace}
-              recentWorkspaces={recentWorkspaces}
-              onChange={setWorkspaceDir}
-            />
+          <div className="auto-config-row">
+            <span className="auto-config-label">工作目录</span>
+            <div className="auto-config-value">
+              <WorkspacePickerBar
+                value={workspaceDir}
+                defaultWorkspace={defaultWorkspace}
+                recentWorkspaces={recentWorkspaces}
+                onChange={setWorkspaceDir}
+              />
+            </div>
+          </div>
+
+          <div className="auto-config-row">
+            <label className="auto-config-label" htmlFor="auto-cfg-content">
+              任务内容
+            </label>
+            <div className="auto-config-value">
+              {monitor ? (
+                <textarea
+                  id="auto-cfg-content"
+                  className="auto-clean-textarea"
+                  rows={4}
+                  value={intent}
+                  onChange={(e) => setIntent(e.target.value)}
+                />
+              ) : (
+                <textarea
+                  id="auto-cfg-content"
+                  className="auto-clean-textarea"
+                  rows={4}
+                  value={instruction}
+                  onChange={(e) => setInstruction(e.target.value)}
+                />
+              )}
+            </div>
           </div>
 
           {monitor ? (
             <>
-              <div className="field">
-                <span>绑定的信息源（{sourceIds.length}）</span>
-                <div className="auto-source-pills">
-                  {sources.map((src) => (
-                    <button
-                      key={src.id}
-                      type="button"
-                      className={`filter-chip ${sourceIds.includes(src.id) ? "active" : ""}`}
-                      onClick={() =>
-                        setSourceIds((prev) =>
-                          prev.includes(src.id) ? prev.filter((x) => x !== src.id) : [...prev, src.id],
-                        )
-                      }
-                    >
-                      {sourceIds.includes(src.id) ? "✓ " : ""}
-                      {src.name}
-                    </button>
-                  ))}
+              <div className="auto-config-row">
+                <span className="auto-config-label">处理节奏</span>
+                <div className="auto-config-value">
+                  <div className="auto-seg-group" role="radiogroup" aria-label="处理节奏">
+                    {(
+                      [
+                        ["immediate", "实时响应"],
+                        ["rate_limited", "触发响应"],
+                        ["continuous", "智能合并"],
+                      ] as Array<[VolumeMode, string]>
+                    ).map(([modeKey, modeLabel]) => (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        role="radio"
+                        aria-checked={volumeMode === modeKey}
+                        className={`auto-seg-btn ${volumeMode === modeKey ? "is-active" : ""}`}
+                        onClick={() => setVolumeMode(modeKey)}
+                      >
+                        {modeLabel}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              <label className="field">
-                <span>筛选与总结标准（Intent）</span>
-                <textarea rows={5} value={intent} onChange={(e) => setIntent(e.target.value)} />
-              </label>
-
-              <label className="field">
-                <span>处理节奏</span>
-                <select value={volumeMode} onChange={(e) => setVolumeMode(e.target.value as VolumeMode)}>
-                  <option value="continuous">智能聚合（每 15 分钟批量挑选）</option>
-                  <option value="immediate">实时响应（逐条立即执行）</option>
-                  <option value="rate_limited">低频节流（每小时一批）</option>
-                </select>
-              </label>
+              {volumeMode === "rate_limited" && (
+                <div className="auto-config-row">
+                  <span className="auto-config-label">触发频率</span>
+                  <div className="auto-config-value auto-freq-line">
+                    <span className="auto-freq-prefix">每</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={freqUnit === "hours" ? 168 : 10_080}
+                      className="auto-freq-input"
+                      aria-label="触发频率数值"
+                      value={freqAmount}
+                      onChange={(e) => setFreqAmount(Math.max(1, Number(e.target.value) || 1))}
+                    />
+                    <select
+                      className="auto-freq-unit"
+                      aria-label="触发频率单位"
+                      value={freqUnit}
+                      onChange={(e) => setFreqUnit(e.target.value as "minutes" | "hours")}
+                    >
+                      <option value="minutes">分钟</option>
+                      <option value="hours">小时</option>
+                    </select>
+                    <div className="auto-freq-presets" aria-label="常用频率">
+                      {[
+                        { label: "5 分钟", amount: 5, unit: "minutes" as const },
+                        { label: "15 分钟", amount: 15, unit: "minutes" as const },
+                        { label: "30 分钟", amount: 30, unit: "minutes" as const },
+                        { label: "1 小时", amount: 1, unit: "hours" as const },
+                        { label: "6 小时", amount: 6, unit: "hours" as const },
+                      ].map((preset) => {
+                        const active = freqAmount === preset.amount && freqUnit === preset.unit;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className={`auto-freq-chip ${active ? "is-active" : ""}`}
+                            onClick={() => {
+                              setFreqAmount(preset.amount);
+                              setFreqUnit(preset.unit);
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>
-              <div className="auto-form-grid">
-                <label className="field">
-                  <span>执行频率</span>
-                  <select value={frequency} onChange={(e) => setFrequency(e.target.value as ScheduleFrequency)}>
-                    <option value="daily">每天</option>
-                    <option value="weekdays">工作日</option>
-                    <option value="weekly">每周</option>
-                    <option value="once">单次</option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>执行时间</span>
-                  <input type="time" value={timeOfDay} onChange={(e) => setTimeOfDay(e.target.value)} />
-                </label>
-                {frequency === "weekly" && (
-                  <label className="field">
-                    <span>星期</span>
-                    <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+              <div className="auto-config-row">
+                <span className="auto-config-label">处理节奏</span>
+                <div className="auto-config-value">
+                  <div className="auto-seg-group" role="radiogroup" aria-label="执行频率">
+                    {(
+                      [
+                        ["daily", "每天"],
+                        ["weekdays", "工作日"],
+                        ["weekly", "每周"],
+                        ["once", "单次"],
+                      ] as Array<[ScheduleFrequency, string]>
+                    ).map(([freqKey, freqLabel]) => (
+                      <button
+                        key={freqKey}
+                        type="button"
+                        role="radio"
+                        aria-checked={frequency === freqKey}
+                        className={`auto-seg-btn ${frequency === freqKey ? "is-active" : ""}`}
+                        onClick={() => setFrequency(freqKey)}
+                      >
+                        {freqLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {frequency === "weekly" && (
+                <div className="auto-config-row">
+                  <label className="auto-config-label" htmlFor="auto-cfg-weekday">
+                    执行星期
+                  </label>
+                  <div className="auto-config-value">
+                    <select
+                      id="auto-cfg-weekday"
+                      className="auto-clean-select"
+                      value={weekday}
+                      onChange={(e) => setWeekday(Number(e.target.value))}
+                    >
                       <option value={1}>周一</option>
                       <option value={2}>周二</option>
                       <option value={3}>周三</option>
@@ -663,128 +884,152 @@ export function AutomationWorkspace({
                       <option value={6}>周六</option>
                       <option value={0}>周日</option>
                     </select>
-                  </label>
-                )}
+                  </div>
+                </div>
+              )}
+
+              <div className="auto-config-row">
+                <label className="auto-config-label" htmlFor="auto-cfg-time">
+                  执行时间
+                </label>
+                <div className="auto-config-value">
+                  <input
+                    id="auto-cfg-time"
+                    type="time"
+                    className="auto-clean-time"
+                    value={timeOfDay}
+                    onChange={(e) => setTimeOfDay(e.target.value)}
+                  />
+                </div>
               </div>
-              <label className="field">
-                <span>定时执行指令</span>
-                <textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} />
-              </label>
             </>
           )}
 
-          <div className="auto-form-grid">
-            <label className="field">
-              <span>投递通道</span>
-              <select value={channel} onChange={(e) => setChannel(e.target.value)}>
-                {CHANNEL_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>外发策略</span>
-              <select
-                value={notifyMode}
-                onChange={(e) => setNotifyMode(e.target.value as "always" | "approval")}
-              >
-                <option value="always">直接投递</option>
-                <option value="approval">先进入待审批队列</option>
-              </select>
-            </label>
+          <div className="auto-config-row">
+            <span className="auto-config-label">信息源</span>
+            <div className="auto-config-value auto-config-readonly">
+              {formatSourcesReadonly(monitor?.sourceIds)}
+            </div>
           </div>
 
-          {channel === "feishu" && (
-            <label className="field">
-              <span>飞书目标群 / 会话</span>
-              {feishuChats.length > 0 ? (
-                <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
-                  <option value="">使用飞书插件默认会话</option>
-                  {feishuChats.map((c) => (
-                    <option key={c.chatId} value={c.chatId}>
-                      {c.name} ({c.chatId})
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="留空使用默认会话" />
-              )}
-            </label>
-          )}
-          {channel === "webhook" && (
-            <label className="field">
-              <span>Webhook URL</span>
-              <input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
-            </label>
-          )}
-          {!["local", "feishu", "webhook"].includes(channel) && (
-            <label className="field">
-              <span>目标会话 ID（可选）</span>
-              <input value={target} onChange={(e) => setTarget(e.target.value)} />
-            </label>
-          )}
+          <div className="auto-config-row">
+            <span className="auto-config-label">关联工具</span>
+            <div className="auto-config-value auto-config-readonly">
+              {formatToolsReadonly(monitor?.tools ?? schedule?.tools)}
+            </div>
+          </div>
 
-          {availableTools.length > 0 && (
-            <div className="field">
-              <span>授权额外插件工具（已选 {tools.length}）</span>
-              <div className="auto-source-pills">
-                {availableTools.slice(0, 32).map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    className={`filter-chip ${tools.includes(t.name) ? "active" : ""}`}
-                    onClick={() =>
-                      setTools((prev) =>
-                        prev.includes(t.name) ? prev.filter((x) => x !== t.name) : [...prev, t.name],
-                      )
-                    }
-                  >
-                    {tools.includes(t.name) ? "✓ " : ""}
-                    {t.label}
-                  </button>
-                ))}
+          <div className="auto-config-row">
+            <span className="auto-config-label">通知方式</span>
+            <div className="auto-config-value auto-config-readonly">
+              {formatDeliveryChannelReadonly(monitor?.output ?? schedule?.output)}
+            </div>
+          </div>
+
+          <div className="auto-config-row">
+            <span className="auto-config-label">外发策略</span>
+            <div className="auto-config-value">
+              <div className="auto-seg-group" role="radiogroup" aria-label="外发策略">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={notifyMode === "always"}
+                  className={`auto-seg-btn ${notifyMode === "always" ? "is-active" : ""}`}
+                  onClick={() => setNotifyMode("always")}
+                >
+                  直接投递
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={notifyMode === "approval"}
+                  className={`auto-seg-btn ${notifyMode === "approval" ? "is-active" : ""}`}
+                  onClick={() => setNotifyMode("approval")}
+                >
+                  审批后投递
+                </button>
               </div>
             </div>
-          )}
+          </div>
 
           <div className="auto-settings-actions">
             <button type="button" className="primary-btn" disabled={busy} onClick={() => void handleSaveSettings()}>
-              {busy ? "保存中…" : "保存任务设置"}
+              {busy ? "保存中…" : "保存任务配置"}
             </button>
           </div>
 
-          {monitor && history.length > 0 && (
+          {history.length > 0 && (
             <section className="auto-history-block">
-              <h3>判断标准历史版本（{history.length}）</h3>
+              <h3>历史配置版本</h3>
               <div className="auto-history-list">
-                {history.slice(0, 8).map((entry) => (
-                  <div key={entry.id} className="auto-history-item">
-                    <div>
-                      <small>{timeLabel(entry.createdAt)} · 来源：{entry.source}</small>
-                      <p>{entry.intent}</p>
+                {history.slice(0, 12).map((entry) => {
+                  const isExpanded = expandedHistoryId === entry.id;
+                  const sourceText = HISTORY_SOURCE_LABEL[entry.source] ?? entry.source;
+                  return (
+                    <div key={entry.id} className="auto-history-item">
+                      <div className="auto-history-head">
+                        <div className="auto-history-summary">
+                          <span className="auto-history-meta">
+                            {timeLabel(entry.createdAt)} · {sourceText}
+                          </span>
+                          <p className="auto-history-preview">{entry.intent}</p>
+                        </div>
+                        <div className="auto-history-actions">
+                          <button
+                            type="button"
+                            className="secondary-btn small"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedHistoryId((prev) => (prev === entry.id ? null : entry.id))
+                            }
+                          >
+                            {isExpanded ? "收起详细配置" : "查看详细配置"}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn small"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                const restored = await restoreAutomationHistory(item.id, entry.id);
+                                if (restored.monitor) {
+                                  const nextInt = splitIntervalMinutes(restored.monitor.volume.minIntervalMinutes);
+                                  setName(restored.monitor.name);
+                                  setWorkspaceDir(restored.monitor.workspaceDir ?? defaultWorkspace);
+                                  setIntent(restored.monitor.intent);
+                                  setVolumeMode(restored.monitor.volume.mode);
+                                  setFreqAmount(nextInt.amount);
+                                  setFreqUnit(nextInt.unit);
+                                  setNotifyMode(restored.monitor.output?.notify ?? "always");
+                                } else if (restored.schedule) {
+                                  setName(restored.schedule.name ?? restored.schedule.instruction.slice(0, 36));
+                                  setWorkspaceDir(restored.schedule.workspaceDir ?? defaultWorkspace);
+                                  setInstruction(restored.schedule.instruction);
+                                  setFrequency(restored.schedule.frequency);
+                                  setTimeOfDay(restored.schedule.timeOfDay);
+                                  setWeekday(restored.schedule.weekday ?? 1);
+                                  setNotifyMode(restored.schedule.output?.notify ?? "always");
+                                }
+                                await onChanged();
+                                const nextHistory = await getAutomationHistory(item.id).catch(() => history);
+                                setHistory(nextHistory);
+                                flash("已恢复到该历史配置版本");
+                              } catch (err) {
+                                flash(err instanceof Error ? err.message : "恢复失败", true);
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            恢复此版本
+                          </button>
+                        </div>
+                      </div>
+                      {isExpanded && renderSnapshotDetails(entry)}
                     </div>
-                    <button
-                      type="button"
-                      className="secondary-btn small"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          const restored = await restoreIntent(monitor.id, entry.id);
-                          setIntent(restored.intent);
-                          await onChanged();
-                          flash("已回滚到该历史版本");
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      恢复此版本
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}

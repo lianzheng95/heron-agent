@@ -75,7 +75,7 @@ export const PROVIDERS: ProviderInfo[] = [
   },
   {
     id: "doubao",
-    label: "字节豆包 (火山方舟 Ark)",
+    label: "火山方舟（豆包 / Seedance）",
     env: "ARK_API_KEY",
     baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     models: ["doubao-seed-1-6-250615", "doubao-seed-1-6-thinking-250615", "doubao-1-5-pro-32k-250115", "deepseek-r1-250528"],

@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  activateApiConnection,
   approveAllOutboxMessages,
   createChatSession,
   deleteChatSession,
@@ -24,6 +23,7 @@ import {
   streamChat,
   switchAuthProfile,
   updateAutomation,
+  updateChatSessionApiConnection,
   updateChatSessionWorkspace,
 } from "./api";
 import { AutomationCreatorModal } from "./AutomationCreatorModal";
@@ -33,7 +33,6 @@ import { ChatPanel, nextTurnSuggestion, SLASH_COMMANDS, type BoundAutomation } f
 import { CommandPalette, type CommandItem } from "./CommandPalette";
 import { EvolutionView } from "./EvolutionView";
 import { HeronGlyph } from "./HeronGlyph";
-import { IconAuto, IconMoon, IconPet, IconSun } from "./LineIcons";
 import { InboxWorkspace } from "./InboxWorkspace";
 import { formatVolumePolicy } from "./monitor-config";
 import { NotificationBell } from "./NotificationBell";
@@ -129,8 +128,9 @@ export function App() {
   const [streaming, setStreaming] = useState(false);
   const streamingRef = useRef(false);
 
-  // Per-session workspace state
+  // Per-session workspace & API connection state
   const [pendingWorkspaceDir, setPendingWorkspaceDir] = useState("");
+  const [pendingApiConnectionId, setPendingApiConnectionId] = useState<string | undefined>(undefined);
   const [pendingAutomationId, setPendingAutomationId] = useState<string | undefined>(undefined);
   const [pendingAutomationLabel, setPendingAutomationLabel] = useState<string | undefined>(undefined);
   const [chatExternalDraft, setChatExternalDraft] = useState<{ text: string; nonce: number } | undefined>(undefined);
@@ -212,6 +212,25 @@ export function App() {
     }
   }, [theme]);
 
+  // The desktop shell owns the companion-pet window; mirror its visibility here
+  // so user settings can offer the same show/hide control the title bar used to.
+  const [petVisible, setPetVisible] = useState<boolean>(false);
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve(window.heronDesktop?.getPetVisible?.())
+      .then((visible) => {
+        if (active && typeof visible === "boolean") setPetVisible(visible);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  const togglePetWindow = useCallback((visible: boolean) => {
+    setPetVisible(visible);
+    void window.heronDesktop?.togglePetWindow?.(visible).catch(() => setPetVisible((current) => !current));
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem("heron:sidebar-collapsed", sidebarCollapsed ? "1" : "0");
@@ -227,9 +246,6 @@ export function App() {
     window.addEventListener("heron:check-updates", openUpdates);
     return () => window.removeEventListener("heron:check-updates", openUpdates);
   }, []);
-
-  const cycleTheme = () =>
-    setTheme((current) => (current === "dark" ? "light" : current === "light" ? "system" : "dark"));
 
   const showToast = useCallback((title: string, body: string, isError = false) => {
     setToast({ title, body, error: isError });
@@ -434,6 +450,80 @@ export function App() {
     [bootstrap?.state.chatSessions, chatSessionId],
   );
 
+  const composerModelChoices = useMemo(() => {
+    const conns = bootstrap?.settings.apiConnections ?? [];
+    const providers = bootstrap?.settings.providers ?? [];
+    const configured = conns.filter((c) => c.hasKey);
+    const seenProviders = new Set<string>();
+    const choices: typeof conns = [];
+    for (const conn of configured) {
+      if (seenProviders.has(conn.provider)) continue;
+      seenProviders.add(conn.provider);
+      const pInfo = providers.find((p) => p.id === conn.provider);
+      const models = pInfo?.models?.length ? pInfo.models : [conn.model];
+      for (const modelId of models) {
+        choices.push({
+          id: `${conn.id}::${modelId}`,
+          name: `${conn.providerLabel} · ${modelId}`,
+          provider: conn.provider,
+          providerLabel: conn.providerLabel,
+          model: modelId,
+          hasKey: true,
+          active:
+            conn.id === bootstrap?.settings.activeConnectionId &&
+            modelId === bootstrap?.settings.model,
+        });
+      }
+    }
+    return choices;
+  }, [
+    bootstrap?.settings.apiConnections,
+    bootstrap?.settings.providers,
+    bootstrap?.settings.activeConnectionId,
+    bootstrap?.settings.model,
+  ]);
+
+  const activeSessionConnectionId = useMemo(() => {
+    const resolveSpec = (rawId?: string, rawModel?: string) => {
+      if (!rawId) return undefined;
+      if (composerModelChoices.some((c) => c.id === rawId)) return rawId;
+      if (rawModel) {
+        const withModel = `${rawId}::${rawModel}`;
+        if (composerModelChoices.some((c) => c.id === withModel)) return withModel;
+      }
+      const firstForConn = composerModelChoices.find((c) => c.id.startsWith(`${rawId}::`));
+      return firstForConn?.id;
+    };
+    const defaultOrchestrator =
+      resolveSpec(bootstrap?.settings.activeConnectionId, bootstrap?.settings.model) ??
+      composerModelChoices[0]?.id ??
+      "";
+    if (!chatSessionId) {
+      return resolveSpec(pendingApiConnectionId) ?? defaultOrchestrator;
+    }
+    const fromSession = resolveSpec(activeSessionObj?.apiConnectionId);
+    if (fromSession) return fromSession;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const ctx = messages[i]?.context;
+      const fromNode = resolveSpec(ctx?.apiConnectionId, ctx?.model);
+      if (fromNode) return fromNode;
+    }
+    return defaultOrchestrator;
+  }, [
+    composerModelChoices,
+    bootstrap?.settings.activeConnectionId,
+    bootstrap?.settings.model,
+    chatSessionId,
+    pendingApiConnectionId,
+    activeSessionObj?.apiConnectionId,
+    messages,
+  ]);
+
+  const activeSessionConnection = useMemo(
+    () => composerModelChoices.find((c) => c.id === activeSessionConnectionId),
+    [composerModelChoices, activeSessionConnectionId],
+  );
+
   const activeWorkspaceDir =
     (chatSessionId ? activeSessionObj?.workspaceDir : pendingWorkspaceDir) ||
     pendingWorkspaceDir ||
@@ -514,6 +604,7 @@ export function App() {
       slashOverlayRef.current = false;
       setPendingAutomationId(undefined);
       setPendingAutomationLabel(undefined);
+      setPendingApiConnectionId(undefined);
       chatSessionRef.current = id;
       setChatSessionId(id);
       setView("chat");
@@ -539,6 +630,7 @@ export function App() {
       setChatSessionId(undefined);
       pendingNewChatRef.current = true;
       setPendingWorkspaceDir(opts?.workspaceDir || defaultWorkspace);
+      setPendingApiConnectionId(undefined);
       setPendingAutomationId(opts?.automationId);
       setPendingAutomationLabel(opts?.automationName ? `继承自任务 · ${opts.automationName}` : undefined);
       setMessages([]);
@@ -611,7 +703,7 @@ export function App() {
         await openChat(result.session.id);
         showToast(
           "已从这条消息创建分支",
-          `新对话「${result.session.title}」已打开，原对话内容保持不变`,
+          `新会话「${result.session.title}」已打开，原对话内容保持不变`,
           false,
         );
       } catch (err) {
@@ -622,26 +714,30 @@ export function App() {
   );
 
   /**
-   * Switch the active registered API. Only settings change here: the next chat
-   * turn re-reads them, so the switch lands on the next model call rather than
-   * interrupting an in-flight reply.
+   * Bind an API connection to the current session/next node only (never mutates
+   * global settings or any other conversation).
    */
   const handleSwitchConnection = useCallback(
     async (id: string) => {
-      const connection = bootstrap?.settings.apiConnections?.find((item) => item.id === id);
+      const connection = composerModelChoices.find((item) => item.id === id);
       try {
-        await activateApiConnection(id);
-        await refresh();
+        const currentSessionId = chatSessionRef.current;
+        if (currentSessionId && !pendingNewChatRef.current) {
+          await updateChatSessionApiConnection(currentSessionId, id);
+          await refresh();
+        } else {
+          setPendingApiConnectionId(id);
+        }
         showToast(
-          "已切换 API",
-          `${connection?.name ?? "新连接"} 将在下一轮对话调用模型时生效`,
+          "已切换本会话模型",
+          `当前会话后续消息将使用「${connection?.name ?? "所选模型"}」`,
           false,
         );
       } catch (err) {
-        showToast("切换 API 失败", err instanceof Error ? err.message : String(err), true);
+        showToast("切换模型失败", err instanceof Error ? err.message : String(err), true);
       }
     },
-    [bootstrap?.settings.apiConnections, refresh, showToast],
+    [composerModelChoices, refresh, showToast],
   );
 
   const openAutomation = (id: string, tab: AutomationTab = "settings", eventId?: string) => {
@@ -665,6 +761,12 @@ export function App() {
     setOpsInitialTab(tab);
     setView("ops");
   };
+
+  // Close the right-hand task result drawer automatically whenever the user
+  // switches views (e.g. entering user settings) or navigates to another task/chat.
+  useEffect(() => {
+    setDrawerTaskId(null);
+  }, [view, activeAutomationId, chatSessionId, activeWorkbenchId, briefingPeriod, officeApp]);
 
   // 5. Bidirectional URL Hash Routing
   useHashRoute(
@@ -698,6 +800,7 @@ export function App() {
     chatSessionRef.current = undefined;
     pendingNewChatRef.current = true;
     setChatSessionId(undefined);
+    setPendingApiConnectionId(undefined);
     setMessages([]);
     setBootstrap(null);
     wizardAutoOpenedRef.current = false;
@@ -790,6 +893,7 @@ export function App() {
     // 主窗口聊天中的表扬/批评词会跨窗口推送到桌宠窗口播放 praise / scold 场景。
     notifyPetChatSentiment(text);
     slashOverlayRef.current = false;
+    const turnConnectionId = activeSessionConnectionId || undefined;
     const isBrandNewSession = Boolean(pendingNewChatRef.current || !chatSessionRef.current);
     if (isBrandNewSession) {
       pendingNewChatRef.current = false;
@@ -797,9 +901,11 @@ export function App() {
         const session = await createChatSession({
           workspaceDir: activeWorkspaceDir || undefined,
           automationId: pendingAutomationId,
+          apiConnectionId: turnConnectionId,
         });
         chatSessionRef.current = session.id;
         setChatSessionId(session.id);
+        setPendingApiConnectionId(undefined);
       } catch {
         // server creates session automatically if needed
       }
@@ -921,6 +1027,7 @@ export function App() {
         {
           workspaceDir: isBrandNewSession ? activeWorkspaceDir || undefined : undefined,
           references,
+          apiConnectionId: turnConnectionId,
         },
       );
     } catch (err) {
@@ -1092,7 +1199,7 @@ export function App() {
       key="setup-wizard"
       registration={needsRegistration || creatingNewUser}
       canCancel={!needsRegistration}
-      initialStep={needsRegistration ? 1 : creatingNewUser ? 2 : wizardStartStep}
+      initialStep={needsRegistration || creatingNewUser ? 1 : wizardStartStep}
       bootstrap={bootstrap}
       currentUser={user}
       userDir={userDir}
@@ -1167,17 +1274,6 @@ export function App() {
   const pendingApprovals = bootstrap.system?.outbox.pendingApproval ?? 0;
   const unreadNotifs = bootstrap.system?.outbox.unread ?? 0;
 
-  // Honest Topbar status label
-  const statusPillText = bootstrap.settings.paused
-    ? "已全局暂停"
-    : !isModelReady
-        ? "待配置模型"
-        : queueCount > 0
-          ? `执行中 · ${queueCount}`
-          : activeAutomationsCount > 0
-            ? `常驻运行 · ${activeAutomationsCount}`
-            : "空闲待命";
-
   const activeMonitor = bootstrap.state.monitors.find((m) => m.id === activeAutomationId);
   const activeSchedule = bootstrap.state.schedules.find((s) => s.id === activeAutomationId);
   const drawerFallbackTask = drawerTaskId ? tasks.find((t) => t.id === drawerTaskId) : undefined;
@@ -1192,29 +1288,20 @@ export function App() {
         onNewChat={() => newChat()}
         onNewTask={() => setCreatorOpen(true)}
         onOpenAbout={() => setAboutOpen(true)}
+        center={
+          <input
+            className="topbar-search"
+            value={searchQuery}
+            onChange={(event) => {
+              const val = event.target.value;
+              setSearchQuery(val);
+              if (val.trim()) setView("search");
+            }}
+            placeholder="搜索"
+            aria-label="搜索"
+          />
+        }
       >
-        <button
-          type="button"
-          className={`topbar-status-pill ${activeAutomationsCount > 0 && isModelReady && !bootstrap.settings.paused ? "active" : ""}`}
-          onClick={() => (isModelReady ? openOps("overview") : setView("settings"))}
-          title="点击查看实时调度状态或模型设置"
-        >
-          <span className="topbar-status-dot" aria-hidden="true" />
-          <span>{statusPillText}</span>
-        </button>
-
-        <input
-          className="topbar-search"
-          value={searchQuery}
-          onChange={(event) => {
-            const val = event.target.value;
-            setSearchQuery(val);
-            if (val.trim()) setView("search");
-          }}
-          placeholder="搜索对话、任务与文档"
-          aria-label="全局搜索"
-        />
-
         <NotificationBell
           unreadHint={unreadNotifs}
           pendingApprovalHint={pendingApprovals}
@@ -1222,38 +1309,6 @@ export function App() {
           onOpenApprovals={() => openOps("approvals")}
           onChanged={() => void refresh()}
         />
-
-        {window.heronDesktop?.togglePetWindow ? (
-          <button
-            type="button"
-            className="topbar-cmdk titlebar-pet-btn"
-            onClick={() => void window.heronDesktop?.togglePetWindow?.()}
-            title="呼出或隐藏桌面陪伴宠物（共用本机后台服务与用户画像）"
-          >
-            <IconPet size={15} />
-            <span>桌宠</span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          className="topbar-cmdk titlebar-cmdk-btn"
-          onClick={() => setCmdkOpen(true)}
-          title="快捷跳转与命令面板 (Ctrl+K)"
-        >
-          <span>快捷面板</span>
-          <kbd>⌘K</kbd>
-        </button>
-
-        <button
-          type="button"
-          className="topbar-theme-btn"
-          onClick={cycleTheme}
-          title="切换浅色 / 深色 / 自动主题"
-        >
-          {theme === "dark" ? <IconMoon size={15} /> : theme === "light" ? <IconSun size={15} /> : <IconAuto size={15} />}
-          <span>{theme === "dark" ? "深色" : theme === "light" ? "浅色" : "自动"}</span>
-        </button>
       </TitleBar>
 
       <div className="app-body">
@@ -1299,7 +1354,7 @@ export function App() {
           }}
           onNewChat={() => newChat()}
           onPinChat={(id, pinned) => void pinChatSession(id, pinned).then(() => refresh())}
-          onSelectAutomation={(id) => void openAutomationChat(id)}
+          onSelectAutomation={(id) => openAutomation(id, "results")}
           onSelectBriefing={(period) => {
             setBriefingPeriod(period);
             setView("briefing");
@@ -1386,10 +1441,10 @@ export function App() {
                 onOpenTask={(taskId) => setDrawerTaskId(taskId)}
                 onToggleBookmark={(msg) => void handleToggleMessageBookmark(msg)}
                 onForkMessage={(msg) => void handleForkMessage(msg)}
-                apiConnections={bootstrap.settings.apiConnections ?? []}
-                activeConnectionId={bootstrap.settings.activeConnectionId ?? ""}
+                apiConnections={composerModelChoices}
+                activeConnectionId={activeSessionConnectionId}
                 onSwitchConnection={handleSwitchConnection}
-        onManageConnections={() => setView("settings")}
+                onManageConnections={() => setView("settings")}
                 forkLineage={
                   activeSessionObj?.forkedFromTitle
                     ? { title: activeSessionObj.forkedFromTitle, at: activeSessionObj.forkedAt }
@@ -1401,12 +1456,20 @@ export function App() {
                 externalDraft={chatExternalDraft}
                 home={{
                   user: user ?? "default",
+                  ownerName: bootstrap.settings.owner?.name,
                   workspace: activeWorkspaceDir,
+                  defaultWorkspace,
                   providerLabel: bootstrap.settings.providerLabel,
                   model: bootstrap.settings.model,
                   runningTasks: queueCount,
                   activeMonitors: activeAutomationsCount,
                   sources: bootstrap.state.sources.length,
+                  profileHints: bootstrap.settings.profileHints,
+                  recentActivities: bootstrap.settings.recentActivities,
+                  monitors: bootstrap.state.monitors,
+                  schedules: bootstrap.state.schedules,
+                  workbenches,
+                  chatSessions: bootstrap.state.chatSessions,
                   recent: [...tasks]
                     .filter((t) => t.status === "done" || t.status === "cancelled")
                     .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
@@ -1445,6 +1508,7 @@ export function App() {
               chatSessions={bootstrap.state.chatSessions}
               onTabChange={setTasksHubTab}
               onNewAutomation={() => setCreatorOpen(true)}
+              onOpenTask={(id) => openAutomation(id, "results")}
               onOpenConfig={(id) => openAutomation(id, "settings")}
               onOpenChat={(id) => void openChat(id)}
               onOpenBriefing={(period) => {
@@ -1625,12 +1689,17 @@ export function App() {
               embedded
               bootstrap={bootstrap}
               username={user ?? ""}
+              userDir={userDir ?? undefined}
               onClose={() => setView("chat")}
               onOpenEvolutionMemory={() => setView("evolution")}
               onOpenWelcomeWizard={() => {
                 setWizardStartStep(1);
                 setWizardOpen(true);
               }}
+              theme={theme}
+              onThemeChange={setTheme}
+              petVisible={petVisible}
+              onTogglePet={window.heronDesktop?.togglePetWindow ? togglePetWindow : undefined}
               refresh={() => void refresh()}
             />
           )}
@@ -1642,9 +1711,8 @@ export function App() {
               workspaceRoot={workspaceRoot}
               onSwitch={handleSwitchProfile}
               onCreate={() => {
-                // A second/third user only needs steps 2→5; never replay 认识 Heron.
                 setCreatingNewUser(true);
-                setWizardStartStep(2);
+                setWizardStartStep(1);
                 setWizardOpen(true);
               }}
               onDelete={handleDeleteUser}
@@ -1693,12 +1761,30 @@ export function App() {
               ${(bootstrap.system?.runs.costLastHourUsd ?? 0).toFixed(4)} / 小时
             </div>
             <div className="status-right">
-              {isModelReady
-                ? `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`
-                : "未配置模型"}
+              {view === "chat" && activeSessionConnection
+                ? `${activeSessionConnection.providerLabel} · ${activeSessionConnection.model}`
+                : isModelReady
+                  ? `${bootstrap.settings.providerLabel} · ${bootstrap.settings.model}`
+                  : "未配置模型"}
             </div>
           </footer>
         </div>
+
+        <TaskDetailDrawer
+          taskId={drawerTaskId}
+          fallbackTask={drawerFallbackTask}
+          monitors={bootstrap.state.monitors}
+          schedules={bootstrap.state.schedules}
+          chatSessions={bootstrap.state.chatSessions}
+          workbenches={workbenches}
+          onClose={() => setDrawerTaskId(null)}
+          onSelectTask={(id) => setDrawerTaskId(id)}
+          onDiscuss={discussTask}
+          onOpenAutomation={(id) => openAutomation(id, "results")}
+          onOpenChat={(id) => void openChat(id)}
+          onOpenInbox={openInboxFor}
+          onChanged={() => void refresh()}
+        />
       </div>
 
       {toast && (
@@ -1719,26 +1805,10 @@ export function App() {
           defaultWorkspace={defaultWorkspace}
           recentWorkspaces={bootstrap.settings.recentWorkspaces}
           onClose={() => setCreatorOpen(false)}
-          onCreated={(id) => void openAutomationChat(id)}
+          onCreated={(id) => openAutomation(id, "results")}
           onChanged={refresh}
         />
       )}
-
-      <TaskDetailDrawer
-        taskId={drawerTaskId}
-        fallbackTask={drawerFallbackTask}
-        monitors={bootstrap.state.monitors}
-        schedules={bootstrap.state.schedules}
-        chatSessions={bootstrap.state.chatSessions}
-        workbenches={workbenches}
-        onClose={() => setDrawerTaskId(null)}
-        onSelectTask={(id) => setDrawerTaskId(id)}
-        onDiscuss={discussTask}
-        onOpenAutomation={(id) => openAutomation(id, "results")}
-        onOpenChat={(id) => void openChat(id)}
-        onOpenInbox={openInboxFor}
-        onChanged={() => void refresh()}
-      />
 
       <CommandPalette
         open={cmdkOpen}

@@ -23,6 +23,7 @@ export interface TasksWorkspaceProps {
   chatSessions: ChatSession[];
   onTabChange?: (tab: TasksHubTab) => void;
   onNewAutomation: () => void;
+  onOpenTask?: (automationId: string) => void;
   onOpenConfig: (automationId: string) => void;
   onOpenChat: (chatId: string) => void;
   onOpenBriefing: (period: "day" | "week") => void;
@@ -38,6 +39,7 @@ export function TasksWorkspace({
   chatSessions,
   onTabChange,
   onNewAutomation,
+  onOpenTask,
   onOpenConfig,
   onOpenChat,
   onOpenBriefing,
@@ -99,7 +101,6 @@ export function TasksWorkspace({
         kind: "monitor" as const,
         name: m.name,
         enabled: m.enabled,
-        group: m.group || "",
         description: m.intent,
         meta: m.sourceIds.map((sid) => sourceMap.get(sid) ?? sid).join(" · ") || "持续监听",
         originChatSessionId: m.originChatSessionId,
@@ -111,7 +112,6 @@ export function TasksWorkspace({
         kind: "schedule" as const,
         name: s.name || s.instruction.slice(0, 32),
         enabled: s.enabled,
-        group: s.group || "",
         description: s.instruction,
         meta: `${frequencyLabel(s.frequency, s.weekday)} ${s.timeOfDay}`,
         originChatSessionId: s.originChatSessionId,
@@ -307,7 +307,6 @@ export function TasksWorkspace({
                           {entry.kind === "monitor" ? "📡 持续盯盘" : "⏱ 定时计划"}
                         </span>
                         <strong className="task-entry-title">{entry.name}</strong>
-                        {entry.group && <span className="task-entry-tag">{entry.group}</span>}
                         <span className={`thread-status ${entry.enabled ? "done" : "cancelled"}`}>
                           {entry.enabled ? "运行中" : "已暂停"}
                         </span>
@@ -331,10 +330,10 @@ export function TasksWorkspace({
                         type="button"
                         className="primary-btn small"
                         disabled={isBusy}
-                        onClick={() => void handleOpenResultChat(entry.id)}
-                        title="在关联对话中查看该任务的全部执行结果"
+                        onClick={() => (onOpenTask ? onOpenTask(entry.id) : void handleOpenResultChat(entry.id))}
+                        title="直接进入该任务的详情与处理结果页面"
                       >
-                        💬 {linkedChat ? "进入关联对话" : "启动结果对话"}
+                        打开任务
                       </button>
                       <button
                         type="button"

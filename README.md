@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.3-0f766e?style=flat-square" alt="v1.0.3" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.4-0f766e?style=flat-square" alt="v1.0.4" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**当前版本 v1.0.3**（v1.0.0 是第一个正式发布版本）。
+**当前版本 v1.0.4**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -43,7 +43,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 
 - **对话编排 + 独立 Worker**：对话实时响应；监控、定时、一次性任务交给隔离的短生命周期 Worker 执行，带步数 / 费用 / 时长预算。
 - **可靠调度**：统一收件箱去重、持久化定时器（抖动 + 指数退避）、租约自动恢复、每日花费上限、静音时段。
-- **多 API 与 Fork**：可注册多个「服务商 + 模型 + 凭据」并随时切换（下一轮生效）；任意对话位置可 Fork 成新分支继续。
+- **多模型路由、按节点绑定与 Fork**：按服务商配置 API Key 即可解锁该服务商旗下全部模型；支持区分配置**默认编排模型**与**默认执行模型**，并在会话内按会话/消息节点独立切换模型；任意消息位置可 Fork 成新分支并继承该节点模型。
 - **全链路溯源**：对话 → 任务 → 收件箱 → 处理结果 → 日报/周报 → 收藏，全程带来源标签，界面一键回溯。
 
 ### 信息源与工具（59 个插件 · 218 个工具）
@@ -82,7 +82,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 ### 桌宠
 
 - **50 个场景动画**：50 个 Seedance 透明视频场景（24fps，含 10 个由第一代逐帧升级），覆盖 Agent 状态、鼠标交互、闲时生活、节日天气。
-- 与真实状态联动（思考 / 回复 / 工作 / 订票 / 夜间守夜），支持悬停、点击、拖拽、双击、右键、表扬与批评。
+- 与真实状态联动（思考 / 回复 / 工作 / 订票 / 夜间守夜），支持悬停、点击、拖拽、双击、右键、表扬与批评；支持上传自定义形象并结合视频生成模型 API 一键生成专属桌宠动画。
 - 生成资产体积较大不入库，克隆后按 [桌宠动画文档](docs/pet-animations.md) 本地生成；缺失时自动回退静态立绘。
 
 ### 桌面端
@@ -177,11 +177,12 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.4 发布说明](docs/releases/v1.0.4.md) | 48px 标题栏与框架重做、新人引导、任务与会话重排、单列用户配置与双层模型路由 |
 | [v1.0.3 发布说明](docs/releases/v1.0.3.md) | 透明彩色图标、工作区选择器重做 |
 | [v1.0.2 发布说明](docs/releases/v1.0.2.md) | 图标、更新提速、侧栏与视觉、模型修正 |
 | [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |
-| [更新日志](docs/CHANGELOG.md) | 1.0.1 / 1.0.0 与历史版本变更 |
+| [更新日志](docs/CHANGELOG.md) | 1.0.4 ～ 1.0.0 与历史版本变更 |
 | [架构设计](docs/architecture.md) | 控制面 / 任务面、数据流 |
 | [插件与信息源](docs/sources.md) | 59 个插件、218 个工具清单 |
 | [插件开发](docs/plugins.md) | 自定义插件 SDK |

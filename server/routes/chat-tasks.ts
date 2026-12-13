@@ -295,8 +295,12 @@ export function registerChatTaskRoutes(
   });
 
   app.post("/api/chat/sessions", (req, res) => {
-    const title = typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim().slice(0, 60) : "新对话";
+    const title = typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim().slice(0, 60) : "新会话";
     const automationId = typeof req.body?.automationId === "string" && req.body.automationId.trim() ? req.body.automationId.trim() : undefined;
+    const apiConnectionId =
+      typeof req.body?.apiConnectionId === "string" && req.body.apiConnectionId.trim()
+        ? req.body.apiConnectionId.trim()
+        : undefined;
     let workspaceDir: string | undefined;
     if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
       const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
@@ -304,7 +308,7 @@ export function registerChatTaskRoutes(
       workspaceDir = check.path;
       store.rememberWorkspace(workspaceDir);
     }
-    res.json({ ok: true, session: store.createChatSession(title, { workspaceDir, automationId }) });
+    res.json({ ok: true, session: store.createChatSession(title, { workspaceDir, automationId, apiConnectionId }) });
   });
 
   app.patch("/api/chat/sessions/:id", (req, res) => {
@@ -313,8 +317,9 @@ export function registerChatTaskRoutes(
     const hasPinned = typeof req.body?.pinned === "boolean";
     const hasTitle = typeof req.body?.title === "string";
     const hasWorkspace = typeof req.body?.workspaceDir === "string";
-    if (!hasPinned && !hasTitle && !hasWorkspace) {
-      return fail(res, 400, "bad_request", "需要 pinned、title 或 workspaceDir");
+    const hasApiConnection = req.body?.apiConnectionId === null || typeof req.body?.apiConnectionId === "string";
+    if (!hasPinned && !hasTitle && !hasWorkspace && !hasApiConnection) {
+      return fail(res, 400, "bad_request", "需要 pinned、title、workspaceDir 或 apiConnectionId");
     }
     if (hasTitle && !req.body.title.replace(/\s+/g, " ").trim()) {
       return fail(res, 400, "bad_title", "对话标题不能为空");
@@ -323,6 +328,13 @@ export function registerChatTaskRoutes(
       const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
       if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
       session = store.setChatSessionWorkspace(req.params.id, check.path) ?? session;
+    }
+    if (hasApiConnection) {
+      const rawConn = typeof req.body.apiConnectionId === "string" ? req.body.apiConnectionId.trim() : "";
+      if (rawConn && !store.getApiConnection(rawConn)) {
+        return fail(res, 404, "connection_not_found", "指定的 API 连接不存在");
+      }
+      session = store.setChatSessionApiConnection(req.params.id, rawConn || null) ?? session;
     }
     if (hasPinned) session = store.setChatSessionPinned(req.params.id, req.body.pinned) ?? session;
     if (hasTitle) session = store.renameChatSession(req.params.id, req.body.title) ?? session;
@@ -381,7 +393,7 @@ export function registerChatTaskRoutes(
         const check = validateWorkspaceDir(req.body.workspaceDir, false);
         if (check.ok) wsDir = check.path;
       }
-      session = store.latestChatSession() ?? store.createChatSession("新对话", { workspaceDir: wsDir });
+      session = store.latestChatSession() ?? store.createChatSession("新会话", { workspaceDir: wsDir });
     }
     const userMsg = {
       id: uid("msg"),
@@ -460,9 +472,14 @@ export function registerChatTaskRoutes(
       const sessionId =
         workbenchChat?.sessionId ??
         (typeof req.body?.sessionId === "string" ? req.body.sessionId : undefined);
+      const apiConnectionId =
+        typeof req.body?.apiConnectionId === "string" && req.body.apiConnectionId.trim()
+          ? req.body.apiConnectionId.trim()
+          : undefined;
       await runtime.chat(message, emit, sessionId, workbenchChat?.context, {
         workspaceDir: workspaceOverride,
         references,
+        apiConnectionId,
       });
     } catch (error) {
       emit({ type: "error", message: error instanceof Error ? error.message : String(error) });

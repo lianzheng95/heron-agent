@@ -1,15 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { getPetState, resetPetAvatar, savePetAvatar } from "./api";
-import type { PetAction, PetState } from "./types";
+import {
+  ApiError,
+  generateCustomPetAnimations,
+  getPetAnimationJob,
+  getPetAnimations,
+  getPetState,
+  resetPetAvatar,
+  savePetAvatar,
+} from "./api";
+import PetAnimation, { getPetAnimationScene, usePetAnimationManifest } from "./PetAnimation";
+import type { PetAction, PetAnimationJobState, PetAnimationSceneRecord, PetState } from "./types";
 
-const ACTION_DEMOS: Array<{ id: PetAction; label: string; icon: string }> = [
-  { id: "idle", label: "呼吸待机", icon: "✨" },
-  { id: "greeting", label: "招手问候", icon: "👋" },
-  { id: "working", label: "专注思考", icon: "🧊" },
-  { id: "celebrate", label: "庆祝开心", icon: "🎉" },
-  { id: "care", label: "温暖关怀", icon: "💛" },
-  { id: "observing", label: "捕捉动态", icon: "👀" },
-  { id: "sleeping", label: "抱翅小憩", icon: "💤" },
+/**
+ * Preview pills mapped directly to genuine Seedance 2.5 (24fps VP9-alpha WebM)
+ * scenes in `assets/pet/animations/manifest.json`.
+ */
+const PREVIEW_SCENES: Array<{ id: string; fallbackAction: PetAction; label: string; icon: string }> = [
+  { id: "idle", fallbackAction: "idle", label: "呼吸待机", icon: "✨" },
+  { id: "greeting", fallbackAction: "greeting", label: "招手问候", icon: "👋" },
+  { id: "thinking", fallbackAction: "thinking", label: "专注思考", icon: "💭" },
+  { id: "working", fallbackAction: "working", label: "伏案工作", icon: "⚡" },
+  { id: "monitor", fallbackAction: "monitor", label: "巡检盯盘", icon: "📡" },
+  { id: "celebrate", fallbackAction: "celebrate", label: "庆祝开心", icon: "🎉" },
+  { id: "rest", fallbackAction: "sleeping", label: "小憩休息", icon: "💤" },
 ];
 
 /**
@@ -38,7 +51,6 @@ function processAvatarCutout(
     const imgData = ctx.getImageData(0, 0, w, h);
     const data = imgData.data;
 
-    // Sample average corner background color (ignoring already transparent pixels)
     const corners = [
       [0, 0],
       [w - 1, 0],
@@ -108,7 +120,6 @@ function processAvatarCutout(
         if (y + 1 < h) pushIfBg(x, y + 1);
       }
 
-      // Soft anti-alias feathering on 1px border touching cleared pixels
       for (let y = 1; y < h - 1; y++) {
         for (let x = 1; x < w - 1; x++) {
           const p = y * w + x;
@@ -126,7 +137,6 @@ function processAvatarCutout(
       ctx.putImageData(imgData, 0, 0);
     }
 
-    // Tight crop to opaque bounding box with small breathing margin
     const croppedData = ctx.getImageData(0, 0, w, h).data;
     let minX = w;
     let minY = h;
@@ -163,21 +173,34 @@ function processAvatarCutout(
 
 export function PetAvatarStudio({
   compact = false,
+  singleColumn = false,
+  hasVideoApiKey,
+  onRequireVideoApiKey,
   onSaved,
   onClose,
 }: {
   compact?: boolean;
+  singleColumn?: boolean;
+  /** Whether the user currently has a video-generation API Key configured. */
+  hasVideoApiKey?: boolean;
+  /** Invoked when clicking "一键生成桌宠动画" without any video-generation API Key. */
+  onRequireVideoApiKey?: () => void;
   onSaved?: (next: PetState) => void;
   onClose?: () => void;
 }) {
+  const manifest = usePetAnimationManifest();
   const [pet, setPet] = useState<PetState | null>(null);
   const [name, setName] = useState("Heron");
-  const [previewAction, setPreviewAction] = useState<PetAction>("idle");
+  const [previewSceneId, setPreviewSceneId] = useState<string>("idle");
+  const [recordedScenes, setRecordedScenes] = useState<PetAnimationSceneRecord[]>([]);
+  const [animJob, setAnimJob] = useState<PetAnimationJobState | null>(null);
+  const [serverVideoKeyReady, setServerVideoKeyReady] = useState<boolean>(false);
   const [autoRemoveBg, setAutoRemoveBg] = useState(true);
   const [tolerance, setTolerance] = useState(32);
   const [uploadedImg, setUploadedImg] = useState<HTMLImageElement | null>(null);
   const [cutoutUrl, setCutoutUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -189,6 +212,34 @@ export function PetAvatarStudio({
       })
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    void getPetAnimations()
+      .then((snap) => {
+        setRecordedScenes(snap.scenes ?? []);
+        setAnimJob(snap.job ?? null);
+        setServerVideoKeyReady(Boolean(snap.videoApi?.configured));
+      })
+      .catch(() => undefined);
+  }, [hasVideoApiKey]);
+
+  useEffect(() => {
+    if (animJob?.status !== "running") return;
+    const timer = window.setInterval(() => {
+      void getPetAnimationJob()
+        .then((res) => {
+          setAnimJob(res.job);
+          setServerVideoKeyReady(Boolean(res.videoApi?.configured));
+          if (res.job.status !== "running") {
+            void getPetAnimations()
+              .then((snap) => setRecordedScenes(snap.scenes ?? []))
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    }, 2200);
+    return () => window.clearInterval(timer);
+  }, [animJob?.status]);
 
   useEffect(() => {
     if (!uploadedImg) return;
@@ -207,18 +258,23 @@ export function PetAvatarStudio({
       const img = new Image();
       img.onload = () => {
         setUploadedImg(img);
-        setStatusMsg("已自动抠图预览，可切换下方 7 套基础动作检查动态效果");
+        setStatusMsg("已载入自定义形象，可点击「一键生成桌宠动画」或直接应用");
       };
       img.src = String(reader.result || "");
     };
     reader.readAsDataURL(file);
   };
 
-  const activeSpriteUrl =
+  const activePreviewMeta = PREVIEW_SCENES.find((item) => item.id === previewSceneId) ?? PREVIEW_SCENES[0];
+  const activeManifestScene = getPetAnimationScene(manifest, previewSceneId);
+  const activeRecordedScene = recordedScenes.find((item) => item.id === previewSceneId);
+  const isCustomAvatarActive = Boolean(cutoutUrl) || Boolean(pet?.avatarMode === "custom" && pet?.customAvatarUrl);
+
+  const fallbackSpriteUrl =
     cutoutUrl ||
     (pet?.avatarMode === "custom" && pet.customAvatarUrl
       ? pet.customAvatarUrl
-      : pet?.defaultSprites[previewAction] || "/assets/pet/heron-idle.png");
+      : pet?.defaultSprites[activePreviewMeta.fallbackAction] || "/assets/pet/heron-idle.png");
 
   const handleSave = async () => {
     setSaving(true);
@@ -240,7 +296,7 @@ export function PetAvatarStudio({
       setPet(next);
       setUploadedImg(null);
       setCutoutUrl(null);
-      setStatusMsg("已保存并同步到桌面陪伴宠物！");
+      setStatusMsg("已保存桌宠设置");
       onSaved?.(next);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "保存失败");
@@ -258,7 +314,7 @@ export function PetAvatarStudio({
       setCutoutUrl(null);
       const next = await getPetState();
       setPet(next);
-      setStatusMsg("已恢复默认白鹭 Heron 形象");
+      setStatusMsg("已恢复默认 Heron 形象");
       onSaved?.(next);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "恢复失败");
@@ -267,14 +323,224 @@ export function PetAvatarStudio({
     }
   };
 
+  const handleGenerateAnimations = async () => {
+    const videoKeyConfigured = hasVideoApiKey !== undefined ? hasVideoApiKey : serverVideoKeyReady;
+    if (!videoKeyConfigured) {
+      onRequireVideoApiKey?.();
+      return;
+    }
+
+    setGenerating(true);
+    setStatusMsg("");
+    try {
+      const res = await generateCustomPetAnimations({
+        ...(cutoutUrl ? { imageDataUrl: cutoutUrl } : {}),
+      });
+      setAnimJob(res.job);
+      if (cutoutUrl) {
+        const next = await getPetState();
+        setPet(next);
+        setUploadedImg(null);
+        setCutoutUrl(null);
+        onSaved?.(next);
+      }
+      setStatusMsg(`已启动生成任务（共 ${res.job.total} 个场景）`);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "missing_video_api_key") {
+        onRequireVideoApiKey?.();
+        return;
+      }
+      setStatusMsg(err instanceof Error ? err.message : "启动动画生成失败");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const renderStageContent = () => {
+    if (isCustomAvatarActive) {
+      if (!cutoutUrl && activeRecordedScene?.customVideoUrl) {
+        return (
+          <video
+            key={activeRecordedScene.customVideoUrl}
+            src={activeRecordedScene.customVideoUrl}
+            className="pet-custom-video"
+            autoPlay
+            loop
+            muted
+            playsInline
+          />
+        );
+      }
+      return <img src={fallbackSpriteUrl} alt={name} className="pet-sprite-img" draggable={false} />;
+    }
+    if (activeManifestScene) {
+      return <PetAnimation key={previewSceneId} scene={activeManifestScene} loop />;
+    }
+    return <img src={fallbackSpriteUrl} alt={name} className="pet-sprite-img" draggable={false} />;
+  };
+
+  const jobBannerText = (() => {
+    if (!animJob || animJob.status === "idle") return "";
+    if (animJob.status === "running") {
+      return `正在生成桌宠动画（${animJob.completed}/${animJob.total}）${
+        animJob.currentSceneName ? ` · ${animJob.currentSceneName}` : ""
+      }`;
+    }
+    if (animJob.status === "failed") {
+      return animJob.error ? `动画生成失败：${animJob.error}` : "动画生成失败";
+    }
+    if (animJob.status === "succeeded" && animJob.total > 0) {
+      return `已完成 ${animJob.completed}/${animJob.total} 个桌宠动画生成`;
+    }
+    return "";
+  })();
+
+  if (singleColumn) {
+    return (
+      <div className="ucfg-pet-single">
+        <div className="auto-config-row">
+          <label className="auto-config-label" htmlFor="ucfg-pet-name">
+            桌宠昵称
+          </label>
+          <div className="auto-config-value">
+            <input
+              id="ucfg-pet-name"
+              type="text"
+              className="auto-clean-input"
+              value={name}
+              maxLength={24}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Heron"
+            />
+          </div>
+        </div>
+
+        <div className="auto-config-row">
+          <span className="auto-config-label">形象与动作预览</span>
+          <div className="auto-config-value ucfg-pet-preview-stack">
+            <div className="ucfg-pet-stage" data-preview-scene={previewSceneId}>
+              {renderStageContent()}
+            </div>
+            <div className="ucfg-pet-actions-row">
+              {PREVIEW_SCENES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`auto-freq-chip ${previewSceneId === item.id ? "is-active" : ""}`}
+                  onClick={() => setPreviewSceneId(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="auto-config-row">
+          <span className="auto-config-label">自定义形象</span>
+          <div className="auto-config-value ucfg-inline-actions">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              style={{ display: "none" }}
+              onChange={handleFileChange}
+            />
+            <button
+              type="button"
+              className="secondary-btn small"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              上传单张形象图
+            </button>
+            {isCustomAvatarActive && (
+              <button
+                type="button"
+                className="primary-btn small"
+                onClick={() => void handleGenerateAnimations()}
+                disabled={generating || animJob?.status === "running"}
+              >
+                {animJob?.status === "running" ? "动画生成中…" : "一键生成桌宠动画"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="secondary-btn small"
+              onClick={handleResetDefault}
+              disabled={saving}
+            >
+              恢复默认形象
+            </button>
+            <button
+              type="button"
+              className={isCustomAvatarActive ? "secondary-btn small" : "primary-btn small"}
+              onClick={handleSave}
+              disabled={saving}
+            >
+              {saving ? "保存中…" : cutoutUrl ? "应用自定义形象" : "保存桌宠昵称"}
+            </button>
+            {(statusMsg || jobBannerText) && (
+              <span className="ucfg-inline-hint">{statusMsg || jobBannerText}</span>
+            )}
+          </div>
+        </div>
+
+        {uploadedImg && (
+          <>
+            <div className="auto-config-row">
+              <span className="auto-config-label">自动去除纯色背景</span>
+              <div className="auto-config-value">
+                <div className="auto-seg-group" role="radiogroup" aria-label="自动去除纯色背景">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={autoRemoveBg}
+                    className={`auto-seg-btn ${autoRemoveBg ? "is-active" : ""}`}
+                    onClick={() => setAutoRemoveBg(true)}
+                  >
+                    开启
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!autoRemoveBg}
+                    className={`auto-seg-btn ${!autoRemoveBg ? "is-active" : ""}`}
+                    onClick={() => setAutoRemoveBg(false)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {autoRemoveBg && (
+              <div className="auto-config-row">
+                <label className="auto-config-label" htmlFor="ucfg-pet-tolerance">
+                  抠图容差（{tolerance}）
+                </label>
+                <div className="auto-config-value">
+                  <input
+                    id="ucfg-pet-tolerance"
+                    type="range"
+                    min={10}
+                    max={75}
+                    value={tolerance}
+                    onChange={(e) => setTolerance(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`pet-studio ${compact ? "pet-studio-compact" : ""}`}>
       <div className="pet-studio-head">
         <div>
           <strong>陪伴桌宠形象工坊</strong>
-          <p className="muted">
-            默认采用 Heron 白鹭伙伴；上传任意单张图片（自动边缘去白底）后，自动复用全部 7 套统一基础动作与情绪特效。
-          </p>
         </div>
         {onClose ? (
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -285,32 +551,16 @@ export function PetAvatarStudio({
 
       <div className="pet-studio-grid">
         <div className="pet-studio-preview">
-          <div className={`pet-sprite-stage pet-action-${previewAction}`}>
-            <span className="pet-aura" aria-hidden="true" />
-            <img src={activeSpriteUrl} alt={name} className="pet-sprite-img" draggable={false} />
-            <span className="pet-fx-badge" aria-hidden="true">
-              {previewAction === "working"
-                ? "🧊"
-                : previewAction === "celebrate"
-                  ? "✨"
-                  : previewAction === "care"
-                    ? "💛"
-                    : previewAction === "sleeping"
-                      ? "Zzz"
-                      : previewAction === "observing"
-                        ? "⚡"
-                        : previewAction === "greeting"
-                          ? "👋"
-                          : ""}
-            </span>
+          <div className="ucfg-pet-stage" data-preview-scene={previewSceneId}>
+            {renderStageContent()}
           </div>
           <div className="pet-studio-action-pills">
-            {ACTION_DEMOS.map((item) => (
+            {PREVIEW_SCENES.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                className={`pet-mini-pill ${previewAction === item.id ? "active" : ""}`}
-                onClick={() => setPreviewAction(item.id)}
+                className={`pet-mini-pill ${previewSceneId === item.id ? "active" : ""}`}
+                onClick={() => setPreviewSceneId(item.id)}
               >
                 <span>{item.icon}</span>
                 <span>{item.label}</span>
@@ -344,59 +594,37 @@ export function PetAvatarStudio({
               className="btn btn-primary btn-sm"
               onClick={() => fileInputRef.current?.click()}
             >
-              上传单张形象图（PNG / JPG / WebP）
+              上传单张形象图
             </button>
+            {isCustomAvatarActive && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleGenerateAnimations()}
+                disabled={generating || animJob?.status === "running"}
+              >
+                {animJob?.status === "running" ? "动画生成中…" : "一键生成桌宠动画"}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={handleResetDefault}
               disabled={saving}
             >
-              恢复默认 Heron
+              恢复默认形象
             </button>
           </div>
-
-          {uploadedImg ? (
-            <div className="pet-studio-cutout-opts">
-              <label className="pet-studio-check">
-                <input
-                  type="checkbox"
-                  checked={autoRemoveBg}
-                  onChange={(e) => setAutoRemoveBg(e.target.checked)}
-                />
-                <span>自动去除纯色/白色背景（边缘连通抠图）</span>
-              </label>
-              {autoRemoveBg ? (
-                <label className="pet-studio-slider">
-                  <span>抠图容差：{tolerance}</span>
-                  <input
-                    type="range"
-                    min={10}
-                    max={75}
-                    value={tolerance}
-                    onChange={(e) => setTolerance(Number(e.target.value))}
-                  />
-                </label>
-              ) : null}
-            </div>
-          ) : null}
 
           <div className="pet-studio-actions">
             <button type="button" className="btn btn-primary btn-sm" onClick={handleSave} disabled={saving}>
               {saving ? "保存中…" : cutoutUrl ? "应用自定义形象" : "保存昵称设置"}
             </button>
-            {window.heronDesktop?.togglePetWindow ? (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => void window.heronDesktop?.togglePetWindow?.(true)}
-              >
-                在桌面呼出桌宠
-              </button>
-            ) : null}
           </div>
 
-          {statusMsg ? <div className="pet-studio-status">{statusMsg}</div> : null}
+          {(statusMsg || jobBannerText) ? (
+            <div className="pet-studio-status">{statusMsg || jobBannerText}</div>
+          ) : null}
         </div>
       </div>
     </div>

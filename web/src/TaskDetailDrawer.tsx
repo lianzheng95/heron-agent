@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { cancelTask, getRelatedTasks, getRunTrace, getTaskCheckpoint, getTaskDetail, retryTask, setBookmark } from "./api";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { cancelTask, getRelatedTasks, getRunTrace, getTaskCheckpoint, getTaskDetail, retryTask } from "./api";
 import { Markdown } from "./Markdown";
 import { folderBasename, statusWord, timeLabel } from "./shared/format";
 import type { ChatSession, Monitor, RelatedTask, RunRecord, Schedule, Task, TaskCheckpointView } from "./types";
@@ -23,6 +23,23 @@ export interface TaskDetailDrawerProps {
   onChanged: () => void;
 }
 
+const DRAWER_WIDTH_KEY = "heron:task-drawer-width";
+const DEFAULT_DRAWER_WIDTH = 468;
+const MIN_DRAWER_WIDTH = 320;
+const MAX_DRAWER_WIDTH = 860;
+
+function readInitialDrawerWidth(): number {
+  try {
+    const parsed = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
+    if (Number.isFinite(parsed) && parsed >= MIN_DRAWER_WIDTH && parsed <= MAX_DRAWER_WIDTH) {
+      return Math.round(parsed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_DRAWER_WIDTH;
+}
+
 export function TaskDetailDrawer({
   taskId,
   fallbackTask,
@@ -32,7 +49,6 @@ export function TaskDetailDrawer({
   workbenches = [],
   onClose,
   onSelectTask,
-  onDiscuss,
   onOpenAutomation,
   onOpenChat,
   onOpenInbox,
@@ -47,10 +63,14 @@ export function TaskDetailDrawer({
   const [busy, setBusy] = useState(false);
   const [saveWbId, setSaveWbId] = useState("");
   const [notice, setNotice] = useState("");
+  const [drawerWidth, setDrawerWidth] = useState<number>(readInitialDrawerWidth);
+  const [resizing, setResizing] = useState(false);
+  const resizingRef = useRef(false);
 
   useEffect(() => {
     if (!taskId) {
-      setTask(null);
+      // Keep the last rendered task in state while the rail slides closed so
+      // the closing transition never flashes an empty panel.
       return;
     }
     if (fallbackTask && fallbackTask.id === taskId) {
@@ -59,6 +79,7 @@ export function TaskDetailDrawer({
     let cancelled = false;
     setLoading(true);
     setNotice("");
+    setTraceText({});
     Promise.all([
       getTaskDetail(taskId),
       getRelatedTasks(taskId).catch(() => [] as RelatedTask[]),
@@ -97,25 +118,68 @@ export function TaskDetailDrawer({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || resizingRef.current) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (
+        target.closest(
+          ".task-drawer-rail, button, a, input, textarea, select, label, summary, [role='button'], [role='menuitem'], [role='option'], .modal, .notif-popover",
+        )
+      ) {
+        return;
+      }
+      onClose();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
   }, [taskId, onClose]);
 
-  if (!taskId) return null;
+  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resizingRef.current = true;
+    setResizing(true);
+    let latest = drawerWidth;
 
-  const externalHref = safeExternalUrl(task?.url);
+    const onMove = (moveEvent: PointerEvent) => {
+      const maxAllowed = Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, window.innerWidth - 280));
+      const raw = Math.round(window.innerWidth - moveEvent.clientX);
+      latest = Math.max(MIN_DRAWER_WIDTH, Math.min(maxAllowed, raw));
+      setDrawerWidth(latest);
+    };
 
-  const toggleStar = async () => {
-    if (!task || busy) return;
-    setBusy(true);
-    try {
-      const updated = await setBookmark(task.id, !task.bookmarked);
-      setTask(updated);
-      onChanged();
-    } finally {
-      setBusy(false);
-    }
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setResizing(false);
+      window.setTimeout(() => {
+        resizingRef.current = false;
+      }, 0);
+      try {
+        localStorage.setItem(DRAWER_WIDTH_KEY, String(latest));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
+
+  const isOpen = Boolean(taskId);
+  const externalHref = safeExternalUrl(task?.url);
 
   const handleRetry = async () => {
     if (!task || busy) return;
@@ -175,15 +239,30 @@ export function TaskDetailDrawer({
     }
   };
 
+  const drawerStyle: CSSProperties = {
+    ["--drawer-w" as string]: `${drawerWidth}px`,
+  };
+  const showActions =
+    Boolean(task) &&
+    (["failed", "cancelled"].includes(task!.status) || ["queued", "running"].includes(task!.status));
+
   return (
-    <div className="drawer-backdrop" onClick={onClose} role="presentation">
-      <aside
-        className="task-drawer"
-        onClick={(event) => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label="任务结果详情"
-      >
+    <aside
+      className={`task-drawer task-drawer-rail${isOpen ? " is-open" : " is-collapsed"}${resizing ? " is-resizing" : ""}`}
+      style={drawerStyle}
+      aria-label="任务结果详情"
+      aria-hidden={!isOpen}
+      inert={!isOpen ? true : undefined}
+    >
+      <div
+        className="task-drawer-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调整右侧详情栏宽度"
+        title="拖拽调整宽度"
+        onPointerDown={handleResizeStart}
+      />
+      <div className="task-drawer-inner">
         <header className="task-drawer-head">
           <div className="task-drawer-meta">
             {task && <span className={`thread-status ${task.status}`}>{statusWord(task.status)}</span>}
@@ -235,24 +314,20 @@ export function TaskDetailDrawer({
                 )}
               </div>
 
-              <div className="task-drawer-actions">
-                <button type="button" className="primary-btn small" onClick={() => { onClose(); onDiscuss(task); }}>
-                  💬 在对话中深入追问
-                </button>
-                <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void toggleStar()}>
-                  {task.bookmarked ? "★ 已收藏" : "☆ 收藏结果"}
-                </button>
-                {["failed", "cancelled"].includes(task.status) && (
-                  <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleRetry()}>
-                    ↻ 重新执行
-                  </button>
-                )}
-                {["queued", "running"].includes(task.status) && (
-                  <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleCancel()}>
-                    ✕ 取消执行
-                  </button>
-                )}
-              </div>
+              {showActions && (
+                <div className="task-drawer-actions">
+                  {["failed", "cancelled"].includes(task.status) && (
+                    <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleRetry()}>
+                      ↻ 重新执行
+                    </button>
+                  )}
+                  {["queued", "running"].includes(task.status) && (
+                    <button type="button" className="secondary-btn small" disabled={busy} onClick={() => void handleCancel()}>
+                      ✕ 取消执行
+                    </button>
+                  )}
+                </div>
+              )}
 
               {notice && <div className="banner">{notice}</div>}
 
@@ -390,7 +465,7 @@ export function TaskDetailDrawer({
             </>
           )}
         </div>
-      </aside>
-    </div>
+      </div>
+    </aside>
   );
 }

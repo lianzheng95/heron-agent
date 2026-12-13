@@ -6,6 +6,15 @@ import { journalFileForDate, listActivities, type ActivityKind } from "../activi
 import { readProfile, renderProfileForPrompt } from "../memory.js";
 import { buildRsiMemoryContext } from "../memory-rsi.js";
 import { outboxStats } from "../outbox.js";
+import {
+  customSceneVideoFile,
+  ensurePetAnimationRegistry,
+  getCustomPetAnimationJob,
+  listRecordedPetAnimationScenes,
+  RECOMMENDED_VIDEO_PROVIDER_ID,
+  resolveVideoGenerationCredential,
+  startCustomPetAnimationJob,
+} from "../pet-animations.js";
 import { SECURITY_PROMPT_LINES } from "../redact.js";
 import type { Runtime } from "../runtime.js";
 import type { Store } from "../store.js";
@@ -471,6 +480,8 @@ export function registerPetAndActivityRoutes(
   app: express.Router,
   { store, runtime, fail }: PetRouteDeps,
 ): void {
+  ensurePetAnimationRegistry(store);
+
   // ------------------------------------------------ Personal Activity Journal
 
   app.get("/api/activities", (req, res) => {
@@ -635,6 +646,89 @@ export function registerPetAndActivityRoutes(
     const cfg = writePetConfig(store, { avatarMode: "default", customAvatarUpdatedAt: undefined });
     runtime.events.emit("pet_updated", { avatarMode: "default" });
     res.json({ ok: true, pet: cfg });
+  });
+
+  app.get("/api/pet/animations", (_req, res) => {
+    const scenes = listRecordedPetAnimationScenes(store);
+    const job = getCustomPetAnimationJob(store);
+    const cred = resolveVideoGenerationCredential(store);
+    res.json({
+      ok: true,
+      scenes,
+      job,
+      videoApi: {
+        configured: cred.configured,
+        providerId: cred.providerId,
+        providerLabel: cred.providerLabel,
+        recommendedProviderId: RECOMMENDED_VIDEO_PROVIDER_ID,
+      },
+    });
+  });
+
+  app.get("/api/pet/animations/job", (_req, res) => {
+    const cred = resolveVideoGenerationCredential(store);
+    res.json({
+      ok: true,
+      job: getCustomPetAnimationJob(store),
+      videoApi: {
+        configured: cred.configured,
+        providerId: cred.providerId,
+        providerLabel: cred.providerLabel,
+        recommendedProviderId: RECOMMENDED_VIDEO_PROVIDER_ID,
+      },
+    });
+  });
+
+  app.post("/api/pet/animations/generate", (req, res) => {
+    const body = req.body ?? {};
+    const rawDataUrl = typeof body.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
+    if (rawDataUrl) {
+      const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(rawDataUrl);
+      if (!match) {
+        return fail(res, 400, "bad_image", "图像格式不受支持，请上传 PNG/JPG/WebP");
+      }
+      const buffer = Buffer.from(match[2], "base64");
+      if (buffer.byteLength < 64 || buffer.byteLength > 4 * 1024 * 1024) {
+        return fail(res, 400, "bad_image_size", "图像大小需在 4MB 以内");
+      }
+      const avatarFile = customAvatarPath(store);
+      fs.mkdirSync(path.dirname(avatarFile), { recursive: true });
+      fs.writeFileSync(avatarFile, buffer);
+      const updatedAt = String(Date.now());
+      writePetConfig(store, { avatarMode: "custom", customAvatarUpdatedAt: updatedAt });
+      runtime.events.emit("pet_updated", { avatarMode: "custom", updatedAt });
+    }
+
+    const cred = resolveVideoGenerationCredential(store);
+    if (!cred.configured) {
+      return fail(res, 400, "missing_video_api_key", "请先配置视频生成模型的 API Key");
+    }
+
+    const avatarFile = customAvatarPath(store);
+    if (!fs.existsSync(avatarFile)) {
+      return fail(res, 400, "missing_custom_avatar", "请先选择自定义形象图片");
+    }
+
+    const sceneIds = Array.isArray(body.sceneIds)
+      ? body.sceneIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+      : undefined;
+    try {
+      const job = startCustomPetAnimationJob(store, runtime, fs.readFileSync(avatarFile), sceneIds);
+      res.json({ ok: true, job });
+    } catch (err) {
+      fail(res, 400, "generate_failed", err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  app.get("/api/pet/animations/custom/:sceneId", (req, res) => {
+    const file = customSceneVideoFile(store, String(req.params.sceneId ?? ""));
+    if (!fs.existsSync(file)) {
+      res.status(404).json({ ok: false, error: "尚未生成该动作的自定义动画" });
+      return;
+    }
+    res.setHeader("Content-Type", "video/mp4");
+    res.setHeader("Cache-Control", "no-cache");
+    res.send(fs.readFileSync(file));
   });
 
   app.post("/api/pet/chat", async (req, res) => {

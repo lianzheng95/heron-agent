@@ -131,6 +131,11 @@ function ProcessTrace({
             <span className="trace-chevron" aria-hidden />
           </summary>
           <div className="trace-context-body">
+            {(context.apiConnectionName || context.model) && (
+              <p>
+                模型：{context.apiConnectionName ? `${context.apiConnectionName}（${context.model}）` : context.model}
+              </p>
+            )}
             {monitors.length > 0 && <p>任务：{monitors.join("、")}</p>}
             {sources.length > 0 && <p>来源：{sources.join("、")}</p>}
             {memoryFiles.length > 0 ? (
@@ -488,6 +493,7 @@ export function ConversationSurface({
       <div className="chat-scroll" ref={listRef} onScroll={handleScroll}>
         <div className="chat-inner">
           {loading && <div className="view-muted" style={{ padding: "24px 0" }}>正在加载会话历史…</div>}
+          {isEmpty && emptySlot}
           {!isEmpty && dayBanner && <div className="chat-day">{dayBanner}</div>}
           {visibleMessages.map((message, index) => {
             const isUser = message.role === "user";
@@ -573,6 +579,16 @@ export function ConversationSurface({
                   )}
                   {showActionBar && (
                     <div className="msg-action-bar">
+                      {!isUser && (message.context?.apiConnectionName || message.context?.model) && (
+                        <span
+                          className="msg-node-model"
+                          title={`该节点由 ${message.context?.apiConnectionName ?? message.context?.provider ?? ""} · ${message.context?.model ?? ""} 生成`}
+                        >
+                          {message.context?.apiConnectionName
+                            ? `${message.context.apiConnectionName} · ${message.context.model}`
+                            : message.context?.model}
+                        </span>
+                      )}
                       {onToggleBookmark && (
                         <button
                           type="button"
@@ -627,8 +643,6 @@ export function ConversationSurface({
       )}
 
       <div className={`composer-wrap ${isEmpty ? "is-home" : ""}`}>
-        {isEmpty && emptySlot}
-
         {!isEmpty && stats.turns > 0 && (
           <div className="composer-stats" aria-label="对话统计">
             <span>第 {stats.turns} 轮</span>
@@ -795,6 +809,10 @@ export function ConversationSurface({
           />
           <div className="composer-tool-line">
             <div className="composer-tool-left">
+              {composerFooterLeft}
+              {input.length > 2000 && <span className="composer-count">{input.length}/32000</span>}
+            </div>
+            <div className="composer-tool-right">
               {canOpenApiMenu && (
                 <div className="api-switcher" ref={apiSwitcherRef}>
                   {switchingConnection ? (
@@ -832,7 +850,6 @@ export function ConversationSurface({
                   )}
                   {apiMenuOpen && (
                     <div className="api-switcher-menu" role="menu" aria-label="API 连接" ref={apiMenuRef}>
-                      {canSwitchConnection && <div className="api-switcher-menu-head">切换后下一轮回复生效</div>}
                       {apiConnections.map((connection) => {
                         const isActive = connection.id === activeConnection?.id;
                         return (
@@ -849,11 +866,13 @@ export function ConversationSurface({
                           >
                             <span className="api-switcher-option-main">
                               <span className="api-switcher-option-name">{connection.name}</span>
-                              {isActive && <span className="api-switcher-option-current">当前</span>}
+                              {isActive && <span className="api-switcher-option-current">已选</span>}
                             </span>
-                            <span className="api-switcher-option-meta">
-                              {connection.providerLabel} · {connection.model}
-                            </span>
+                            {connection.name !== `${connection.providerLabel} · ${connection.model}` && (
+                              <span className="api-switcher-option-meta">
+                                {connection.providerLabel} · {connection.model}
+                              </span>
+                            )}
                             {!connection.hasKey && <span className="api-switcher-option-warn">⚠ 无 Key</span>}
                           </button>
                         );
@@ -878,28 +897,26 @@ export function ConversationSurface({
                   )}
                 </div>
               )}
-              {composerFooterLeft}
-              {input.length > 2000 && <span className="composer-count">{input.length}/32000</span>}
-            </div>
-            <button
-              type="button"
-              className="send-btn"
-              onClick={submit}
-              disabled={streaming || !input.trim()}
-              aria-label="发送"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.7}
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <button
+                type="button"
+                className="send-btn"
+                onClick={submit}
+                disabled={streaming || !input.trim()}
+                aria-label="发送"
               >
-                <path d="M4 12l16-7-4.5 14-3.5-5.5z" />
-                <path d="M12 13.5L20 5" />
-              </svg>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.7}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M4 12l16-7-4.5 14-3.5-5.5z" />
+                  <path d="M12 13.5L20 5" />
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
 

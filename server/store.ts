@@ -38,6 +38,7 @@ import type {
   ScheduleFrequency,
   Session,
   Source,
+  TaskConfigSnapshot,
   SourceConfig,
   SourceItem,
   SourceType,
@@ -165,6 +166,17 @@ interface SourceRow {
   last_error: string | null;
   health: string | null;
   consecutive_failures: number | null;
+}
+
+export function parseConnectionSpec(spec?: string | null): { connId: string; modelOverride?: string } | undefined {
+  const clean = typeof spec === "string" ? spec.trim() : "";
+  if (!clean) return undefined;
+  const sep = clean.indexOf("::");
+  if (sep < 0) return { connId: clean };
+  const connId = clean.slice(0, sep).trim();
+  const modelOverride = clean.slice(sep + 2).trim() || undefined;
+  if (!connId) return undefined;
+  return { connId, ...(modelOverride ? { modelOverride } : {}) };
 }
 
 interface MonitorRow {
@@ -614,11 +626,18 @@ export class Store {
       apiConnections.find((connection) => connection.provider === provider && connection.model === model)?.id ??
       apiConnections.find((connection) => connection.provider === provider)?.id ??
       apiConnections[0]?.id;
+    const storedBgConnId = map.get("backgroundConnectionId") || this.config.backgroundConnectionId || undefined;
+    const parsedStoredBg = parseConnectionSpec(storedBgConnId);
+    const backgroundConnectionId =
+      storedBgConnId && parsedStoredBg && apiConnections.some((connection) => connection.id === parsedStoredBg.connId)
+        ? storedBgConnId
+        : undefined;
     return {
       provider,
       model,
       apiConnections,
       activeConnectionId,
+      backgroundConnectionId,
       backgroundProvider: map.get("backgroundProvider") || this.config.backgroundProvider || undefined,
       backgroundModel: map.get("backgroundModel") || this.config.backgroundModel || undefined,
       customProviders,
@@ -696,6 +715,10 @@ export class Store {
       apiConnections: merged.apiConnections ?? [],
       activeConnectionId:
         typeof merged.activeConnectionId === "string" && merged.activeConnectionId ? merged.activeConnectionId : undefined,
+      backgroundConnectionId:
+        typeof merged.backgroundConnectionId === "string" && merged.backgroundConnectionId
+          ? merged.backgroundConnectionId
+          : undefined,
     };
     // Changing the active provider through a legacy caller (e.g. onboarding)
     // keeps the registry in sync: point at the connection using that provider.
@@ -705,6 +728,13 @@ export class Store {
     }
     if (next.activeConnectionId && !next.apiConnections!.some((connection) => connection.id === next.activeConnectionId)) {
       next.activeConnectionId = undefined;
+    }
+    const parsedNextBg = parseConnectionSpec(next.backgroundConnectionId);
+    if (
+      next.backgroundConnectionId &&
+      (!parsedNextBg || !next.apiConnections!.some((connection) => connection.id === parsedNextBg.connId))
+    ) {
+      next.backgroundConnectionId = undefined;
     }
     const put = (key: string, value: string) =>
       this.db.run(
@@ -717,6 +747,7 @@ export class Store {
       put("model", next.model);
       put("apiConnections", JSON.stringify(next.apiConnections ?? []));
       put("activeConnectionId", next.activeConnectionId ?? "");
+      put("backgroundConnectionId", next.backgroundConnectionId ?? "");
       put("backgroundProvider", next.backgroundProvider ?? "");
       put("backgroundModel", next.backgroundModel ?? "");
       put("defaultWorkspaceDir", next.defaultWorkspaceDir ?? "");
@@ -866,9 +897,17 @@ export class Store {
     return settings.apiConnections?.find((connection) => connection.id === settings.activeConnectionId);
   }
 
-  apiKeyFor(provider: string): string | undefined {
+  apiKeyFor(provider: string, preferredConnectionId?: string): string | undefined {
     const info = getProvider(provider, this.config.customProviders, this.config.ollamaBaseUrl);
     const settings = this.getSettings();
+    const prefId = parseConnectionSpec(preferredConnectionId)?.connId;
+    if (prefId) {
+      const preferred = settings.apiConnections?.find((connection) => connection.id === prefId);
+      if (preferred && preferred.provider === info.id) {
+        const preferredKey = this.config.connectionKeys?.[preferred.id]?.trim();
+        if (preferredKey) return preferredKey;
+      }
+    }
     const active = settings.apiConnections?.find((connection) => connection.id === settings.activeConnectionId);
     if (active && active.provider === info.id) {
       const connectionKey = this.config.connectionKeys?.[active.id]?.trim();
@@ -906,17 +945,31 @@ export class Store {
     return this.getSettings().apiConnections ?? [];
   }
 
-  getApiConnection(id: string): ApiConnection | undefined {
-    return this.listApiConnections().find((connection) => connection.id === id);
+  getApiConnection(idOrSpec: string): ApiConnection | undefined {
+    const parsed = parseConnectionSpec(idOrSpec);
+    if (!parsed) return undefined;
+    const conn = this.listApiConnections().find((connection) => connection.id === parsed.connId);
+    if (!conn) return undefined;
+    if (parsed.modelOverride) {
+      const customProviders = this.config.customProviders ?? [];
+      const info = getProvider(conn.provider, customProviders, this.config.ollamaBaseUrl);
+      const allowed = providerModels(conn.provider, customProviders);
+      if (!info.allowCustomModel && allowed.length > 0 && !allowed.includes(parsed.modelOverride)) {
+        return undefined;
+      }
+    }
+    return conn;
   }
 
   /** Whether a specific registered connection has a usable credential. */
-  hasApiKeyForConnection(id: string): boolean {
-    const connection = this.getApiConnection(id);
+  hasApiKeyForConnection(idOrSpec: string): boolean {
+    const parsed = parseConnectionSpec(idOrSpec);
+    if (!parsed) return false;
+    const connection = this.getApiConnection(parsed.connId);
     if (!connection) return false;
     const info = getProvider(connection.provider, this.config.customProviders, this.config.ollamaBaseUrl);
     if (info.keyless) return true;
-    if (this.config.connectionKeys?.[id]?.trim()) return true;
+    if (this.config.connectionKeys?.[connection.id]?.trim()) return true;
     if (this.config.keys?.[info.id]) return true;
     return hasProviderEnv(info.id, this.config.customProviders);
   }
@@ -985,21 +1038,24 @@ export class Store {
     return connection;
   }
 
-  setActiveApiConnection(id: string): AppSettings {
-    const connection = this.getApiConnection(id);
+  setActiveApiConnection(idOrSpec: string): AppSettings {
+    const parsed = parseConnectionSpec(idOrSpec);
+    const connection = this.getApiConnection(idOrSpec);
     const settings = this.getSettings();
     if (!connection) return settings;
+    const nextModel = parsed?.modelOverride || connection.model;
     this.updateSettings({
       activeConnectionId: connection.id,
       provider: connection.provider,
-      model: connection.model,
+      model: nextModel,
     });
     this.syncConnectionConfig();
     this.saveConfig();
     return this.getSettings();
   }
 
-  deleteApiConnection(id: string): AppSettings {
+  deleteApiConnection(idOrSpec: string): AppSettings {
+    const id = parseConnectionSpec(idOrSpec)?.connId ?? idOrSpec;
     const settings = this.getSettings();
     const connection = settings.apiConnections?.find((item) => item.id === id);
     if (!connection) return settings;
@@ -1007,12 +1063,19 @@ export class Store {
     this.config.connectionKeys ??= {};
     delete this.config.connectionKeys[id];
     const wasActive = settings.activeConnectionId === id;
+    const wasBackground = parseConnectionSpec(settings.backgroundConnectionId)?.connId === id;
     const nextActive = wasActive ? list[0] : undefined;
     this.updateSettings({
       apiConnections: list,
       ...(wasActive ? { activeConnectionId: nextActive?.id } : {}),
       ...(wasActive && nextActive ? { provider: nextActive.provider, model: nextActive.model } : {}),
+      ...(wasBackground ? { backgroundConnectionId: undefined, backgroundProvider: "", backgroundModel: "" } : {}),
     });
+    this.db.run(
+      "UPDATE chat_sessions SET api_connection_id = NULL WHERE api_connection_id = ? OR api_connection_id LIKE ?",
+      id,
+      `${id}::%`,
+    );
     // Deleting the last connection for a provider removes its stored legacy key
     // too, otherwise the key would silently resurrect via the config fallback.
     if (!list.some((item) => item.provider === connection.provider)) {
@@ -1029,7 +1092,7 @@ export class Store {
     const active = settings.apiConnections?.find((connection) => connection.id === settings.activeConnectionId);
     if (!active) return;
     this.config.provider = active.provider;
-    this.config.model = active.model;
+    this.config.model = settings.provider === active.provider && settings.model ? settings.model : active.model;
     const key = this.config.connectionKeys?.[active.id]?.trim();
     if (key) {
       this.config.keys ??= {};
@@ -1334,26 +1397,69 @@ export class Store {
       monitor.provenanceTags ? JSON.stringify(monitor.provenanceTags) : null,
       monitor.createdAt,
     );
-    this.recordIntentHistory(monitor.id, monitor.intent, input.intentSource ?? originType);
+    this.recordIntentHistory(
+      monitor.id,
+      monitor.intent,
+      input.intentSource ?? originType,
+      this.monitorToConfigSnapshot(monitor, allSources),
+    );
     return monitor;
   }
 
   // ---------------------------------------------------------- intent history
 
-  recordIntentHistory(monitorId: string, intent: string, source = "manual"): void {
+  monitorToConfigSnapshot(monitor: Monitor, sourcesList?: Source[]): TaskConfigSnapshot {
+    const allSources = sourcesList ?? this.listSources();
+    const sourceNames = monitor.sourceIds
+      .map((sid) => allSources.find((s) => s.id === sid)?.name ?? sid)
+      .filter(Boolean);
+    return {
+      kind: "monitor",
+      name: monitor.name,
+      workspaceDir: monitor.workspaceDir,
+      intent: monitor.intent,
+      volume: monitor.volume,
+      sourceIds: [...monitor.sourceIds],
+      sourceNames,
+      tools: [...(monitor.tools ?? [])],
+      output: monitor.output ?? DEFAULT_MONITOR_OUTPUT,
+    };
+  }
+
+  scheduleToConfigSnapshot(schedule: Schedule): TaskConfigSnapshot {
+    return {
+      kind: "schedule",
+      name: schedule.name || schedule.instruction.slice(0, 32),
+      workspaceDir: schedule.workspaceDir,
+      instruction: schedule.instruction,
+      frequency: schedule.frequency,
+      timeOfDay: schedule.timeOfDay,
+      weekday: schedule.weekday,
+      tools: [...(schedule.tools ?? [])],
+      output: schedule.output ?? DEFAULT_MONITOR_OUTPUT,
+    };
+  }
+
+  recordIntentHistory(
+    monitorId: string,
+    intent: string,
+    source = "manual",
+    snapshot?: TaskConfigSnapshot,
+  ): void {
     const clean = intent.trim();
     if (!clean) return;
     const latest = this.listIntentHistory(monitorId, 1)[0];
     if (latest && latest.intent === clean) return;
     this.db.run(
-      "INSERT INTO intent_history (id, monitor_id, intent, source, created_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO intent_history (id, monitor_id, intent, source, created_at, snapshot_json) VALUES (?, ?, ?, ?, ?, ?)",
       uid("int"),
       monitorId,
       clean,
       source,
       nowIso(),
+      snapshot ? JSON.stringify(snapshot) : null,
     );
-    // Keep the last 20 versions per monitor.
+    // Keep the last 20 versions per monitor/schedule.
     this.db.run(
       `DELETE FROM intent_history
         WHERE monitor_id = ? AND id NOT IN (
@@ -1364,20 +1470,75 @@ export class Store {
     );
   }
 
+  /**
+   * Records a full task configuration snapshot (for Monitors or Schedules)
+   * whenever any task configuration attribute changed via the Task Settings API.
+   */
+  recordConfigSnapshot(
+    targetId: string,
+    contentText: string,
+    source = "manual",
+    snapshot: TaskConfigSnapshot,
+  ): void {
+    const clean = contentText.trim();
+    if (!clean) return;
+    const serialized = JSON.stringify(snapshot);
+    const latest = this.listIntentHistory(targetId, 1)[0];
+    if (latest) {
+      if (latest.snapshot && JSON.stringify(latest.snapshot) === serialized) {
+        return;
+      }
+      if (!latest.snapshot && latest.intent === clean && source !== "restore") {
+        // Backfill missing snapshot on legacy entry if intent was identical and no snapshot existed yet,
+        // unless config fields differed (in which case we still record the new snapshot version).
+      }
+    }
+    this.db.run(
+      "INSERT INTO intent_history (id, monitor_id, intent, source, created_at, snapshot_json) VALUES (?, ?, ?, ?, ?, ?)",
+      uid("int"),
+      targetId,
+      clean,
+      source,
+      nowIso(),
+      serialized,
+    );
+    this.db.run(
+      `DELETE FROM intent_history
+        WHERE monitor_id = ? AND id NOT IN (
+          SELECT id FROM intent_history WHERE monitor_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20
+        )`,
+      targetId,
+      targetId,
+    );
+  }
+
   listIntentHistory(monitorId: string, limit = 20): IntentHistoryEntry[] {
     return this.db
-      .all<{ id: string; monitor_id: string; intent: string; source: string; created_at: string }>(
-        "SELECT id, monitor_id, intent, source, created_at FROM intent_history WHERE monitor_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+      .all<{
+        id: string;
+        monitor_id: string;
+        intent: string;
+        source: string;
+        created_at: string;
+        snapshot_json: string | null;
+      }>(
+        "SELECT id, monitor_id, intent, source, created_at, snapshot_json FROM intent_history WHERE monitor_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
         monitorId,
         Math.max(1, Math.min(50, limit)),
       )
-      .map((row) => ({
-        id: row.id,
-        monitorId: row.monitor_id,
-        intent: row.intent,
-        source: row.source,
-        createdAt: row.created_at,
-      }));
+      .map((row) => {
+        const snapshot = row.snapshot_json
+          ? parseJson<TaskConfigSnapshot | undefined>(row.snapshot_json, undefined)
+          : undefined;
+        return {
+          id: row.id,
+          monitorId: row.monitor_id,
+          intent: row.intent,
+          source: row.source,
+          createdAt: row.created_at,
+          ...(snapshot ? { snapshot } : {}),
+        };
+      });
   }
 
   updateMonitor(
@@ -1416,8 +1577,33 @@ export class Store {
     const tools = patch.tools === undefined ? current.tools : patch.tools;
     const intentChanged = patch.intent !== undefined && patch.intent !== current.intent;
 
+    const nextMonitorForSnapshot: Monitor = {
+      ...current,
+      name: patch.name ?? current.name,
+      intent: patch.intent ?? current.intent,
+      sourceIds,
+      enabled: patch.enabled ?? current.enabled,
+      volume,
+      output: output ?? DEFAULT_MONITOR_OUTPUT,
+      tools: tools && tools.length ? tools : undefined,
+      group: patch.group === undefined ? current.group : patch.group.trim() || undefined,
+      workspaceDir:
+        patch.workspaceDir === undefined ? current.workspaceDir : patch.workspaceDir?.trim() || undefined,
+      maxSummaryChars:
+        patch.maxSummaryChars === undefined
+          ? current.maxSummaryChars
+          : patch.maxSummaryChars ?? undefined,
+    };
+
     this.db.transaction(() => {
-      if (intentChanged) this.recordIntentHistory(id, patch.intent!, patch.intentSource ?? "manual");
+      if (intentChanged) {
+        this.recordIntentHistory(
+          id,
+          patch.intent!,
+          patch.intentSource ?? "manual",
+          this.monitorToConfigSnapshot(nextMonitorForSnapshot),
+        );
+      }
       this.db.run(
         `UPDATE monitors
             SET name = ?, intent = ?, source_ids_json = ?, enabled = ?, volume_json = ?,
@@ -1693,6 +1879,12 @@ export class Store {
       schedule.originChatSessionId ?? null,
       schedule.provenanceTags ? JSON.stringify(schedule.provenanceTags) : null,
       schedule.createdAt,
+    );
+    this.recordConfigSnapshot(
+      schedule.id,
+      schedule.instruction,
+      schedule.originType ?? "manual",
+      this.scheduleToConfigSnapshot(schedule),
     );
     return schedule;
   }
@@ -2287,6 +2479,78 @@ export class Store {
 
   // ---------------------------------------------------------------------- chat
 
+  /**
+   * Resolve the API connection & model for a specific chat turn/node without
+   * mutating global settings or other sessions.
+   */
+  resolveChatConnection(options?: {
+    sessionId?: string;
+    apiConnectionId?: string;
+    priorHistory?: ChatMessage[];
+  }): {
+    connectionId?: string;
+    connectionName?: string;
+    provider: string;
+    model: string;
+  } {
+    const settings = this.getSettings();
+    const resolveSpec = (spec?: string | null) => {
+      const parsed = parseConnectionSpec(spec);
+      if (!parsed) return undefined;
+      const hit = this.getApiConnection(spec!);
+      if (!hit) return undefined;
+      const model = parsed.modelOverride || hit.model;
+      return {
+        connection: hit,
+        spec: parsed.modelOverride ? `${hit.id}::${model}` : hit.id,
+        model,
+      };
+    };
+
+    let chosen = resolveSpec(options?.apiConnectionId);
+    if (!chosen && options?.sessionId) {
+      const session = this.getChatSession(options.sessionId);
+      chosen = resolveSpec(session?.apiConnectionId);
+    }
+    if (!chosen && options?.priorHistory?.length) {
+      for (let i = options.priorHistory.length - 1; i >= 0; i -= 1) {
+        const nodeCtx = options.priorHistory[i].context;
+        const hit = resolveSpec(nodeCtx?.apiConnectionId);
+        if (hit) {
+          chosen = {
+            ...hit,
+            model: nodeCtx?.model && !nodeCtx.apiConnectionId?.includes("::") ? nodeCtx.model : hit.model,
+          };
+          break;
+        }
+      }
+    }
+    if (!chosen && settings.activeConnectionId) {
+      const activeHit = this.getApiConnection(settings.activeConnectionId);
+      if (activeHit) {
+        const defaultModel =
+          settings.provider === activeHit.provider && settings.model ? settings.model : activeHit.model;
+        chosen = {
+          connection: activeHit,
+          spec: activeHit.id,
+          model: defaultModel,
+        };
+      }
+    }
+    if (chosen) {
+      return {
+        connectionId: chosen.spec,
+        connectionName: chosen.connection.name,
+        provider: chosen.connection.provider,
+        model: chosen.model,
+      };
+    }
+    return {
+      provider: settings.provider,
+      model: settings.model,
+    };
+  }
+
   private mapChatSessionRow(row: {
     id: string;
     title: string;
@@ -2294,6 +2558,7 @@ export class Store {
     workspace_dir?: string | null;
     automation_id?: string | null;
     workbench_id?: string | null;
+    api_connection_id?: string | null;
     parent_session_id?: string | null;
     forked_from_message_id?: string | null;
     forked_from_title?: string | null;
@@ -2308,6 +2573,7 @@ export class Store {
       workspaceDir: row.workspace_dir || this.defaultFilesDir(),
       automationId: row.automation_id ?? undefined,
       workbenchId: row.workbench_id ?? undefined,
+      apiConnectionId: row.api_connection_id ?? undefined,
       parentSessionId: row.parent_session_id ?? undefined,
       forkedFromMessageId: row.forked_from_message_id ?? undefined,
       forkedFromTitle: row.forked_from_title ?? undefined,
@@ -2325,6 +2591,7 @@ export class Store {
       workspace_dir: string | null;
       automation_id: string | null;
       workbench_id: string | null;
+      api_connection_id: string | null;
       parent_session_id: string | null;
       forked_from_message_id: string | null;
       forked_from_title: string | null;
@@ -2332,23 +2599,32 @@ export class Store {
       created_at: string;
       updated_at: string;
     }>(
-      `SELECT c.id, c.title, c.pinned, c.workspace_dir, c.automation_id,
+      `SELECT c.id, c.title, c.pinned, c.workspace_dir, c.automation_id, c.api_connection_id,
               c.parent_session_id, c.forked_from_message_id, c.forked_from_title, c.forked_at,
               w.id AS workbench_id, c.created_at, c.updated_at
          FROM chat_sessions c
          LEFT JOIN workbenches w ON w.chat_session_id = c.id
+        WHERE NOT (
+          c.automation_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user'
+          )
+        )
         ORDER BY c.pinned DESC, c.updated_at DESC`,
     );
     return rows.map((row) => this.mapChatSessionRow(row));
   }
 
   createChatSession(
-    title = "新对话",
-    options?: { workspaceDir?: string; automationId?: string },
+    title = "新会话",
+    options?: { workspaceDir?: string; automationId?: string; apiConnectionId?: string },
   ): ChatSession {
     const now = nowIso();
     let workspaceDir = options?.workspaceDir?.trim();
     const automationId = options?.automationId?.trim() || undefined;
+    const requestedConn = options?.apiConnectionId?.trim();
+    const apiConnectionId =
+      requestedConn && this.getApiConnection(requestedConn) ? requestedConn : undefined;
     if (!workspaceDir && automationId) {
       workspaceDir =
         this.getMonitor(automationId)?.workspaceDir ??
@@ -2359,11 +2635,12 @@ export class Store {
     }
     const id = uid("chat");
     this.db.run(
-      "INSERT INTO chat_sessions (id, title, pinned, workspace_dir, automation_id, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?, ?)",
+      "INSERT INTO chat_sessions (id, title, pinned, workspace_dir, automation_id, api_connection_id, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?)",
       id,
       title,
       workspaceDir,
       automationId ?? null,
+      apiConnectionId ?? null,
       now,
       now,
     );
@@ -2378,6 +2655,7 @@ export class Store {
       workspace_dir: string | null;
       automation_id: string | null;
       workbench_id: string | null;
+      api_connection_id: string | null;
       parent_session_id: string | null;
       forked_from_message_id: string | null;
       forked_from_title: string | null;
@@ -2385,7 +2663,7 @@ export class Store {
       created_at: string;
       updated_at: string;
     }>(
-      `SELECT c.id, c.title, c.pinned, c.workspace_dir, c.automation_id,
+      `SELECT c.id, c.title, c.pinned, c.workspace_dir, c.automation_id, c.api_connection_id,
               c.parent_session_id, c.forked_from_message_id, c.forked_from_title, c.forked_at,
               w.id AS workbench_id, c.created_at, c.updated_at
          FROM chat_sessions c
@@ -2404,6 +2682,7 @@ export class Store {
       pinned: number;
       workspace_dir: string | null;
       automation_id: string | null;
+      api_connection_id: string | null;
       parent_session_id: string | null;
       forked_from_message_id: string | null;
       forked_from_title: string | null;
@@ -2411,11 +2690,17 @@ export class Store {
       created_at: string;
       updated_at: string;
     }>(
-      `SELECT id, title, pinned, workspace_dir, automation_id,
+      `SELECT id, title, pinned, workspace_dir, automation_id, api_connection_id,
               parent_session_id, forked_from_message_id, forked_from_title, forked_at,
               created_at, updated_at
          FROM chat_sessions
         WHERE id NOT IN (SELECT chat_session_id FROM workbenches WHERE chat_session_id IS NOT NULL)
+          AND NOT (
+            automation_id IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM chat_messages m WHERE m.session_id = chat_sessions.id AND m.role = 'user'
+            )
+          )
         ORDER BY pinned DESC, updated_at DESC
         LIMIT 1`,
     );
@@ -2425,6 +2710,13 @@ export class Store {
 
   setChatSessionPinned(id: string, pinned: boolean): ChatSession | undefined {
     this.db.run("UPDATE chat_sessions SET pinned = ? WHERE id = ?", pinned ? 1 : 0, id);
+    return this.getChatSession(id);
+  }
+
+  setChatSessionApiConnection(id: string, apiConnectionId: string | null): ChatSession | undefined {
+    const clean = apiConnectionId?.trim() || null;
+    if (clean && !this.getApiConnection(clean)) return this.getChatSession(id);
+    this.db.run("UPDATE chat_sessions SET api_connection_id = ? WHERE id = ?", clean, id);
     return this.getChatSession(id);
   }
 
@@ -2472,13 +2764,22 @@ export class Store {
     const id = uid("chat");
     const requested = options?.title?.replace(/\s+/g, " ").trim().slice(0, 60);
     const title = requested || `${source.title} · 分支`;
+    let forkedApiConnectionId = source.apiConnectionId ?? null;
+    for (let idx = pivot; idx >= 0; idx -= 1) {
+      const nodeCtx = parseJson<ChatMessage["context"]>(rows[idx].context_json, undefined);
+      if (nodeCtx?.apiConnectionId && this.getApiConnection(nodeCtx.apiConnectionId)) {
+        forkedApiConnectionId = nodeCtx.apiConnectionId;
+        break;
+      }
+    }
     this.db.run(
       `INSERT INTO chat_sessions
-        (id, title, pinned, workspace_dir, automation_id, parent_session_id, forked_from_message_id, forked_from_title, forked_at, created_at, updated_at)
-       VALUES (?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        (id, title, pinned, workspace_dir, automation_id, api_connection_id, parent_session_id, forked_from_message_id, forked_from_title, forked_at, created_at, updated_at)
+       VALUES (?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       title,
       source.workspaceDir ?? this.defaultFilesDir(),
+      forkedApiConnectionId,
       source.id,
       messageId,
       source.title,
@@ -2559,7 +2860,7 @@ export class Store {
     this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", message.createdAt, sessionId);
     if (message.role === "user") {
       const session = this.getChatSession(sessionId);
-      if (session && (session.title === "新对话" || !session.title.trim())) {
+      if (session && (session.title === "新会话" || session.title === "新对话" || !session.title.trim())) {
         this.renameChatSession(sessionId, message.text.replace(/\s+/g, " ").trim().slice(0, 24) || "新对话");
       }
     }

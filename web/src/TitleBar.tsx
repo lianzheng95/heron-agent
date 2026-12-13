@@ -31,8 +31,10 @@ export interface TitleBarProps {
   onNewTask: () => void;
   /** Opens the small About window. */
   onOpenAbout: () => void;
-  /** The existing right-hand topbar buttons (status pill, search, bell, pet, ⌘K, theme). */
+  /** Right-hand actions (notification bell). */
   children?: ReactNode;
+  /** Centre slot (global search). */
+  center?: ReactNode;
 }
 
 function Glyph({
@@ -122,6 +124,7 @@ export function TitleBar({
   onNewTask,
   onOpenAbout,
   children,
+  center,
 }: TitleBarProps) {
   const controls = typeof window === "undefined" ? undefined : window.heronDesktop?.windowControls;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -270,7 +273,7 @@ export function TitleBar({
               }
             }}
           >
-            <HeronLockup className="titlebar-lockup" height={30} />
+            <HeronLockup className="titlebar-lockup" height={26} />
           </button>
 
           {menuOpen && (
@@ -342,6 +345,8 @@ export function TitleBar({
           <IconSidebar />
         </button>
       </div>
+
+      {center ? <div className="titlebar-center">{center}</div> : null}
 
       <div className="topbar-actions titlebar-actions">
         {children}

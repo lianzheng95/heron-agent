@@ -222,6 +222,10 @@ export interface ChatContext {
   monitors: string[];
   sources: string[];
   memoryFiles: string[];
+  apiConnectionId?: string;
+  apiConnectionName?: string;
+  provider?: string;
+  model?: string;
 }
 
 export interface ChatEntityRef {
@@ -249,6 +253,7 @@ export interface ChatSession {
   workspaceDir?: string;
   automationId?: string;
   workbenchId?: string;
+  apiConnectionId?: string;
   parentSessionId?: string;
   forkedFromMessageId?: string;
   forkedFromTitle?: string;
@@ -429,6 +434,7 @@ export interface PublicSettings {
   model: string;
   apiConnections?: ApiConnectionView[];
   activeConnectionId?: string;
+  backgroundConnectionId?: string;
   backgroundProvider?: string;
   backgroundModel?: string;
   ollamaBaseUrl?: string;
@@ -462,6 +468,10 @@ export interface PublicSettings {
   recentSender?: { openId?: string; name?: string; at?: string };
   /** Periodic profile questions ("定时询问") master switch and counters. */
   profileProbe?: ProfileProbeStatus;
+  /** Sanitized excerpts from USER.md used for personalized home tips. */
+  profileHints?: Array<{ dimension: string; text: string }>;
+  /** Recent user actions from HistoryJournal used for personalized home tips. */
+  recentActivities?: Array<{ kind: string; title: string }>;
 }
 
 export interface SystemStatus {
@@ -671,12 +681,29 @@ export interface SourceHealth {
   lastTaskAt?: string;
 }
 
+export interface TaskConfigSnapshot {
+  kind?: "monitor" | "schedule";
+  name?: string;
+  workspaceDir?: string;
+  intent?: string;
+  instruction?: string;
+  volume?: VolumePolicy;
+  frequency?: ScheduleFrequency;
+  timeOfDay?: string;
+  weekday?: number;
+  sourceIds?: string[];
+  sourceNames?: string[];
+  tools?: string[];
+  output?: MonitorOutput;
+}
+
 export interface IntentHistoryEntry {
   id: string;
   monitorId: string;
   intent: string;
   source: string;
   createdAt: string;
+  snapshot?: TaskConfigSnapshot;
 }
 
 export interface MonitorTemplate {
@@ -1256,6 +1283,46 @@ export interface PetState {
     running: number;
     activitiesToday: number;
     latestActivityTitle?: string;
+  };
+}
+
+export interface PetAnimationSceneRecord {
+  id: string;
+  no: number;
+  name: string;
+  category: string;
+  usageScenario: string;
+  oneLine: string;
+  motionPrompt: string;
+  seconds: number;
+  loop: boolean;
+  defaultWebm?: string;
+  customVideoUrl?: string;
+}
+
+export interface PetAnimationJobState {
+  status: "idle" | "running" | "succeeded" | "failed";
+  providerId?: string;
+  model?: string;
+  total: number;
+  completed: number;
+  failed: number;
+  currentSceneId?: string;
+  currentSceneName?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+  completedScenes: string[];
+}
+
+export interface PetAnimationsSnapshot {
+  scenes: PetAnimationSceneRecord[];
+  job: PetAnimationJobState;
+  videoApi: {
+    configured: boolean;
+    providerId?: string;
+    providerLabel?: string;
+    recommendedProviderId: string;
   };
 }
 

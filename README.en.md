@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.3-0f766e?style=flat-square" alt="v1.0.3" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.4-0f766e?style=flat-square" alt="v1.0.4" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## What is Heron
 
-**Current version v1.0.3** (v1.0.0 was the first stable release).
+**Current version v1.0.4** (v1.0.0 was the first stable release).
 
 Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
@@ -43,7 +43,7 @@ Heron is an always-on personal AI agent that runs on your own computer. It watch
 
 - **Chat orchestrator + isolated workers**: chats answer in real time; monitors, schedules and one-off tasks run in short-lived worker processes with step / cost / time budgets.
 - **Reliable scheduling**: deduplicated inbox, persistent timers with jitter and backoff, lease recovery, daily cost caps and quiet hours.
-- **Multiple APIs & forks**: register several provider/model/credential combinations and switch at any time (effective on the next turn); fork any conversation from any message.
+- **Multi-model routing, per-node binding & forks**: configure one API key per provider to unlock all of its models; configure distinct **default orchestrator** and **default worker** models, switch models per session or message node, and fork any conversation from any message.
 - **Provenance**: every task, result, briefing and memory carries source tags and can be traced back in the UI.
 
 ### Sources and tools (59 plugins · 218 tools)
@@ -82,7 +82,7 @@ A built-in office suite comparable to Feishu Docs, Sheets and Slides, exposed to
 ### Desktop pet
 
 - **50 animated scenes**: 50 transparent Seedance video scenes (24fps, including 10 upgraded from the first frame-by-frame set), covering agent states, mouse interactions, idle life, holidays and weather.
-- Driven by real state (thinking / replying / working / booking / night watch) and by hover, click, drag, double-click, right-click, praise and scolding.
+- Driven by real state (thinking / replying / working / booking / night watch) and by hover, click, drag, double-click, right-click, praise and scolding; supports custom avatar upload with one-click video-model animation generation.
 - Generated assets are large and not checked in; regenerate them locally per [pet animations](docs/pet-animations.md). Without them the pet falls back to static art.
 
 ### Desktop app
@@ -176,11 +176,12 @@ npm run check:secrets   # scan git-tracked files for secrets
 
 | Document | Contents |
 |---|---|
+| [v1.0.4 release notes](docs/releases/v1.0.4.md) | 48px title bar & shell rework, onboarding, task/chat UX, single-column settings & dual model routing |
 | [v1.0.3 release notes](docs/releases/v1.0.3.md) | Transparent colour icon, workspace picker rework |
 | [v1.0.2 release notes](docs/releases/v1.0.2.md) | Icon, faster updates, shell/visual polish, model fix |
 | [v1.0.1 release notes](docs/releases/v1.0.1.md) | UX fixes, briefing rebuild and pet animations 50/50 |
 | [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
-| [Changelog](docs/CHANGELOG.md) | 1.0.1 / 1.0.0 and historical changes |
+| [Changelog](docs/CHANGELOG.md) | 1.0.4 – 1.0.0 and historical changes |
 | [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
 | [Sources](docs/sources.md) | 59 plugins and 218 tools |
 | [Plugin SDK](docs/plugins.md) | Writing your own plugin |

@@ -141,7 +141,6 @@ export function MonitorEditor({
   onOpenChat: () => void;
 }) {
   const [name, setName] = useState(monitor.name);
-  const [group, setGroup] = useState(monitor.group ?? "");
   const [intent, setIntent] = useState(monitor.intent);
   const [maxChars, setMaxChars] = useState(monitor.maxSummaryChars ? String(monitor.maxSummaryChars) : "");
   const [enabled, setEnabled] = useState(monitor.enabled);
@@ -223,7 +222,6 @@ export function MonitorEditor({
             : channel === "feishu"
               ? { channel, notify: approval ? "approval" : "always", chatId: feishuChatId.trim() }
               : { channel: "local", notify: approval ? "approval" : "always" },
-        group: group.trim(),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -238,16 +236,6 @@ export function MonitorEditor({
         <label className="editor-field">
           <span>名字</span>
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：agent 论文速读" />
-        </label>
-
-        <label className="editor-field">
-          <span>分组（可选）</span>
-          <input
-            value={group}
-            onChange={(event) => setGroup(event.target.value)}
-            placeholder="例如：论文 / 事故 / 资讯"
-            maxLength={40}
-          />
         </label>
 
         <label className="editor-field editor-wide">

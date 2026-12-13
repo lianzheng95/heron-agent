@@ -8,7 +8,7 @@ import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./noti
 import { findProvider, getProvider, providerModels } from "./providers.js";
 import { listFiles, resolveWorkspaceRoot } from "./fs-tools.js";
 import { ControlEventBus } from "./sse.js";
-import { Store, nowIso, uid } from "./store.js";
+import { Store, nowIso, parseConnectionSpec, uid } from "./store.js";
 import { clampSummary, isTerminalStatus, taskInstructionMessage, taskSystemPrompt, taskUserMessage } from "./core.js";
 import { budgetFromEnv, estimateCostUsd } from "./budget.js";
 import { defaultVolumePolicy, formatVolumePolicy } from "./volume.js";
@@ -643,8 +643,25 @@ export class Runtime {
     }
   }
 
-  private resolveBackgroundModel(): { provider: string; model: string } {
+  private resolveBackgroundModel(): { connectionId?: string; provider: string; model: string } {
     const settings = this.store.getSettings();
+    const bgSpec = parseConnectionSpec(settings.backgroundConnectionId);
+    if (bgSpec) {
+      const bgConn = this.store.getApiConnection(settings.backgroundConnectionId!);
+      if (bgConn && this.store.hasApiKeyForConnection(bgConn.id)) {
+        const info = getProvider(bgConn.provider, settings.customProviders, this.store.config.ollamaBaseUrl);
+        return {
+          connectionId: bgConn.id,
+          provider: info.id,
+          model:
+            bgSpec.modelOverride ||
+            settings.backgroundModel?.trim() ||
+            bgConn.model ||
+            info.models[0] ||
+            settings.model,
+        };
+      }
+    }
     const bgProvider = settings.backgroundProvider?.trim();
     const bgModel = settings.backgroundModel?.trim();
     if (bgProvider && this.store.hasApiKey(bgProvider)) {
@@ -654,13 +671,27 @@ export class Runtime {
         model: bgModel || info.models[0] || settings.model,
       };
     }
+    const activeConn = settings.activeConnectionId
+      ? this.store.getApiConnection(settings.activeConnectionId)
+      : undefined;
+    if (activeConn) {
+      return {
+        connectionId: activeConn.id,
+        provider: activeConn.provider,
+        model: settings.provider === activeConn.provider && settings.model ? settings.model : activeConn.model,
+      };
+    }
     return { provider: settings.provider, model: settings.model };
   }
 
   private async dispatch(now: Date): Promise<void> {
     const settings = this.store.getSettings();
     if (settings.paused) return;
-    if (!settings.demoMode && !this.store.hasApiKey(settings.provider)) return;
+    const bgTarget = this.resolveBackgroundModel();
+    const hasBgKey = bgTarget.connectionId
+      ? this.store.hasApiKeyForConnection(bgTarget.connectionId)
+      : this.store.hasApiKey(bgTarget.provider);
+    if (!settings.demoMode && !hasBgKey) return;
     if (this.overDailyCap(now)) {
       this.announceCostCap(now);
       return;
@@ -1129,7 +1160,7 @@ export class Runtime {
       pluginInstructions,
       ...(resume ? { resume } : {}),
     };
-    return this.spawnWorker(payload, task);
+    return this.spawnWorker(payload, task, bgTarget.connectionId);
   }
 
   /**
@@ -1156,7 +1187,7 @@ export class Runtime {
     return specs;
   }
 
-  private spawnWorker(payload: WorkerPayload, task: Task): Promise<WorkerResult> {
+  private spawnWorker(payload: WorkerPayload, task: Task, connectionId?: string): Promise<WorkerResult> {
     return new Promise((resolve, reject) => {
       const entry = workerEntry();
       let child: ChildProcess;
@@ -1167,7 +1198,7 @@ export class Runtime {
           env: workerEnv(
             payload.provider,
             process.env,
-            this.store.apiKeyFor(payload.provider),
+            this.store.apiKeyFor(payload.provider, connectionId),
             payload.customProviders,
           ),
         });
@@ -1353,7 +1384,7 @@ export class Runtime {
     emit: Emit,
     sessionId?: string,
     workbenchContext?: string,
-    options?: { workspaceDir?: string; references?: ChatEntityRef[] },
+    options?: { workspaceDir?: string; references?: ChatEntityRef[]; apiConnectionId?: string },
   ): Promise<void> {
     let streamedChars = 0;
     let sawDelta = false;
@@ -1520,7 +1551,7 @@ export class Runtime {
     emit: Emit,
     sessionId?: string,
     workbenchContext?: string,
-    options?: { workspaceDir?: string; references?: ChatEntityRef[] },
+    options?: { workspaceDir?: string; references?: ChatEntityRef[]; apiConnectionId?: string },
   ): Promise<void> {
     const existedSession = sessionId ? this.store.getChatSession(sessionId) : undefined;
     let session =
@@ -1532,22 +1563,34 @@ export class Runtime {
     if (options?.workspaceDir && !existedSession) {
       session = this.store.setChatSessionWorkspace(session.id, options.workspaceDir) ?? session;
     }
+    if (options?.apiConnectionId && this.store.getApiConnection(options.apiConnectionId)) {
+      session = this.store.setChatSessionApiConnection(session.id, options.apiConnectionId) ?? session;
+    }
     const activeWorkspaceDir = resolveWorkspaceRoot(this.store, session.workspaceDir);
     const conversationState = this.store.state;
     // Capture prior conversation history BEFORE persisting the incoming user message
     // so Agent.initialState.messages contains strictly prior turns and agent.prompt(message) appends the new turn once.
     const priorHistory = this.store.listChat(60, session.id);
+    const turnTarget = this.store.resolveChatConnection({
+      sessionId: session.id,
+      apiConnectionId: options?.apiConnectionId,
+      priorHistory,
+    });
     const previous = priorHistory[priorHistory.length - 1];
     const baseMemoryFiles = memoryPack(this.store, {}).files;
     const recalledMemory = buildRsiMemoryContext(this.store, { query: message, limit: 6, maxChars: 900 });
     const referenceContext = this.resolveChatReferences(options?.references);
     this.captureImplicitUserFeedback(session.id, message);
-    const context = {
+    const context: ChatMessage["context"] = {
       at: nowIso(),
       sinceLastTurnMs: previous ? Math.max(0, Date.now() - Date.parse(previous.createdAt)) : undefined,
       monitors: conversationState.monitors.map((monitor) => monitor.name),
       sources: conversationState.sources.map((source) => source.name),
       memoryFiles: recalledMemory ? [...baseMemoryFiles, "memory_rsi"] : baseMemoryFiles,
+      ...(turnTarget.connectionId ? { apiConnectionId: turnTarget.connectionId } : {}),
+      ...(turnTarget.connectionName ? { apiConnectionName: turnTarget.connectionName } : {}),
+      provider: turnTarget.provider,
+      model: turnTarget.model,
     };
     const userMessage: ChatMessage = {
       id: uid("msg"),
@@ -1555,6 +1598,7 @@ export class Runtime {
       role: "user",
       text: message,
       createdAt: nowIso(),
+      context,
       ...(options?.references?.length ? { references: options.references } : {}),
     };
     this.store.addChat(userMessage);
@@ -1562,12 +1606,14 @@ export class Runtime {
 
     try {
       if (this.store.getSettings().demoMode) {
-        await this.demoChat(message, emit, session.id);
+        await this.demoChat(message, emit, session.id, context);
         return;
       }
-      const settings = this.store.getSettings();
-      if (!this.store.hasApiKey(settings.provider)) {
-        const text = "还没有配置模型 API Key。请在设置里填入 Key，或者在 .env 里配置 DEEPSEEK_API_KEY。";
+      const hasTurnKey = turnTarget.connectionId
+        ? this.store.hasApiKeyForConnection(turnTarget.connectionId)
+        : this.store.hasApiKey(turnTarget.provider);
+      if (!hasTurnKey) {
+        const text = "当前会话所选的 API 连接还没有配置密钥，请在用户配置 → API 连接中补填 API Key。";
         emit({ type: "delta", text });
         this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text, createdAt: nowIso(), context });
         emit({ type: "done" });
@@ -1579,6 +1625,7 @@ export class Runtime {
         workspaceDir: activeWorkspaceDir,
         referenceContext,
         securityNote: detectPromptExtraction(message) ? PROMPT_EXTRACTION_GUARD : undefined,
+        apiConnectionId: turnTarget.connectionId,
       });
       let assistantText = "";
       let assistantThinking = "";
@@ -1678,7 +1725,7 @@ export class Runtime {
             assistantUsage.costUsd +=
               typeof usage.cost?.total === "number" && Number.isFinite(usage.cost.total)
                 ? usage.cost.total
-                : estimateCostUsd(settings.model, inTok, outTok);
+                : estimateCostUsd(turnTarget.model, inTok, outTok);
           }
           const text = (assistantMessage.content ?? [])
             .filter((block: any) => block?.type === "text")
@@ -1816,6 +1863,7 @@ export class Runtime {
       workspaceDir?: string;
       referenceContext?: string;
       securityNote?: string;
+      apiConnectionId?: string;
     },
   ) {
     const settings = this.store.getSettings();
@@ -1823,16 +1871,21 @@ export class Runtime {
     const activeWorkspaceDir =
       turnOptions?.workspaceDir ?? resolveWorkspaceRoot(this.store, session?.workspaceDir);
     const prior = turnOptions?.priorHistory ?? this.store.listChat(60, sessionId);
+    const turnTarget = this.store.resolveChatConnection({
+      sessionId,
+      apiConnectionId: turnOptions?.apiConnectionId,
+      priorHistory: prior,
+    });
     const models = getModels({
       customProviders: settings.customProviders,
       ollamaBaseUrl: this.store.config.ollamaBaseUrl,
-      ensureProviderId: settings.provider,
-      ensureModelId: settings.model,
+      ensureProviderId: turnTarget.provider,
+      ensureModelId: turnTarget.model,
     });
     const resolvedModel = resolveModel(
       models,
-      settings.provider,
-      settings.model,
+      turnTarget.provider,
+      turnTarget.model,
       settings.customProviders,
       this.store.config.ollamaBaseUrl,
     );
@@ -2184,7 +2237,8 @@ export class Runtime {
       buildDigest: (date) => buildDigest(this.store, { date }).markdown,
       buildWeekly: (weeksAgo) => buildWeeklyReport(this.store, new Date(), weeksAgo ?? 0).markdown,
       getTask: (id) => this.store.getTask(id),
-      apiKeyFor: (provider) => this.store.apiKeyFor(provider),
+      apiKeyFor: (provider) => this.store.apiKeyFor(provider, turnTarget.connectionId),
+      modelOverride: { provider: turnTarget.provider, model: turnTarget.model },
       },
       extras,
     );
@@ -2197,7 +2251,12 @@ export class Runtime {
     this.events.emit("bootstrap_dirty", { reason: "chat_reset" });
   }
 
-  private async demoChat(message: string, emit: Emit, sessionId?: string): Promise<void> {
+  private async demoChat(
+    message: string,
+    emit: Emit,
+    sessionId?: string,
+    context?: ChatMessage["context"],
+  ): Promise<void> {
     const state = this.store.state;
     const withArxiv = /arxiv|论文|paper/i.test(message);
     const wantsMonitor = /监控|关注|monitor|watch/i.test(message);
@@ -2268,6 +2327,7 @@ export class Runtime {
       createdAt: nowIso(),
       thinking,
       tools: tools.length ? tools : undefined,
+      ...(context ? { context } : {}),
     });
     emit({ type: "done" });
   }
@@ -2375,6 +2435,8 @@ export class Runtime {
     keyProvider?: string;
     provider?: string;
     model?: string;
+    activeConnectionId?: string;
+    backgroundConnectionId?: string;
     backgroundProvider?: string;
     backgroundModel?: string;
     customProviders?: CustomProviderConfig[];
@@ -2406,9 +2468,30 @@ export class Runtime {
         input.model && (info.allowCustomModel || available.includes(input.model))
           ? input.model
           : available[0] || "deepseek-flash";
-      this.store.updateSettings({ provider: nextProvider, model: nextModel });
+      const requestedActiveId = input.activeConnectionId ? parseConnectionSpec(input.activeConnectionId)?.connId : undefined;
+      const validActiveConn = requestedActiveId ? this.store.getApiConnection(requestedActiveId) : undefined;
+      this.store.updateSettings({
+        provider: nextProvider,
+        model: nextModel,
+        ...(validActiveConn && validActiveConn.provider === nextProvider
+          ? { activeConnectionId: validActiveConn.id }
+          : {}),
+      });
       this.store.config.provider = nextProvider;
       this.store.config.model = nextModel;
+    } else if (input.activeConnectionId) {
+      const parsedActive = parseConnectionSpec(input.activeConnectionId);
+      const validActiveConn = parsedActive ? this.store.getApiConnection(input.activeConnectionId) : undefined;
+      if (validActiveConn) {
+        const nextModel = parsedActive?.modelOverride || input.model || validActiveConn.model;
+        this.store.updateSettings({
+          activeConnectionId: validActiveConn.id,
+          provider: validActiveConn.provider,
+          model: nextModel,
+        });
+        this.store.config.provider = validActiveConn.provider;
+        this.store.config.model = nextModel;
+      }
     }
     const provider = this.store.getSettings().provider;
     const targetKeyProvider = input.keyProvider || provider;
@@ -2441,11 +2524,39 @@ export class Runtime {
         this.store.config.model = input.model;
       }
     }
-    if (input.backgroundProvider !== undefined) {
+    if (input.backgroundConnectionId !== undefined) {
+      const cleanBgId = input.backgroundConnectionId.trim();
+      if (!cleanBgId) {
+        this.store.config.backgroundConnectionId = undefined;
+        this.store.config.backgroundProvider = undefined;
+        this.store.config.backgroundModel = undefined;
+        this.store.updateSettings({
+          backgroundConnectionId: "",
+          backgroundProvider: "",
+          backgroundModel: "",
+        });
+      } else {
+        const parsedBg = parseConnectionSpec(cleanBgId);
+        const bgConn = parsedBg ? this.store.getApiConnection(cleanBgId) : undefined;
+        if (bgConn) {
+          const resolvedBgModel = parsedBg?.modelOverride || input.backgroundModel?.trim() || bgConn.model;
+          const storedBgSpec = parsedBg?.modelOverride ? `${bgConn.id}::${resolvedBgModel}` : bgConn.id;
+          this.store.config.backgroundConnectionId = storedBgSpec;
+          this.store.config.backgroundProvider = bgConn.provider;
+          this.store.config.backgroundModel = resolvedBgModel;
+          this.store.updateSettings({
+            backgroundConnectionId: storedBgSpec,
+            backgroundProvider: bgConn.provider,
+            backgroundModel: resolvedBgModel,
+          });
+        }
+      }
+    }
+    if (input.backgroundProvider !== undefined && input.backgroundConnectionId === undefined) {
       this.store.config.backgroundProvider = input.backgroundProvider || undefined;
       this.store.updateSettings({ backgroundProvider: input.backgroundProvider });
     }
-    if (input.backgroundModel !== undefined) {
+    if (input.backgroundModel !== undefined && input.backgroundConnectionId === undefined) {
       this.store.config.backgroundModel = input.backgroundModel || undefined;
       this.store.updateSettings({ backgroundModel: input.backgroundModel });
     }

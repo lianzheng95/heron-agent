@@ -2,6 +2,7 @@ import type { Store } from "./store.js";
 
 export interface ExportOptions {
   monitorId?: string;
+  scheduleId?: string;
   days?: number;
   /** Only results the user starred. */
   bookmarkedOnly?: boolean;
@@ -87,9 +88,13 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
   if (options.monitorId) {
     monitorClause = "AND t.monitor_id = ?";
     params.push(options.monitorId);
+  } else if (options.scheduleId) {
+    monitorClause = "AND t.schedule_id = ?";
+    params.push(options.scheduleId);
   }
   const bookmarkClause = options.bookmarkedOnly ? "AND t.bookmarked = 1" : "";
   const monitor = options.monitorId ? store.getMonitor(options.monitorId) : undefined;
+  const schedule = options.scheduleId ? store.getSchedule(options.scheduleId) : undefined;
 
   const rows = store.db.all<ExportRow>(
     `SELECT t.id, t.title, t.url, t.status, t.summary, t.cancel_reason, t.finished_at,
@@ -124,7 +129,7 @@ export function buildExport(store: Store, options: ExportOptions = {}): ExportRe
     "# Heron 结果导出",
     "",
     `生成时间：${generatedAt}`,
-    `范围：最近 ${days} 天${monitor ? ` · 关注任务：${monitor.name}` : ""}${options.bookmarkedOnly ? " · 仅收藏" : ""}`,
+    `范围：最近 ${days} 天${monitor ? ` · 关注任务：${monitor.name}` : schedule ? ` · 定时任务：${schedule.name || schedule.instruction.slice(0, 32)}` : ""}${options.bookmarkedOnly ? " · 仅收藏" : ""}`,
     `条数：${items.length}`,
     "",
   ];

@@ -8,6 +8,8 @@ export interface TemplateSourceSpec {
   url?: string;
   /** Fallback addresses tried in order when `url` is unreachable (see the RSS plugin). */
   mirrors?: string[];
+  /** Plugin-specific source configuration fields (e.g. taobao/jd/finance_fx/flight_hotel). */
+  config?: Record<string, unknown>;
 }
 
 export interface MonitorTemplate {
@@ -58,6 +60,137 @@ export const TEMPLATES: MonitorTemplate[] = [
     volume: { mode: "continuous", minIntervalMinutes: 30, topK: 6, maxTasksPerDay: 24 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch", "citations_lookup", "github_search_code"],
+  },
+  {
+    id: "shop-lychee-icewine",
+    title: "悦荔旗舰店荔枝冰酒盯货",
+    description:
+      "从淘宝、京东的悦荔官方旗舰店持续盯货荔枝冰酒，发现补货上架立即备好下单接力链接并第一时间通知你付款。",
+    tags: ["电商盯货", "淘宝京东", "补货提醒"],
+    intent:
+      "紧盯淘宝与京东「悦荔官方旗舰店」的荔枝冰酒上架、补货与到手价变动；一旦发现有货或补货信号，立即核对规格与券后价格，生成官方直达下单/购物车接力链接，并发送通知提醒我确认付款。",
+    source: {
+      type: "taobao",
+      name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
+      config: {
+        keyword: "悦荔官方旗舰店 荔枝冰酒",
+        mode: "handoff",
+        remindTime: "10:00",
+      },
+    },
+    sources: [
+      {
+        type: "taobao",
+        name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
+        config: {
+          keyword: "悦荔官方旗舰店 荔枝冰酒",
+          mode: "handoff",
+          remindTime: "10:00",
+        },
+      },
+      {
+        type: "jd",
+        name: "京东 · 悦荔官方旗舰店荔枝冰酒",
+        config: {
+          keyword: "悦荔官方旗舰店 荔枝冰酒",
+          mode: "handoff",
+          remindTime: "10:00",
+        },
+      },
+    ],
+    volume: { mode: "immediate", minIntervalMinutes: 15, topK: 4, maxTasksPerDay: 16 },
+    output: { channel: "local", notify: "always" },
+    tools: ["taobao_search", "taobao_purchase_handoff", "jd_search", "jd_purchase_handoff", "web_fetch"],
+  },
+  {
+    id: "fx-exchange-watch",
+    title: "美元与日元换汇好价盯盘",
+    description:
+      "实时追踪美元、日元兑人民币汇率波动，跌破目标换汇线或出现明显异动时，自动算好换汇金额提醒你出手。",
+    tags: ["个人理财", "汇率盯盘", "跨境换汇"],
+    intent:
+      "持续关注美元（USD/CNY）与日元（JPY/CNY）汇率走势；当汇率触及心仪区间或单日波动明显时，用中文给出当前牌价、每换 1 万人民币可多兑多少外币以及近期走势参考，无明显变化则安静跳过。",
+    source: {
+      type: "finance_fx",
+      name: "美元兑人民币汇率 (USD/CNY)",
+      config: {
+        market: "fx",
+        base: "USD",
+        quote: "CNY",
+        belowThreshold: 7.15,
+      },
+    },
+    sources: [
+      {
+        type: "finance_fx",
+        name: "美元兑人民币汇率 (USD/CNY)",
+        config: {
+          market: "fx",
+          base: "USD",
+          quote: "CNY",
+          belowThreshold: 7.15,
+        },
+      },
+      {
+        type: "finance_fx",
+        name: "日元兑人民币汇率 (JPY/CNY)",
+        config: {
+          market: "fx",
+          base: "JPY",
+          quote: "CNY",
+          belowThreshold: 0.047,
+        },
+      },
+    ],
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 12 },
+    output: { channel: "local", notify: "always" },
+    tools: ["fx_rates"],
+  },
+  {
+    id: "holiday-travel-watch",
+    title: "假期特价机票与酒店盯价",
+    description:
+      "按出行航线与目的地城市跟进机票、酒店价格动态，每天在预算范围内汇总携程、Trip.com 与美团比价清单提醒预订。",
+    tags: ["差旅出行", "特价机酒", "行程比价"],
+    intent:
+      "跟进目标航线机票与目的地酒店的每日价格与房态提醒；按预算上限整理各平台官方比价直达链接与出行建议，价格合适或临近出发窗口时及时提醒我确认预订。",
+    source: {
+      type: "flight_hotel",
+      name: "热门航线机票盯价",
+      config: {
+        kind: "flight",
+        from: "北京",
+        to: "上海",
+        budget: 800,
+        remindTime: "09:30",
+      },
+    },
+    sources: [
+      {
+        type: "flight_hotel",
+        name: "热门航线机票盯价",
+        config: {
+          kind: "flight",
+          from: "北京",
+          to: "上海",
+          budget: 800,
+          remindTime: "09:30",
+        },
+      },
+      {
+        type: "flight_hotel",
+        name: "目的地酒店比价提醒",
+        config: {
+          kind: "hotel",
+          city: "上海",
+          budget: 600,
+          remindTime: "09:30",
+        },
+      },
+    ],
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 10 },
+    output: { channel: "local", notify: "always" },
+    tools: ["travel_search_links"],
   },
   {
     id: "ai-wechat-media",
@@ -177,6 +310,7 @@ export function templateById(id: string): MonitorTemplate | undefined {
 /** Source config a template spec materialises; only fields the spec declares. */
 function templateSourceConfig(spec: TemplateSourceSpec): Record<string, unknown> {
   return {
+    ...(spec.config ? { ...spec.config } : {}),
     ...(spec.query ? { query: spec.query } : {}),
     ...(spec.url ? { url: spec.url } : {}),
     ...(spec.mirrors?.length ? { mirrors: [...spec.mirrors] } : {}),

@@ -36,7 +36,13 @@ import {
   rejectOutbox,
 } from "./outbox.js";
 import { recordMemoryItem } from "./memory-rsi.js";
-import { appendHistoryJournal, ensureMemoryFiles } from "./memory.js";
+import {
+  appendHistoryJournal,
+  ensureMemoryFiles,
+  parseProfileEntries,
+  readHistoryJournal,
+  readProfile,
+} from "./memory.js";
 import { registerMemoryRoutes } from "./routes/memory.js";
 import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { registerPluginOpsRoutes } from "./routes/plugins-ops.js";
@@ -274,6 +280,30 @@ function publicSettings() {
       active: connection.id === settings.activeConnectionId,
     };
   });
+  let profileHints: Array<{ dimension: string; text: string }> = [];
+  let recentActivities: Array<{ kind: string; title: string }> = [];
+  try {
+    const knownSecrets = secretsFromConfig(store.config);
+    profileHints = parseProfileEntries(readProfile(store))
+      .slice(-12)
+      .map((entry) => ({
+        dimension: entry.dimension,
+        text: String(stripSecretsDeep(entry.text, knownSecrets)).slice(0, 120),
+      }));
+    const journal = readHistoryJournal(store);
+    recentActivities = journal.content
+      .split(/\r?\n/)
+      .map((line) => /^-\s+\d{2}:\d{2}:\d{2}\s+\(([^)]+)\)\s+(.+)$/.exec(line.trim()))
+      .filter((m): m is RegExpExecArray => Boolean(m))
+      .slice(-8)
+      .reverse()
+      .map((m) => ({
+        kind: m[1],
+        title: String(stripSecretsDeep(m[2].replace(/\s*\[[^\]]+\]\s*$/, ""), knownSecrets)).slice(0, 120),
+      }));
+  } catch {
+    // non-fatal personalization signals
+  }
   return {
     hasKey: store.hasApiKey(provider.id),
     provider: provider.id,
@@ -281,6 +311,7 @@ function publicSettings() {
     model: settings.model,
     apiConnections,
     activeConnectionId: settings.activeConnectionId ?? "",
+    backgroundConnectionId: settings.backgroundConnectionId ?? "",
     backgroundProvider: settings.backgroundProvider ?? "",
     backgroundModel: settings.backgroundModel ?? "",
     ollamaBaseUrl: ollamaBaseUrl ?? "",
@@ -319,6 +350,8 @@ function publicSettings() {
     account: store.account,
     recentSender,
     profileProbe: runtime.profileProbeStatus(),
+    profileHints,
+    recentActivities,
   };
 }
 
@@ -609,10 +642,12 @@ app.get("/api/digest", (req, res) => {
 app.get("/api/export", (req, res) => {
   const format = req.query.format === "json" ? "json" : "md";
   const monitorId = typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
+  const scheduleId = typeof req.query.scheduleId === "string" && req.query.scheduleId.trim() ? req.query.scheduleId.trim() : undefined;
   if (monitorId && !store.getMonitor(monitorId)) return fail(res, 404, "not_found", "关注任务不存在");
+  if (scheduleId && !store.getSchedule(scheduleId)) return fail(res, 404, "not_found", "定时任务不存在");
   const days = intParam(req.query.days, 30, 1, 365);
   const bookmarkedOnly = String(req.query.bookmarked ?? "") === "1";
-  const result = buildExport(store, { monitorId, days, bookmarkedOnly });
+  const result = buildExport(store, { monitorId, scheduleId, days, bookmarkedOnly });
   const stamp = result.dateStamp;
   if (format === "json") {
     res.setHeader("Content-Disposition", `attachment; filename="heron-${stamp}${bookmarkedOnly ? "-saved" : ""}.json"`);
@@ -763,6 +798,12 @@ app.post("/api/settings", (req, res) => {
     keyProvider: typeof body.keyProvider === "string" ? body.keyProvider : undefined,
     provider: providerInfo.id,
     model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+    activeConnectionId:
+      typeof body.activeConnectionId === "string" && body.activeConnectionId.trim()
+        ? body.activeConnectionId.trim()
+        : undefined,
+    backgroundConnectionId:
+      typeof body.backgroundConnectionId === "string" ? body.backgroundConnectionId.trim() : undefined,
     backgroundProvider: typeof body.backgroundProvider === "string" ? body.backgroundProvider.trim() : undefined,
     backgroundModel: typeof body.backgroundModel === "string" ? body.backgroundModel.trim() : undefined,
     customProviders,

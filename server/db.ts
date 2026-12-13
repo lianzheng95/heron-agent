@@ -549,7 +549,7 @@ export class Db {
       const now = new Date().toISOString();
       this.handle
         .prepare("INSERT OR IGNORE INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
-        .run(sessionId, "新对话", existing?.created_at ?? now, existing?.created_at ?? now);
+        .run(sessionId, "新会话", existing?.created_at ?? now, existing?.created_at ?? now);
       this.handle.prepare("UPDATE chat_messages SET session_id = ? WHERE session_id IS NULL").run(sessionId);
     }
     if (version < 10) {
@@ -771,6 +771,26 @@ export class Db {
         "CREATE INDEX IF NOT EXISTS chat_sessions_parent ON chat_sessions (parent_session_id, created_at DESC)",
       );
     }
+    // Additive, backward-compatible column for full historical task config snapshots (v1.0.4).
+    this.addColumnIfMissing("intent_history", "snapshot_json", "TEXT");
+    // Per-session API connection binding so different sessions & nodes can use distinct APIs (v1.0.4).
+    this.addColumnIfMissing("chat_sessions", "api_connection_id", "TEXT");
+    // Backend registry of all 50 pet animation usage scenarios and motion generation prompts (v1.0.4).
+    this.handle.exec(`
+      CREATE TABLE IF NOT EXISTS pet_animation_scenes (
+        id             TEXT PRIMARY KEY,
+        scene_no       INTEGER NOT NULL,
+        name           TEXT NOT NULL,
+        category       TEXT NOT NULL,
+        usage_scenario TEXT NOT NULL,
+        one_line       TEXT NOT NULL DEFAULT '',
+        motion_prompt  TEXT NOT NULL,
+        seconds        REAL NOT NULL DEFAULT 4,
+        is_loop        INTEGER NOT NULL DEFAULT 0,
+        default_webm   TEXT,
+        updated_at     TEXT NOT NULL
+      );
+    `);
   }
 
   private addColumnIfMissing(table: string, column: string, definition: string): void {

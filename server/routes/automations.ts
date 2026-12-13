@@ -169,6 +169,7 @@ export function registerAutomationRoutes(
     const schedule = store.getSchedule(id);
     if (schedule) {
       try {
+        const beforeSnap = JSON.stringify(store.scheduleToConfigSnapshot(schedule));
         const updated = store.updateSchedule(id, {
           name: typeof body.name === "string" ? body.name : undefined,
           group: typeof body.group === "string" ? body.group : undefined,
@@ -181,6 +182,12 @@ export function registerAutomationRoutes(
           output: body.output,
           workspaceDir,
         });
+        if (updated) {
+          const nextSnap = store.scheduleToConfigSnapshot(updated);
+          if (JSON.stringify(nextSnap) !== beforeSnap) {
+            store.recordConfigSnapshot(updated.id, updated.instruction, "manual", nextSnap);
+          }
+        }
         const item = store.listAutomations().find((a) => a.id === id);
         res.json({ ok: true, automation: item, schedule: updated });
       } catch (error) {
@@ -223,7 +230,14 @@ export function registerAutomationRoutes(
       patch.lastBatchAt = null;
     }
 
+    const beforeSnap = JSON.stringify(store.monitorToConfigSnapshot(monitor));
     const updated = store.updateMonitor(id, patch);
+    if (updated) {
+      const nextSnap = store.monitorToConfigSnapshot(updated);
+      if (JSON.stringify(nextSnap) !== beforeSnap) {
+        store.recordConfigSnapshot(updated.id, updated.intent, "manual", nextSnap);
+      }
+    }
     if (updated?.enabled) runtime.wake(updated.sourceIds);
     const item = store.listAutomations().find((a) => a.id === id);
     res.json({ ok: true, automation: item, monitor: updated });
@@ -284,5 +298,211 @@ export function registerAutomationRoutes(
     if (!session) return fail(res, 404, "not_found", "自动化任务不存在");
     runtime.events.emit("chat_updated", { sessionId: session.id });
     res.json({ ok: true, session });
+  });
+
+  /**
+   * Clone any automation (Monitor or Schedule). Clones always start paused
+   * (`enabled: false`) so the user can adjust parameters before starting them.
+   */
+  app.post("/api/automations/:id/clone", (req, res) => {
+    const id = String(req.params.id ?? "");
+    const suffix = "（副本）";
+    const schedule = store.getSchedule(id);
+    if (schedule) {
+      try {
+        const baseName = schedule.name || schedule.instruction.slice(0, 32) || "定时任务";
+        const existingNames = new Set(
+          store.listSchedules().map((item) => item.name || item.instruction.slice(0, 32)),
+        );
+        let nextName = `${baseName}${suffix}`;
+        let counter = 2;
+        while (existingNames.has(nextName)) {
+          nextName = `${baseName}${suffix} ${counter}`;
+          counter += 1;
+        }
+        const cloned = store.addSchedule({
+          name: nextName,
+          group: schedule.group,
+          instruction: schedule.instruction,
+          timeOfDay: schedule.timeOfDay,
+          frequency: schedule.frequency,
+          weekday: schedule.weekday,
+          enabled: false,
+          tools: schedule.tools,
+          output: schedule.output,
+          workspaceDir: schedule.workspaceDir,
+          originType: "manual",
+          provenanceTags: [`clone:${schedule.id}`],
+        });
+        try {
+          appendHistoryJournal(store, {
+            kind: "schedule_created",
+            title: `克隆定时任务「${cloned.name || nextName}」`,
+            detail: `${cloned.timeOfDay} (${cloned.frequency}) · 默认已暂停`,
+            scheduleId: cloned.id,
+            provenanceTags: cloned.provenanceTags,
+          });
+        } catch {
+          // non-fatal
+        }
+        runtime.events.emit("automation_updated", { id: cloned.id, kind: "schedule" });
+        res.json({ ok: true, id: cloned.id, kind: "schedule", schedule: cloned });
+      } catch (error) {
+        fail(res, 400, "clone_failed", error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    const monitor = store.getMonitor(id);
+    if (!monitor) return fail(res, 404, "not_found", "自动化任务不存在");
+    try {
+      const existingNames = new Set(store.listMonitors().map((item) => item.name));
+      let nextName = `${monitor.name}${suffix}`;
+      let counter = 2;
+      while (existingNames.has(nextName)) {
+        nextName = `${monitor.name}${suffix} ${counter}`;
+        counter += 1;
+      }
+      const cloned = store.addMonitor({
+        name: nextName,
+        intent: monitor.intent,
+        sourceIds: monitor.sourceIds.filter((sid) => Boolean(store.getSource(sid))),
+        enabled: false,
+        volume: monitor.volume,
+        output: monitor.output ?? { channel: "local", notify: "always" },
+        tools: monitor.tools,
+        ...(monitor.group ? { group: monitor.group } : {}),
+        ...(monitor.workspaceDir ? { workspaceDir: monitor.workspaceDir } : {}),
+        ...(monitor.maxSummaryChars ? { maxSummaryChars: monitor.maxSummaryChars } : {}),
+        originType: "clone",
+        provenanceTags: [`clone:${monitor.id}`],
+        intentSource: "clone",
+      });
+      try {
+        appendHistoryJournal(store, {
+          kind: "monitor_created",
+          title: `克隆任务「${cloned.name}」`,
+          detail: `${cloned.intent.slice(0, 140)} · 默认已暂停`,
+          monitorId: cloned.id,
+          provenanceTags: cloned.provenanceTags,
+        });
+      } catch {
+        // non-fatal
+      }
+      runtime.events.emit("automation_updated", { id: cloned.id, kind: "event" });
+      res.json({ ok: true, id: cloned.id, kind: "monitor", monitor: cloned });
+    } catch (error) {
+      fail(res, 400, "clone_failed", error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  app.get("/api/automations/:id/history", (req, res) => {
+    const id = String(req.params.id ?? "");
+    const schedule = store.getSchedule(id);
+    if (schedule) {
+      let raw = store.listIntentHistory(schedule.id, 20);
+      const currentSnap = store.scheduleToConfigSnapshot(schedule);
+      if (raw.length === 0) {
+        store.recordConfigSnapshot(
+          schedule.id,
+          schedule.instruction,
+          schedule.originType ?? "manual",
+          currentSnap,
+        );
+        raw = store.listIntentHistory(schedule.id, 20);
+      }
+      const history = raw.map((entry) => ({
+        ...entry,
+        snapshot: entry.snapshot ?? { ...currentSnap, instruction: entry.intent },
+      }));
+      res.json({ ok: true, history });
+      return;
+    }
+    const monitor = store.getMonitor(id);
+    if (!monitor) return fail(res, 404, "not_found", "自动化任务不存在");
+    let raw = store.listIntentHistory(monitor.id, 20);
+    const currentSnap = store.monitorToConfigSnapshot(monitor);
+    if (raw.length === 0) {
+      store.recordConfigSnapshot(
+        monitor.id,
+        monitor.intent,
+        monitor.originType ?? "manual",
+        currentSnap,
+      );
+      raw = store.listIntentHistory(monitor.id, 20);
+    }
+    const history = raw.map((entry) => ({
+      ...entry,
+      snapshot: entry.snapshot ?? { ...currentSnap, intent: entry.intent },
+    }));
+    res.json({ ok: true, history });
+  });
+
+  app.post("/api/automations/:id/history/:entryId/restore", (req, res) => {
+    const id = String(req.params.id ?? "");
+    const entryId = String(req.params.entryId ?? "");
+    const schedule = store.getSchedule(id);
+    if (schedule) {
+      const entry = store.listIntentHistory(schedule.id, 50).find((item) => item.id === entryId);
+      if (!entry) return fail(res, 404, "not_found", "历史配置版本不存在");
+      const snap = entry.snapshot;
+      try {
+        const updated = store.updateSchedule(schedule.id, {
+          name: snap?.name !== undefined ? snap.name : undefined,
+          instruction: snap?.instruction ?? entry.intent,
+          workspaceDir: snap ? (snap.workspaceDir ?? null) : undefined,
+          frequency: snap?.frequency,
+          timeOfDay: snap?.timeOfDay,
+          weekday: snap?.frequency === "weekly" ? (snap.weekday ?? 1) : null,
+          tools: snap?.tools,
+          output: snap?.output,
+        });
+        if (updated) {
+          store.recordConfigSnapshot(
+            updated.id,
+            updated.instruction,
+            "restore",
+            store.scheduleToConfigSnapshot(updated),
+          );
+        }
+        const item = store.listAutomations().find((a) => a.id === schedule.id);
+        runtime.events.emit("automation_updated", { id: schedule.id, kind: "schedule" });
+        res.json({ ok: true, automation: item, schedule: updated });
+      } catch (error) {
+        fail(res, 400, "restore_failed", error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    const monitor = store.getMonitor(id);
+    if (!monitor) return fail(res, 404, "not_found", "自动化任务不存在");
+    const entry = store.listIntentHistory(monitor.id, 50).find((item) => item.id === entryId);
+    if (!entry) return fail(res, 404, "not_found", "历史配置版本不存在");
+    const snap = entry.snapshot;
+    const validSources = snap?.sourceIds?.filter((sid) => Boolean(store.getSource(sid))) ?? [];
+    const updated = store.updateMonitor(monitor.id, {
+      name: snap?.name || monitor.name,
+      intent: snap?.intent || entry.intent,
+      ...(validSources.length > 0 ? { sourceIds: validSources } : {}),
+      ...(snap ? { workspaceDir: snap.workspaceDir ?? null } : {}),
+      ...(snap?.volume ? { volume: snap.volume } : {}),
+      ...(snap?.tools ? { tools: snap.tools } : {}),
+      ...(snap?.output ? { output: snap.output } : {}),
+      intentSource: "restore",
+      clearPending: true,
+      lastBatchAt: null,
+    });
+    if (updated) {
+      store.recordConfigSnapshot(
+        updated.id,
+        updated.intent,
+        "restore",
+        store.monitorToConfigSnapshot(updated),
+      );
+      if (updated.enabled) runtime.wake(updated.sourceIds);
+    }
+    const item = store.listAutomations().find((a) => a.id === monitor.id);
+    runtime.events.emit("automation_updated", { id: monitor.id, kind: "event" });
+    res.json({ ok: true, automation: item, monitor: updated });
   });
 }

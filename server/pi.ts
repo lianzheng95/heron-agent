@@ -191,6 +191,8 @@ export interface ChatToolContext {
   getTask(id: string): Task | undefined;
   /** Resolve the active user's API key per provider without relying on global process.env. */
   apiKeyFor?(provider: string): string | undefined;
+  /** Per-session / per-turn model override so concurrent sessions can use different API connections. */
+  modelOverride?: { provider: string; model: string };
   ollamaBaseUrl?: string;
 }
 
@@ -1731,13 +1733,15 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
 export function createChatAgent(ctx: ChatToolContext, extras: ChatPromptExtras = {}) {
   const state = ctx.getState();
   const customProviders = state.settings.customProviders;
+  const targetProvider = ctx.modelOverride?.provider || state.settings.provider;
+  const targetModel = ctx.modelOverride?.model || state.settings.model;
   const models = getModels({
     customProviders,
     ollamaBaseUrl: ctx.ollamaBaseUrl,
-    ensureProviderId: state.settings.provider,
-    ensureModelId: state.settings.model,
+    ensureProviderId: targetProvider,
+    ensureModelId: targetModel,
   });
-  const model = resolveModel(models, state.settings.provider, state.settings.model, customProviders, ctx.ollamaBaseUrl);
+  const model = resolveModel(models, targetProvider, targetModel, customProviders, ctx.ollamaBaseUrl);
   const agent = new Agent({
     initialState: {
       systemPrompt: chatSystemPrompt(state, extras),
