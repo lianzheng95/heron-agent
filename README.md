@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.4-0f766e?style=flat-square" alt="v1.0.4" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.5-0f766e?style=flat-square" alt="v1.0.5" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**当前版本 v1.0.4**（v1.0.0 是第一个正式发布版本）。
+**当前版本 v1.0.5**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -46,7 +46,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 - **多模型路由、按节点绑定与 Fork**：按服务商配置 API Key 即可解锁该服务商旗下全部模型；支持区分配置**默认编排模型**与**默认执行模型**，并在会话内按会话/消息节点独立切换模型；任意消息位置可 Fork 成新分支并继承该节点模型。
 - **全链路溯源**：对话 → 任务 → 收件箱 → 处理结果 → 日报/周报 → 收藏，全程带来源标签，界面一键回溯。
 
-### 信息源与工具（59 个插件 · 218 个工具）
+### 信息源与工具（59 个插件 · 219 个工具）
 
 | 分类 | 覆盖 |
 |---|---|
@@ -67,17 +67,18 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 
 ### 在线文档 / 表格 / 演示
 
-内置对标飞书文档、表格、演示的三大办公应用，同一套能力以 **107 个 Agent 工具**完整暴露给 Heron。
+内置严格对标飞书云文档、电子表格、幻灯片的三大办公应用，沉浸式单顶栏与嵌套云空间文件夹树统一串联，同一套能力以 **107 个 Agent 工具**完整暴露给 Heron。
 
-- **文档**：块级编辑、行内富文本、评论、大纲、版本历史、Markdown / Word 导出。
-- **表格**：多工作表、80 个函数、公式平移、条件格式、数据验证、图表、Excel / CSV 导入导出。
-- **演示**：8 种版式、6 套主题、元素动画、放映模式、PPTX 导入导出。
+- **文档**：块级写作、划词悬浮工具栏、行内独立字号、分类 `/` 斜杠菜单、离线 Mermaid 流程图/思维导图/时序图、14 色高亮块、带引用划词评论、大纲、版本历史、Word / Markdown 导入导出。
+- **表格**：多工作表与标签配色、116 个内置函数、智能公式补全与参数提示、点选单元格引用与 `F4` 绝对引用切换、格式刷、条件格式、胶囊下拉验证、透视表与图表、10 套带公式行业模板、Excel / CSV 导入导出。
+- **演示**：8 种版式、6 套主题、双击形状内嵌文字、空白框选与多选浮动栏、画布缩放与图片粘贴/拖拽上传、元素动画与页间切换、全屏网格总览与画笔批注放映、PPTX 导入导出。
 
 ### 记忆与简报
 
 - **4 层 Memory RSI**：工作上下文 → 情景记忆 → 语义记忆 → 核心画像，自动去重合并、纠错覆写、按遗忘曲线调整权重。
+- **内部应用全链路操作感知**：用户在在线文档/表格/演示、专业工作台、监控/定时任务、收藏与画像中的主动操作均被自动记录并按 30 分钟会话智能合并，供主对话、`list_activities` 工具与后台任务实时感知。
 - **核心画像可编辑**：`memory/USER.md` 就是你的档案，随时查看、修改、回滚。
-- **日报 / 周报**：自动沉淀每天、每周的产出与花费，支持导出 Markdown。
+- **日报 / 周报**：自动沉淀每天、每周的监控产出、内部应用创作足迹与花费，支持分类筛选、应用内一键深链回跳与导出 Markdown。
 
 ### 桌宠
 
@@ -177,14 +178,15 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.5 发布说明](docs/releases/v1.0.5.md) | 办公套件全面对标飞书升级（文档/表格/演示）与内部应用操作全链路感知、简报深链闭环 |
 | [v1.0.4 发布说明](docs/releases/v1.0.4.md) | 48px 标题栏与框架重做、新人引导、任务与会话重排、单列用户配置与双层模型路由 |
 | [v1.0.3 发布说明](docs/releases/v1.0.3.md) | 透明彩色图标、工作区选择器重做 |
 | [v1.0.2 发布说明](docs/releases/v1.0.2.md) | 图标、更新提速、侧栏与视觉、模型修正 |
 | [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |
-| [更新日志](docs/CHANGELOG.md) | 1.0.4 ～ 1.0.0 与历史版本变更 |
+| [更新日志](docs/CHANGELOG.md) | 1.0.5 ～ 1.0.0 与历史版本变更 |
 | [架构设计](docs/architecture.md) | 控制面 / 任务面、数据流 |
-| [插件与信息源](docs/sources.md) | 59 个插件、218 个工具清单 |
+| [插件与信息源](docs/sources.md) | 59 个插件、219 个工具清单 |
 | [插件开发](docs/plugins.md) | 自定义插件 SDK |
 | [工作台](docs/workbench.md) | 34 个场景、技能与产物 |
 | [办公套件](docs/office-suite/ARCHITECTURE.md) | 文档 / 表格 / 演示架构与 API |

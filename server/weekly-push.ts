@@ -19,7 +19,9 @@ export function pushWeeklyEvent(store: Store, now = new Date()): WeeklyPushResul
   const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
   const report = buildWeeklyReport(store, safeNow);
   const title = `周报 · ${shortDate(report.start)} – ${shortDate(report.end)}`;
-  if (!report.done && !report.cancelled) return { created: false, start: report.start, end: report.end, title };
+  if (!report.done && !report.cancelled && !report.activityCount) {
+    return { created: false, start: report.start, end: report.end, title };
+  }
 
   const source = ensureDigestSource(store);
   const result = store.db.run(

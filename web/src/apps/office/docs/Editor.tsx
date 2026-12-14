@@ -16,7 +16,8 @@ import type { OfficeNotify } from "../types";
 import { ApiError, getCurrentUser } from "../../../api";
 import * as docApi from "./api";
 import { BlockList, StaticBlocks, type BlockBridge, type DropTarget } from "./blocks";
-import type { FocusRequest, InlineEditorHandle, InlineFormat, MentionTrigger } from "./InlineEditor";
+import type { FocusRequest, InlineEditorHandle, InlineFormat, MentionTrigger, SlashTrigger } from "./InlineEditor";
+import { MERMAID_TEMPLATES } from "./mermaid-svg";
 import {
   DOCS_AI_ACTION_OPTIONS,
   MAX_AI_INSTRUCTION,
@@ -187,6 +188,7 @@ import {
 // Batch 12：文档演示模式（全屏分页放映，只读渲染；纯逻辑在 present.ts）。
 import { DocPresenter } from "./present-view";
 import type {
+  Align,
   BlockType,
   DocAiRequest,
   DocBlock,
@@ -222,8 +224,15 @@ const SAVE_LABEL: Record<SaveState, string> = {
   refreshed: "已刷新",
 };
 
-const TEXT_COLORS = ["#0e1116", "#3370ff", "#2f7a5a", "#a2701c", "#b0433d", "#7c4dff"];
-const BG_COLORS = ["#fff3b0", "#dcefe2", "#e8f0ff", "#fbe3df", "#e8e0f4", "#f2f4f6"];
+const TEXT_COLORS = [
+  "#0e1116", "#646a73", "#d83931", "#de7802", "#dc9b04",
+  "#2ea121", "#14a9c9", "#245bdb", "#6425d0", "#c41d7f",
+];
+const BG_COLORS = [
+  "#fff3b0", "#fde2e2", "#ffe8d6", "#e7f6ec", "#e6f7fb",
+  "#e8f0ff", "#f2ecfd", "#fdeaf3", "#f2f4f6", "#edf1f5",
+];
+const FONT_SIZE_OPTIONS = [12, 14, 15, 16, 18, 20, 24, 28, 32] as const;
 
 /** 智能排版报告（Batch 10）：plan 是纯函数预计算的结果，applied 表示已写入正文。 */
 interface SmartFormatReportState {
@@ -379,12 +388,12 @@ function plainBlockText(block: DocBlock): string {
   return textOfSpans(block.spans);
 }
 
-function marksAt(spans: InlineSpan[] | undefined, offset: number): Record<string, boolean | string> {
+function marksAt(spans: InlineSpan[] | undefined, offset: number): Record<string, boolean | string | number> {
   if (!spans?.length) return {};
   let cursor = 0;
   for (const span of spans) {
     if (offset <= cursor + span.text.length) {
-      const marks: Record<string, boolean | string> = {};
+      const marks: Record<string, boolean | string | number> = {};
       if (span.bold) marks.bold = true;
       if (span.italic) marks.italic = true;
       if (span.underline) marks.underline = true;
@@ -393,6 +402,7 @@ function marksAt(spans: InlineSpan[] | undefined, offset: number): Record<string
       if (span.highlight) marks.highlight = true;
       if (span.color) marks.color = span.color;
       if (span.bg) marks.bg = span.bg;
+      if (span.fontSize) marks.fontSize = span.fontSize;
       if (span.link) marks.link = span.link;
       return marks;
     }
@@ -404,7 +414,8 @@ function marksAt(spans: InlineSpan[] | undefined, offset: number): Record<string
 type Shortcut =
   | { kind: "heading"; level: number; length: number }
   | { kind: "bulleted_list" | "numbered_list" | "todo" | "quote"; length: number; checked?: boolean }
-  | { kind: "code" }
+  | { kind: "code"; language?: string }
+  | { kind: "equation" }
   | { kind: "divider" };
 
 function detectShortcut(text: string): Shortcut | undefined {
@@ -417,8 +428,95 @@ function detectShortcut(text: string): Shortcut | undefined {
   if (/^\[x\]\s/i.test(text)) return { kind: "todo", length: 4, checked: true };
   if (/^>\s/.test(text)) return { kind: "quote", length: 2 };
   if (text === "```") return { kind: "code" };
+  const codeLang = /^```([A-Za-z0-9_+#-]{1,20})\s$/.exec(text);
+  if (codeLang) return { kind: "code", language: codeLang[1].toLowerCase() };
+  if (text === "$$") return { kind: "equation" };
   if (text === "---") return { kind: "divider" };
   return undefined;
+}
+
+/** 检测单段行内 Markdown 自动转换（`**粗体**` / `` `代码` `` / `~~删除线~~` / `[链接](https://...)` / `$公式$`）。 */
+function detectInlineMarkdown(spans: InlineSpan[]): { spans: InlineSpan[]; caret: number } | null {
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (span.equation || span.mention || span.footnote || span.reminder || span.code) continue;
+    const t = span.text;
+    if (!t) continue;
+    // [text](https://...)
+    const linkMatch = /\[([^\]\n]{1,120})\]\((https?:\/\/[^\s)\n]{1,500})\)$/.exec(t);
+    if (linkMatch) {
+      const before = t.slice(0, linkMatch.index);
+      const prefixLen = spans.slice(0, i).reduce((acc, s) => acc + (s.equation?.length ?? s.text.length), 0) + before.length;
+      const next: InlineSpan[] = [
+        ...spans.slice(0, i),
+        ...(before ? [{ ...span, text: before }] : []),
+        { ...span, text: linkMatch[1], link: linkMatch[2] },
+        ...spans.slice(i + 1),
+      ];
+      return { spans: next, caret: prefixLen + linkMatch[1].length };
+    }
+    // **bold**
+    const boldMatch = /\*\*([^*\n]{1,200})\*\*$/.exec(t);
+    if (boldMatch && !span.bold) {
+      const before = t.slice(0, boldMatch.index);
+      const prefixLen = spans.slice(0, i).reduce((acc, s) => acc + (s.equation?.length ?? s.text.length), 0) + before.length;
+      const next: InlineSpan[] = [
+        ...spans.slice(0, i),
+        ...(before ? [{ ...span, text: before }] : []),
+        { ...span, text: boldMatch[1], bold: true },
+        ...spans.slice(i + 1),
+      ];
+      return { spans: next, caret: prefixLen + boldMatch[1].length };
+    }
+    // ~~strike~~
+    const strikeMatch = /~~([^~\n]{1,200})~~$/.exec(t);
+    if (strikeMatch && !span.strike) {
+      const before = t.slice(0, strikeMatch.index);
+      const prefixLen = spans.slice(0, i).reduce((acc, s) => acc + (s.equation?.length ?? s.text.length), 0) + before.length;
+      const next: InlineSpan[] = [
+        ...spans.slice(0, i),
+        ...(before ? [{ ...span, text: before }] : []),
+        { ...span, text: strikeMatch[1], strike: true },
+        ...spans.slice(i + 1),
+      ];
+      return { spans: next, caret: prefixLen + strikeMatch[1].length };
+    }
+    // `code`
+    const codeMatch = /(?:^|[^`])`([^`\n]{1,200})`$|\A`([^`\n]{1,200})`$/.exec(t) ?? /`([^`\n]{1,200})`$|\b/.exec("");
+    if (codeMatch && (codeMatch[1] || codeMatch[2])) {
+      const inner = codeMatch[1] ?? codeMatch[2]!;
+      const rawStart = t.lastIndexOf(`\`${inner}\``);
+      if (rawStart >= 0 && (rawStart === 0 || t[rawStart - 1] !== "`")) {
+        const before = t.slice(0, rawStart);
+        const prefixLen = spans.slice(0, i).reduce((acc, s) => acc + (s.equation?.length ?? s.text.length), 0) + before.length;
+        const next: InlineSpan[] = [
+          ...spans.slice(0, i),
+          ...(before ? [{ ...span, text: before }] : []),
+          { ...span, text: inner, code: true },
+          ...spans.slice(i + 1),
+        ];
+        return { spans: next, caret: prefixLen + inner.length };
+      }
+    }
+    // $latex$ (exclude $$ and prices like $100 followed by space without closing $)
+    const eqMatch = /(?:^|[^$\\])\$([^$\n]{1,120})\$$/.exec(t);
+    if (eqMatch && eqMatch[1] && !/^\d+(\.\d+)?$/.test(eqMatch[1].trim())) {
+      const inner = eqMatch[1].trim();
+      const rawStart = t.lastIndexOf(`$${eqMatch[1]}$`);
+      if (rawStart >= 0 && inner) {
+        const before = t.slice(0, rawStart);
+        const prefixLen = spans.slice(0, i).reduce((acc, s) => acc + (s.equation?.length ?? s.text.length), 0) + before.length;
+        const next: InlineSpan[] = [
+          ...spans.slice(0, i),
+          ...(before ? [{ ...span, text: before }] : []),
+          { text: "", equation: inner },
+          ...spans.slice(i + 1),
+        ];
+        return { spans: next, caret: prefixLen + inner.length };
+      }
+    }
+  }
+  return null;
 }
 
 interface MenuState {
@@ -429,6 +527,8 @@ interface MenuState {
 
 interface SlashState extends MenuState {
   query: string;
+  start: number;
+  end: number;
 }
 
 interface DialogState {
@@ -523,7 +623,13 @@ function DocEditor({
   const [focusRequest, setFocusRequest] = useState<FocusRequest | undefined>(undefined);
   const [panel, setPanel] = useState<"comments" | "versions" | "outline" | null>(null);
   const [commentAnchor, setCommentAnchor] = useState<string | null>(null);
+  const [commentQuoteText, setCommentQuoteText] = useState<string | null>(null);
   const [comments, setComments] = useState<DocComment[]>([]);
+  const [selectionBubblePos, setSelectionBubblePos] = useState<{ x: number; y: number } | null>(null);
+  const [infoPopoverOpen, setInfoPopoverOpen] = useState(false);
+  const [addQuery, setAddQuery] = useState("");
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
   /** 图片区域评论（Batch 6）：面板中短暂高亮的评论 id + 图片上闪烁的区域。 */
   const [commentHighlight, setCommentHighlight] = useState<string | null>(null);
   const [imageFlash, setImageFlash] = useState<{ blockId: string; rect: ImageCommentRect; nonce: number } | null>(null);
@@ -663,6 +769,24 @@ function DocEditor({
   const mountedRef = useRef(true);
   const linkSelectionRef = useRef<{ blockId: string; start: number; end: number } | null>(null);
   const flushSaveRef = useRef<(force?: boolean) => Promise<boolean>>(async () => true);
+  const slashRef = useRef<SlashState | null>(slash);
+  const slashIndexRef = useRef(0);
+  const mentionMenuRef = useRef<MentionMenuState | null>(mentionMenu);
+  const mentionIndexRef = useRef(0);
+  const applySlashOptionRef = useRef<
+    (
+      type: BlockType,
+      level?: number,
+      special?: "footnote" | "reminder" | "mermaid-flowchart" | "mermaid-mindmap" | "mermaid-sequence",
+      overrideSlash?: SlashState,
+    ) => void
+  >(() => undefined);
+  const insertMentionRef = useRef<(mention: Mention) => void>(() => undefined);
+
+  slashRef.current = slash;
+  slashIndexRef.current = slashIndex;
+  mentionMenuRef.current = mentionMenu;
+  mentionIndexRef.current = mentionIndex;
 
   contentRef.current = content;
   titleRef.current = title;
@@ -1504,12 +1628,14 @@ function DocEditor({
   // ------------------------------------------------------- selection tracking
   useEffect(() => {
     const handler = () => {
+      const domSel = window.getSelection();
       const active = document.activeElement as HTMLElement | null;
       const element =
         active?.closest?.("[data-inline-block]") ??
-        ((window.getSelection()?.anchorNode as HTMLElement | null)?.parentElement?.closest("[data-inline-block]") ?? null);
+        ((domSel?.anchorNode as HTMLElement | null)?.parentElement?.closest("[data-inline-block]") ?? null);
       if (!element) {
         setSelection(null);
+        setSelectionBubblePos(null);
         return;
       }
       const blockId = element.getAttribute("data-inline-block");
@@ -1517,6 +1643,19 @@ function DocEditor({
       const handle = editorHandles.current.get(blockId);
       const offsets = handle?.getOffsets() ?? { start: 0, end: 0 };
       setSelection({ blockId, start: offsets.start, end: offsets.end });
+      if (offsets.start !== offsets.end && domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
+        const rect = domSel.getRangeAt(0).getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          const bubbleWidth = 460;
+          const x = Math.max(12, Math.min(window.innerWidth - bubbleWidth - 12, rect.left + rect.width / 2 - bubbleWidth / 2));
+          const y = rect.top > 72 ? rect.top - 46 : rect.bottom + 8;
+          setSelectionBubblePos({ x, y });
+        } else {
+          setSelectionBubblePos(null);
+        }
+      } else {
+        setSelectionBubblePos(null);
+      }
     };
     document.addEventListener("selectionchange", handler);
     return () => document.removeEventListener("selectionchange", handler);
@@ -1739,7 +1878,8 @@ function DocEditor({
               const location = findBlockLocation(draft.blocks, blockId);
               if (!location) return;
               const next = convertBlock(location.block, "code");
-              next.text = "";
+              if (shortcut.language) next.language = shortcut.language;
+              next.text = shortcut.language === "mermaid" ? MERMAID_TEMPLATES.flowchart.code : "";
               next.spans = undefined;
               location.siblings[location.index] = next;
             }, true);
@@ -1747,30 +1887,124 @@ function DocEditor({
             window.setTimeout(() => focusBlockTarget(blockId, "start"), 0);
             return;
           }
+          if (shortcut.kind === "equation") {
+            mutateContent((draft) => {
+              const location = findBlockLocation(draft.blocks, blockId);
+              if (!location) return;
+              const next = convertBlock(location.block, "equation");
+              next.spans = undefined;
+              location.siblings[location.index] = next;
+            }, true);
+            editorHandles.current.get(blockId)?.forceSync([]);
+            window.setTimeout(() => setEquationDialog({ mode: "block", blockId, latex: "" }), 0);
+            return;
+          }
           if (shortcut.kind === "divider") {
+            let nextParagraphId = "";
             mutateContent((draft) => {
               const location = findBlockLocation(draft.blocks, blockId);
               if (!location) return;
               const divider = createBlock("divider");
               const paragraph = createBlock("paragraph");
+              nextParagraphId = paragraph.id;
               location.siblings.splice(location.index, 1, divider, paragraph);
             }, true);
+            if (nextParagraphId) {
+              window.setTimeout(() => focusBlockTarget(nextParagraphId, "start"), 0);
+            }
             return;
           }
         }
       }
+      const inlineMd = detectInlineMarkdown(spans);
+      if (inlineMd) {
+        mutateContent((draft) => {
+          const location = findBlockLocation(draft.blocks, blockId);
+          if (location) {
+            location.block.spans = inlineMd.spans.filter(
+              (span) => span.text.length > 0 || span.equation || span.mention || span.footnote || span.reminder,
+            );
+          }
+        }, true);
+        const handle = editorHandles.current.get(blockId);
+        handle?.forceSync(inlineMd.spans);
+        window.setTimeout(() => handle?.focusAt(inlineMd.caret), 0);
+        return;
+      }
       mutateContent((draft) => {
         const location = findBlockLocation(draft.blocks, blockId);
-        if (location) location.block.spans = spans.filter((span) => span.text.length > 0);
+        if (location) {
+          location.block.spans = spans.filter(
+            (span) => span.text.length > 0 || span.equation || span.mention || span.footnote || span.reminder,
+          );
+        }
       });
-      if (slash && slash.blockId === blockId) {
-        if (!text.startsWith("/")) setSlash(null);
-        else setSlash({ ...slash, query: text.slice(1) });
-      }
     },
-    [mutateContent, slash, focusBlockTarget],
+    [mutateContent, focusBlockTarget],
   );
 
+  const slashOptions = useMemo(() => {
+    const query = slash?.query.trim().toLowerCase() ?? "";
+    const options: Array<{
+      group: string;
+      type: BlockType;
+      level?: number;
+      label: string;
+      icon: string;
+      hint: string;
+      special?: "footnote" | "reminder" | "mermaid-flowchart" | "mermaid-mindmap" | "mermaid-sequence";
+    }> = [];
+    const push = (
+      type: BlockType,
+      label: string,
+      icon: string,
+      hint: string,
+      group: string,
+      level?: number,
+      special?: "footnote" | "reminder" | "mermaid-flowchart" | "mermaid-mindmap" | "mermaid-sequence",
+    ) => {
+      if (!query || `${label} ${type} ${hint} ${special ?? ""}`.toLowerCase().includes(query)) {
+        options.push({ group, type, level, label, icon, hint, special });
+      }
+    };
+    push("paragraph", "正文", "¶", "普通段落", "文本与标题");
+    HEADING_LEVELS.forEach((level) => push("heading", `标题 ${level}`, `H${level}`, `第 ${level} 级标题`, "文本与标题", level));
+    push("bulleted_list", "无序列表", "•", "项目符号列表", "列表与待办");
+    push("numbered_list", "有序列表", "1.", "数字编号列表", "列表与待办");
+    push("todo", "待办事项", "☑", "可勾选的任务清单", "列表与待办");
+    push("callout", "高亮块", "💡", "14 色主题高亮提示框（可换图标）", "高亮与容器");
+    push("quote", "引用", "❝", "单段引用", "高亮与容器");
+    push("quote_container", "引用容器", "❞", "多段落引用容器（可切换提示/警告/要点）", "高亮与容器");
+    push("toggle", "折叠块", "▸", "可折叠展开的内容组", "高亮与容器");
+    push("code", "流程图", "⬡", "本地 Mermaid 流程图（支持实时预览）", "媒体与图表", undefined, "mermaid-flowchart");
+    push("code", "思维导图", "🌿", "本地 Mermaid 思维导图", "媒体与图表", undefined, "mermaid-mindmap");
+    push("code", "时序图", "⇄", "本地 Mermaid 时序交互图", "媒体与图表", undefined, "mermaid-sequence");
+    push("table", "表格", "▦", "支持多行单元格、合并、底色与拖拽列宽", "媒体与图表");
+    push("code", "代码块", "</>", "14 种语法高亮代码块", "媒体与图表");
+    push("equation", "公式", "Σ", "LaTeX 数学公式块（KaTeX 渲染）", "媒体与图表");
+    push("image", "图片", "🖼", "上传本地图片、截图粘贴或 URL", "媒体与图表");
+    push("file", "附件", "📎", "上传文件（pdf/docx/xlsx/zip/txt/图片）", "媒体与图表");
+    push("embed", "视频 / 网页", "🎬", "内嵌 B 站/YouTube 或任意 http(s) 网页", "媒体与图表");
+    push("bookmark", "书签", "🔖", "网址书签卡片", "媒体与图表");
+    push("columns", "分栏", "▥", "并排 2-5 栏，支持比例预设", "布局与导航");
+    push("table_of_contents", "目录", "≡", "根据标题自动生成可跳转目录", "布局与导航");
+    push("subpage_list", "子页面列表", "🗂", "列出当前文档的子页面", "布局与导航");
+    push("divider", "分割线", "—", "水平分隔线", "布局与导航");
+    push("paragraph", "脚注", "¹", "在光标处插入自动编号脚注", "行内组件", undefined, "footnote");
+    push("paragraph", "提醒", "⏰", "插入带日期时间的提醒胶囊", "行内组件", undefined, "reminder");
+    return options;
+  }, [slash]);
+
+  const slashOptionsRef = useRef(slashOptions);
+  slashOptionsRef.current = slashOptions;
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slash?.query, slash?.blockId]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionMenu?.query, mentionMenu?.blockId]);
   // --------------------------------------------------------------- keyboard
   const splitBlock = useCallback(
     (block: DocBlock, offset: number) => {
@@ -1886,10 +2120,70 @@ function DocEditor({
       const key = event.key;
       if (key === "Escape") {
         setSlash(null);
+        setMentionMenu(null);
         setColorMenu(null);
         setAddMenu(null);
         setBlockMenu(null);
         return false;
+      }
+      // 斜杠菜单打开时：方向键上下移动高亮，Enter/Tab 直接应用选中项（不拆分段落！）
+      if (slashRef.current && slashRef.current.blockId === block.id) {
+        const list = slashOptionsRef.current;
+        if (list.length > 0) {
+          if (key === "ArrowDown") {
+            event.preventDefault();
+            setSlashIndex((i) => (i + 1) % list.length);
+            return true;
+          }
+          if (key === "ArrowUp") {
+            event.preventDefault();
+            setSlashIndex((i) => (i - 1 + list.length) % list.length);
+            return true;
+          }
+          if ((key === "Enter" || key === "Tab") && !event.shiftKey) {
+            event.preventDefault();
+            const picked = list[Math.min(slashIndexRef.current, list.length - 1)];
+            if (picked) applySlashOptionRef.current(picked.type, picked.level, picked.special, slashRef.current);
+            return true;
+          }
+        }
+      }
+      // @ 提及菜单打开时：方向键与回车选择
+      if (mentionMenuRef.current && mentionMenuRef.current.blockId === block.id) {
+        const docs = mentionDocs
+          .filter((doc) => doc.id !== id)
+          .filter(
+            (doc) =>
+              !mentionMenuRef.current!.query.trim() ||
+              doc.title.toLowerCase().includes(mentionMenuRef.current!.query.trim().toLowerCase()),
+          )
+          .slice(0, 8);
+        const totalItems = 2 + docs.length; // 0: 提醒, 1: 当前用户, 2..: 文档
+        if (key === "ArrowDown") {
+          event.preventDefault();
+          setMentionIndex((i) => (i + 1) % totalItems);
+          return true;
+        }
+        if (key === "ArrowUp") {
+          event.preventDefault();
+          setMentionIndex((i) => (i - 1 + totalItems) % totalItems);
+          return true;
+        }
+        if (key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          const idx = Math.min(mentionIndexRef.current, totalItems - 1);
+          if (idx === 0) {
+            const m = mentionMenuRef.current;
+            setMentionMenu(null);
+            setReminderDialog({ mode: "insert", blockId: m.blockId, start: m.start, end: m.end });
+          } else if (idx === 1) {
+            insertMentionRef.current({ kind: "user", name: getCurrentUser() ?? "本地用户" });
+          } else {
+            const doc = docs[idx - 2];
+            if (doc) insertMentionRef.current({ kind: "doc", id: doc.id, title: doc.title || "未命名文档" });
+          }
+          return true;
+        }
       }
       if (key === "Enter" && !event.shiftKey) {
         event.preventDefault();
@@ -1922,7 +2216,7 @@ function DocEditor({
       }
       return false;
     },
-    [backspaceAtStart, changeBlock, navigateAdjacent, splitBlock],
+    [backspaceAtStart, changeBlock, id, mentionDocs, navigateAdjacent, splitBlock],
   );
 
   const pasteText = useCallback(
@@ -1930,23 +2224,56 @@ function DocEditor({
       const lines = text.replace(/\r\n/g, "\n").split("\n").filter((line, index, all) => line.trim() || (index > 0 && index < all.length - 1));
       if (!lines.length) return true;
       const [left, right] = splitSpans(block.spans ?? [], offsets.start);
-      const current: InlineSpan[] = [...left, { text: lines[0] }, ...right];
-      const created = lines.slice(1).map((line) => createBlock("paragraph", { spans: [{ text: line }] }));
+      const current: InlineSpan[] = [...left, { text: lines[0] }, ...(lines.length === 1 ? right : [])];
+      const created = lines.slice(1).map((line, idx, rest) =>
+        createBlock("paragraph", {
+          spans: idx === rest.length - 1 ? [{ text: line }, ...right] : [{ text: line }],
+        }),
+      );
       mutateContent((draft) => {
         const location = findBlockLocation(draft.blocks, block.id);
         if (!location) return;
         location.block.spans = current;
         if (created.length) location.siblings.splice(location.index + 1, 0, ...created);
       }, true);
+      const targetId = created.length ? created[created.length - 1].id : block.id;
+      window.setTimeout(() => focusBlockTarget(targetId, "end"), 0);
       return true;
     },
-    [mutateContent],
+    [mutateContent, focusBlockTarget],
+  );
+
+  /** 剪贴板粘贴或拖入图片文件：上传后在目标块下方直接插入图片块。 */
+  const pasteImageFile = useCallback(
+    async (afterBlockId: string, file: File) => {
+      if (locked || readMode) return;
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(reader.error ?? new Error("读取图片失败"));
+          reader.readAsDataURL(file);
+        });
+        if (!dataUrl) throw new Error("图片内容为空");
+        const uploaded = await docApi.uploadImage(file.name || "pasted-image.png", dataUrl);
+        const imgBlock = createBlock("image", {
+          src: uploaded.url,
+          alt: file.name ? file.name.replace(/\.[a-z0-9]+$/i, "") : "粘贴图片",
+        });
+        insertBlockAfterLocal(afterBlockId, imgBlock, false);
+        notify("已上传并插入图片");
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "粘贴图片上传失败", "error");
+      }
+    },
+    [insertBlockAfterLocal, locked, notify, readMode],
   );
 
   // ------------------------------------------------------------- menus & ops
   const openAddMenu = useCallback((blockId: string, anchor: HTMLElement) => {
     const rect = anchor.getBoundingClientRect();
     const position = clampMenu(rect.left, rect.bottom + 6);
+    setAddQuery("");
     setAddMenu({ blockId, ...position });
     setBlockMenu(null);
     setSlash(null);
@@ -1960,61 +2287,124 @@ function DocEditor({
     setSlash(null);
   }, []);
 
-  const handleSlash = useCallback((blockId: string, position: { x: number; y: number } | null) => {
+  const handleSlash = useCallback((blockId: string, trigger: SlashTrigger | null) => {
+    if (!trigger) {
+      setSlash(null);
+      return;
+    }
     const block = blockById(contentRef.current.blocks, blockId);
-    if (!block || block.type !== "paragraph") {
+    if (!block || !isInlineBlock(block)) {
       setSlash(null);
       return;
     }
-    const text = textOfSpans(block.spans);
-    if (!text.startsWith("/")) {
-      setSlash(null);
-      return;
-    }
-    const next = clampMenu(position?.x ?? 240, position?.y ?? 240);
-    setSlash({ blockId, query: text.slice(1), ...next });
+    const next = clampMenu(trigger.x, trigger.y);
+    setSlash({
+      blockId,
+      query: trigger.query,
+      start: trigger.start,
+      end: trigger.end,
+      ...next,
+    });
   }, []);
 
   const applySlashOption = useCallback(
-    (type: BlockType, level?: number, special?: "footnote" | "reminder") => {
-      const current = slash;
+    (
+      type: BlockType,
+      level?: number,
+      special?: "footnote" | "reminder" | "mermaid-flowchart" | "mermaid-mindmap" | "mermaid-sequence",
+      overrideSlash?: SlashState,
+    ) => {
+      const current = overrideSlash ?? slashRef.current;
       if (!current) return;
       setSlash(null);
       const block = blockById(contentRef.current.blocks, current.blockId);
       if (!block) return;
-      // Batch 16：引用容器内的块只能转换为段落 / 列表 / 待办 / 代码块（容器不能嵌套）。
       if (quoteContainerParentOf(contentRef.current.blocks, current.blockId) && !isQuoteContainerChildType(type)) {
         notify("引用容器内只支持段落、列表、待办与代码块；请先在容器外插入", "error");
         return;
       }
-      const text = textOfSpans(block.spans);
-      const remaining = splitSpans(block.spans ?? [], Math.min(text.length, 1 + current.query.length))[1];
-      // 行内特殊内容（脚注 / 提醒）：先把 `/命令` 文本从段落里去掉，再打开对应弹层。
-      if (special) {
+      const spans = block.spans ?? [];
+      const [beforeSlash] = splitSpans(spans, Math.max(0, current.start));
+      const [, afterSlash] = splitSpans(spans, Math.max(current.start, current.end));
+      const remaining = [...beforeSlash, ...afterSlash];
+      const midSentence = current.start > 0;
+
+      // 行内特殊内容（脚注 / 提醒）：剥去 `/命令` 后在触发点插入
+      if (special === "footnote" || special === "reminder") {
         mutateContent((draft) => {
           const location = findBlockLocation(draft.blocks, current.blockId);
           if (!location) return;
           location.block.spans = remaining.length ? remaining : [{ text: "" }];
         }, true);
+        editorHandles.current.get(current.blockId)?.forceSync(remaining);
+        const insertOffset = Math.max(0, current.start);
         window.setTimeout(() => {
-          if (special === "footnote") setFootnoteDialog({ mode: "insert", blockId: current.blockId, offset: 0 });
-          else setReminderDialog({ mode: "insert", blockId: current.blockId, start: 0, end: 0 });
+          if (special === "footnote") setFootnoteDialog({ mode: "insert", blockId: current.blockId, offset: insertOffset });
+          else setReminderDialog({ mode: "insert", blockId: current.blockId, start: insertOffset, end: insertOffset });
         }, 0);
         return;
       }
+
+      const mermaidCode =
+        special === "mermaid-flowchart"
+          ? MERMAID_TEMPLATES.flowchart.code
+          : special === "mermaid-mindmap"
+            ? MERMAID_TEMPLATES.mindmap.code
+            : special === "mermaid-sequence"
+              ? MERMAID_TEMPLATES.sequence.code
+              : undefined;
+
+      // 句中触发 `/命令`：保留原块文字（剥掉 `/查询词`），在下方插入新块！
+      if (midSentence) {
+        const newBlock = createBlock(type, level ? { level } : {});
+        if (type === "heading") newBlock.level = level ?? 1;
+        if (mermaidCode !== undefined) {
+          newBlock.language = "mermaid";
+          newBlock.text = mermaidCode;
+        }
+        let targetFocusId = newBlock.id;
+        mutateContent((draft) => {
+          const location = findBlockLocation(draft.blocks, current.blockId);
+          if (!location) return;
+          location.block.spans = remaining;
+          if (type === "divider") {
+            const paragraph = createBlock("paragraph");
+            targetFocusId = paragraph.id;
+            location.siblings.splice(location.index + 1, 0, newBlock, paragraph);
+          } else {
+            location.siblings.splice(location.index + 1, 0, newBlock);
+          }
+        }, true);
+        editorHandles.current.get(current.blockId)?.forceSync(remaining);
+        window.setTimeout(() => {
+          if (type === "image") setImageDialog({ blockId: newBlock.id, url: "", alt: "", title: "" });
+          else if (type === "bookmark") setBookmarkDialog({ blockId: newBlock.id, url: "", alt: "", title: "" });
+          else if (type === "file") promptFile(newBlock.id);
+          else if (type === "embed") promptEmbed(newBlock.id);
+          else if (type === "equation") setEquationDialog({ mode: "block", blockId: newBlock.id, latex: newBlock.latex ?? "" });
+          else focusBlockTarget(targetFocusId, "start");
+        }, 0);
+        return;
+      }
+
+      // 行首触发 `/命令`：直接原地转换当前块
+      let dividerNextId = "";
       mutateContent((draft) => {
         const location = findBlockLocation(draft.blocks, current.blockId);
         if (!location) return;
         if (type === "divider") {
           const divider = createBlock("divider");
           const paragraph = createBlock("paragraph");
+          dividerNextId = paragraph.id;
           location.siblings.splice(location.index, 1, divider, paragraph);
           return;
         }
         const next = convertBlock({ ...location.block, spans: remaining }, type);
-        if (type === "table_of_contents" || type === "subpage_list" || type === "columns" || type === "equation" || type === "quote_container") {
-          // 目录块 / 子页面列表块没有 spans；分栏块的内容已经在 convertBlock 里放进第一栏；
-          // 公式块只存 latex；引用容器（Batch 16）的内容在 children 里、样式在 style 里。
+        if (mermaidCode !== undefined) {
+          next.language = "mermaid";
+          next.text = mermaidCode;
+          next.spans = undefined;
+        } else if (type === "table_of_contents" || type === "subpage_list" || type === "columns" || type === "equation" || type === "quote_container") {
           next.spans = undefined;
         } else {
           next.spans = remaining.length ? remaining : next.spans;
@@ -2022,22 +2412,25 @@ function DocEditor({
         if (type === "heading" && level) next.level = level;
         location.siblings[location.index] = next;
       }, true);
+      editorHandles.current.get(current.blockId)?.forceSync(remaining);
       window.setTimeout(() => {
-        if (type === "image") setImageDialog({ blockId: current.blockId, url: "", alt: "", title: "" });
+        if (type === "divider" && dividerNextId) focusBlockTarget(dividerNextId, "start");
+        else if (type === "image") setImageDialog({ blockId: current.blockId, url: "", alt: "", title: "" });
         else if (type === "bookmark") setBookmarkDialog({ blockId: current.blockId, url: "", alt: "", title: "" });
         else if (type === "file") promptFile(current.blockId);
         else if (type === "embed") promptEmbed(current.blockId);
         else if (type === "equation") {
-          const block = blockById(contentRef.current.blocks, current.blockId);
-          setEquationDialog({ mode: "block", blockId: current.blockId, latex: block?.latex ?? "" });
+          const updated = blockById(contentRef.current.blocks, current.blockId);
+          setEquationDialog({ mode: "block", blockId: current.blockId, latex: updated?.latex ?? "" });
         } else focusBlockTarget(current.blockId, "start");
       }, 0);
     },
-    [slash, mutateContent, focusBlockTarget, promptFile, promptEmbed, notify],
+    [mutateContent, focusBlockTarget, promptFile, promptEmbed, notify],
   );
+  applySlashOptionRef.current = applySlashOption;
 
   const insertMenuBlock = useCallback(
-    (type: BlockType, level?: number) => {
+    (type: BlockType, level?: number, mermaidKind?: "flowchart" | "mindmap") => {
       const menu = addMenu;
       setAddMenu(null);
       if (!menu) return;
@@ -2055,6 +2448,10 @@ function DocEditor({
       }
       const block = createBlock(type, level ? { level } : {});
       if (type === "heading") block.level = level ?? 1;
+      if (mermaidKind) {
+        block.language = "mermaid";
+        block.text = MERMAID_TEMPLATES[mermaidKind].code;
+      }
       const needsDialog =
         type === "image" || type === "bookmark" || type === "file" || type === "embed" || type === "table_of_contents" || type === "subpage_list" || type === "equation";
       insertBlockAfterLocal(menu.blockId, block, !needsDialog);
@@ -2284,6 +2681,7 @@ function DocEditor({
     },
     [mentionMenu, mutateContent, focusBlockTarget],
   );
+  insertMentionRef.current = insertMention;
 
   /** @文档 点击：先把当前修改落库，再切换到目标文档（Editor 外壳 remount）。 */
   const openMentionDoc = useCallback(
@@ -2753,15 +3151,61 @@ function DocEditor({
   );
 
   const openComments = useCallback(
-    (blockId?: string) => {
+    (blockId?: string, quoteText?: string) => {
       setPanel("comments");
+      setCommentQuoteText(quoteText?.trim() ? quoteText.trim() : null);
       const anchor = blockId ?? selectionRef.current?.blockId ?? null;
       if (anchor) {
         setCommentAnchor(anchor);
-        setSelection({ blockId: anchor, start: 0, end: 0 });
+        if (!quoteText) setSelection({ blockId: anchor, start: 0, end: 0 });
       }
     },
     [],
+  );
+
+  /** 划词悬浮工具栏「💬 评论」：带入精确选区文字并打开评论面板。 */
+  const openSelectionComment = useCallback(() => {
+    const current = selectionRef.current;
+    if (!current || current.start === current.end) {
+      openComments();
+      return;
+    }
+    const source = blockById(contentRef.current.blocks, current.blockId);
+    const plain = source ? textOfSpans(source.spans) : "";
+    const quoted = plain.slice(current.start, current.end).trim();
+    openComments(current.blockId, quoted);
+  }, [openComments]);
+
+  /** 划词悬浮工具栏一键 AI 润色 / 翻译：打开 AI 面板并立即触发对应动作。 */
+  const runQuickSelectionAi = useCallback(
+    async (action: DocsAiAction) => {
+      const current = selectionRef.current;
+      const source = current ? blockById(contentRef.current.blocks, current.blockId) : undefined;
+      const plain = source ? textOfSpans(source.spans) : "";
+      const text = current && current.start !== current.end ? plain.slice(current.start, current.end) : "";
+      const captured = current && text ? { blockId: current.blockId, start: current.start, end: current.end, text } : null;
+      setAiSelection(captured);
+      setAiError(null);
+      setAiResult(null);
+      setAiOpen(true);
+      if (!captured || aiLoading) return;
+      const request = buildDocAiRequest({ action, selection: captured.text, instruction: aiInstruction });
+      if (!request) return;
+      setAiLoading(true);
+      try {
+        await flushSave(true);
+        const response = await docApi.runDocAi(id, request);
+        if (!mountedRef.current) return;
+        setAiResult({ action: response.action, text: response.text, model: response.model });
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const message = error instanceof Error ? error.message : "AI 生成失败";
+        setAiError(message);
+      } finally {
+        if (mountedRef.current) setAiLoading(false);
+      }
+    },
+    [aiInstruction, aiLoading, flushSave, id],
   );
 
   const handleCommentsChanged = useCallback((list: DocComment[]) => {
@@ -3095,9 +3539,9 @@ function DocEditor({
     }
     const selector =
       match.kind === "code"
-        ? "textarea.doc-code-input"
+        ? "textarea.doc-code-input, textarea.doc-mermaid-input"
         : match.kind === "table"
-          ? `[data-cell="${columnIndexToLabel((match.col ?? 0) + 1)}${(match.row ?? 0) + 1}"] input`
+          ? `[data-cell="${columnIndexToLabel((match.col ?? 0) + 1)}${(match.row ?? 0) + 1}"] textarea, [data-cell="${columnIndexToLabel((match.col ?? 0) + 1)}${(match.row ?? 0) + 1}"] input`
           : match.kind === "alt"
             ? "input.doc-image-alt"
             : match.kind === "file"
@@ -3325,6 +3769,9 @@ function DocEditor({
     convertBlock: convertBlockLocal,
     keyDown: handleKeyDown,
     pasteText,
+    pasteImage: (blockId, file) => void pasteImageFile(blockId, file),
+    openLinkDialog,
+    notify,
     slash: handleSlash,
     openAddMenu,
     openBlockMenu,
@@ -3365,48 +3812,17 @@ function DocEditor({
     toggleHeadingFold,
   };
 
-  const slashOptions = useMemo(() => {
-    const query = slash?.query.trim().toLowerCase() ?? "";
-    const options: Array<{
-      type: BlockType;
-      level?: number;
-      label: string;
-      icon: string;
-      hint: string;
-      special?: "footnote" | "reminder";
-    }> = [];
-    const push = (type: BlockType, label: string, icon: string, hint: string, level?: number) => {
-      if (!query || `${label} ${type} ${hint}`.toLowerCase().includes(query)) options.push({ type, level, label, icon, hint });
-    };
-    const pushSpecial = (special: "footnote" | "reminder", label: string, icon: string, hint: string) => {
-      if (!query || `${label} ${special} ${hint}`.toLowerCase().includes(query)) {
-        options.push({ type: "paragraph", label, icon, hint, special });
+  const setActiveBlockAlign = useCallback(
+    (align: Align) => {
+      const blockId = selectionRef.current?.blockId;
+      if (!blockId) {
+        notify("请先将光标放到要对齐的段落", "error");
+        return;
       }
-    };
-    pushSpecial("footnote", "脚注", "¹", "在光标处插入脚注（文末自动编号）");
-    pushSpecial("reminder", "提醒", "⏰", "插入带日期时间的提醒胶囊");
-    push("paragraph", "正文", "¶", "普通段落");
-    HEADING_LEVELS.forEach((level) => push("heading", `标题 ${level}`, "H", `第 ${level} 级标题`, level));
-    push("bulleted_list", "无序列表", "•", "项目符号列表");
-    push("numbered_list", "有序列表", "1.", "数字编号列表");
-    push("todo", "待办事项", "☑", "可勾选的清单");
-    push("quote", "引用", "❝", "引用一段内容");
-    push("quote_container", "引用容器", "❞", "多段落引用容器（左侧竖线 + 背景，可切换样式）");
-    push("callout", "高亮块", "💡", "强调重点");
-    push("code", "代码块", "</>", "带语言标记与语法高亮的代码");
-    push("equation", "公式", "Σ", "插入 LaTeX 公式块（KaTeX 渲染）");
-    push("table", "表格", "▦", "插入表格");
-    push("image", "图片", "🖼", "上传本地图片或填写图片 URL");
-    push("file", "附件", "📎", "上传文件（pdf/docx/xlsx/zip/txt/图片）");
-    push("embed", "视频 / 网页", "🎬", "内嵌 B 站/YouTube/优酷或任意 http(s) 网页");
-    push("toggle", "折叠块", "▸", "可折叠的内容组");
-    push("bookmark", "书签", "🔖", "网址卡片");
-    push("table_of_contents", "目录", "≡", "根据标题自动生成可跳转目录");
-    push("subpage_list", "子页面列表", "🗂", "列出当前文档的子页面");
-    push("columns", "分栏", "▥", "并排 2-5 栏，可设置宽度比例");
-    push("divider", "分割线", "—", "分隔内容");
-    return options;
-  }, [slash]);
+      changeBlock(blockId, { align });
+    },
+    [changeBlock, notify],
+  );
 
   // -------------------------------------------------------------------- render
   if (loading) {
@@ -3657,13 +4073,32 @@ function DocEditor({
       {!readMode ? (
       <div className="doc-formatbar" role="toolbar" aria-label="行内格式">
         <div className="doc-format-group">
+          <select
+            className="doc-fontsize-select"
+            data-testid="docs-font-size"
+            aria-label="字号"
+            title="选中文字字号"
+            disabled={!canFormat}
+            value={typeof activeMarks.fontSize === "number" ? String(activeMarks.fontSize) : ""}
+            onChange={(event) => {
+              const v = event.target.value;
+              applyFormat({ kind: "fontSize", value: v ? Number(v) : null });
+            }}
+          >
+            <option value="">默认字号</option>
+            {FONT_SIZE_OPTIONS.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}px
+              </option>
+            ))}
+          </select>
           {(
             [
               ["bold", "B", "加粗（Ctrl/⌘ + B）", "bold"],
               ["italic", "I", "斜体（Ctrl/⌘ + I）", "italic"],
               ["underline", "U", "下划线（Ctrl/⌘ + U）", "underline"],
-              ["strike", "S", "删除线", "strike"],
-              ["code", "</>", "行内代码", "code"],
+              ["strike", "S", "删除线（Ctrl/⌘ + Shift + X）", "strike"],
+              ["code", "</>", "行内代码（Ctrl/⌘ + E）", "code"],
               ["highlight", "高亮", "高亮（Ctrl/⌘ + Shift + H）", "highlight"],
             ] as const
           ).map(([kind, label, title, mark]) => (
@@ -3771,6 +4206,30 @@ function DocEditor({
           >
             🖌
           </button>
+        </div>
+        <div className="doc-format-group">
+          {(
+            [
+              ["left", "⇤", "左对齐"],
+              ["center", "↔", "居中对齐"],
+              ["right", "⇥", "右对齐"],
+              ["justify", "≡", "两端对齐"],
+            ] as const
+          ).map(([al, iconChar, label]) => (
+            <button
+              key={al}
+              type="button"
+              className={`doc-format-btn ${(activeBlock?.align ?? "left") === al ? "active" : ""}`}
+              data-testid={`docs-align-${al}`}
+              title={label}
+              aria-label={label}
+              disabled={!activeBlock}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setActiveBlockAlign(al)}
+            >
+              {iconChar}
+            </button>
+          ))}
         </div>
         <div className="doc-format-group">
           <button
@@ -4043,7 +4502,34 @@ function DocEditor({
             </button>
           </div>
         ) : null}
-        <div className="doc-canvas" ref={canvasRef} onClick={() => setSlash(null)}>
+        <div
+          className="doc-canvas"
+          ref={canvasRef}
+          onClick={() => {
+            setSlash(null);
+            setInfoPopoverOpen(false);
+          }}
+          onDragOver={(event) => {
+            if (locked || readMode) return;
+            if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={(event) => {
+            if (locked || readMode) return;
+            const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+              /^image\/(png|jpe?g|webp|gif)$/i.test(f.type),
+            );
+            if (!files.length) return;
+            event.preventDefault();
+            const targetEl = (event.target as HTMLElement | null)?.closest?.("[data-block-id]");
+            const afterId =
+              targetEl?.getAttribute("data-block-id") ??
+              contentRef.current.blocks[contentRef.current.blocks.length - 1]?.id ??
+              "";
+            for (const f of files) void pasteImageFile(afterId, f);
+          }}
+        >
           {!readMode && findOpen ? (
             <FindHighlightLayer
               canvasRef={canvasRef}
@@ -4171,13 +4657,71 @@ function DocEditor({
           ) : null}
           <footer className="doc-footer">
             <span>{stats.words} 字</span>
+            <span>{stats.chars} 字符</span>
             <span>{stats.blocks} 块</span>
             <span>预计阅读 {stats.words ? Math.max(1, Math.ceil(stats.words / 300)) : 0} 分钟</span>
             <span className="doc-footer-sep" aria-hidden>
               ·
             </span>
             <span>更新于 {new Date(item.updatedAt).toLocaleString("zh-CN", { hour12: false })}</span>
+            <button
+              type="button"
+              className="doc-mini-btn doc-footer-info-btn"
+              data-testid="docs-info-toggle"
+              title="查看文档统计与元信息"
+              onClick={(event) => {
+                event.stopPropagation();
+                setInfoPopoverOpen((v) => !v);
+              }}
+            >
+              ⓘ 文档信息
+            </button>
             {fileUploading ? <span className="doc-footer-uploading">附件上传中…</span> : null}
+            {infoPopoverOpen ? (
+              <div
+                className="doc-info-popover"
+                data-testid="docs-info-popover"
+                role="dialog"
+                aria-label="文档详细信息"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="doc-info-popover-title">文档统计与信息</div>
+                <dl className="doc-info-grid">
+                  <div>
+                    <dt>字数（词/汉字）</dt>
+                    <dd>{stats.words}</dd>
+                  </div>
+                  <div>
+                    <dt>非空字符数</dt>
+                    <dd>{stats.chars}</dd>
+                  </div>
+                  <div>
+                    <dt>内容块数</dt>
+                    <dd>{stats.blocks}</dd>
+                  </div>
+                  <div>
+                    <dt>预计阅读</dt>
+                    <dd>{stats.words ? Math.max(1, Math.ceil(stats.words / 300)) : 0} 分钟</dd>
+                  </div>
+                  <div>
+                    <dt>评论数</dt>
+                    <dd>{flattenComments(comments).length}</dd>
+                  </div>
+                  <div>
+                    <dt>当前版本</dt>
+                    <dd>{formatRevision(revision)}</dd>
+                  </div>
+                  <div className="wide">
+                    <dt>创建时间</dt>
+                    <dd>{new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })}</dd>
+                  </div>
+                  <div className="wide">
+                    <dt>最近更新</dt>
+                    <dd>{new Date(item.updatedAt).toLocaleString("zh-CN", { hour12: false })}</dd>
+                  </div>
+                </dl>
+              </div>
+            ) : null}
           </footer>
         </div>
 
@@ -4186,10 +4730,12 @@ function DocEditor({
             docId={id}
             content={content}
             selectionBlockId={commentAnchor ?? selection?.blockId ?? null}
+            selectionQuoteText={commentQuoteText}
             notify={notify}
             onClose={() => {
               setPanel(null);
               setCommentAnchor(null);
+              setCommentQuoteText(null);
               setCommentHighlight(null);
             }}
             onCommentsChanged={handleCommentsChanged}
@@ -4487,10 +5033,159 @@ function DocEditor({
         />
       ) : null}
 
+      {/* 划词悬浮工具栏（对标飞书文档：选中文字自动浮现行内样式、链接、划词评论与 AI 润色/翻译） */}
+      {!readMode && !locked && selection && selection.start !== selection.end && selectionBubblePos && !slash ? (
+        <div
+          className="doc-selection-bubble"
+          data-testid="docs-selection-bubble"
+          role="toolbar"
+          aria-label="划词快捷工具栏"
+          style={{ left: selectionBubblePos.x, top: selectionBubblePos.y }}
+          onMouseDown={(event) => {
+            if (!(event.target instanceof HTMLSelectElement)) event.preventDefault();
+          }}
+        >
+          <select
+            className="doc-bubble-fontsize"
+            aria-label="字号"
+            value={typeof activeMarks.fontSize === "number" ? String(activeMarks.fontSize) : ""}
+            onChange={(event) => {
+              const v = event.target.value;
+              applyFormat({ kind: "fontSize", value: v ? Number(v) : null });
+            }}
+          >
+            <option value="">默认</option>
+            {FONT_SIZE_OPTIONS.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.bold ? "active" : ""}`}
+            title="加粗（Ctrl+B）"
+            onClick={() => applyFormat({ kind: "bold" })}
+          >
+            <strong>B</strong>
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.italic ? "active" : ""}`}
+            title="斜体（Ctrl+I）"
+            onClick={() => applyFormat({ kind: "italic" })}
+          >
+            <em>I</em>
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.underline ? "active" : ""}`}
+            title="下划线（Ctrl+U）"
+            onClick={() => applyFormat({ kind: "underline" })}
+          >
+            <u>U</u>
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.strike ? "active" : ""}`}
+            title="删除线（Ctrl+Shift+X）"
+            onClick={() => applyFormat({ kind: "strike" })}
+          >
+            <s>S</s>
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.code ? "active" : ""}`}
+            title="行内代码（Ctrl+E）"
+            onClick={() => applyFormat({ kind: "code" })}
+          >
+            {"</>"}
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.highlight ? "active" : ""}`}
+            title="荧光笔高亮"
+            onClick={() => applyFormat({ kind: "highlight" })}
+          >
+            高亮
+          </button>
+          <button
+            type="button"
+            className="doc-bubble-btn"
+            title="文字颜色"
+            onClick={() => setColorMenu(colorMenu === "color" ? null : "color")}
+          >
+            A▾
+          </button>
+          <button
+            type="button"
+            className={`doc-bubble-btn ${activeMarks.link ? "active" : ""}`}
+            title="插入链接（Ctrl+K）"
+            onClick={openLinkDialog}
+          >
+            🔗
+          </button>
+          <span className="doc-bubble-sep" aria-hidden />
+          <button
+            type="button"
+            className="doc-bubble-btn"
+            data-testid="docs-bubble-comment"
+            title="针对选中文字发表划词评论"
+            onClick={openSelectionComment}
+          >
+            💬 评论
+          </button>
+          <button
+            type="button"
+            className="doc-bubble-btn accent"
+            data-testid="docs-bubble-polish"
+            title="AI 润色选中文字"
+            onClick={() => void runQuickSelectionAi("polish")}
+          >
+            ✨ 润色
+          </button>
+          <button
+            type="button"
+            className="doc-bubble-btn"
+            data-testid="docs-bubble-translate"
+            title="AI 翻译选中文字"
+            onClick={() => void runQuickSelectionAi("translate")}
+          >
+            🌐 翻译
+          </button>
+        </div>
+      ) : null}
+
       {addMenu ? (
-        <FloatingMenu x={addMenu.x} y={addMenu.y} onClose={() => setAddMenu(null)}>
+        <FloatingMenu x={addMenu.x} y={addMenu.y} onClose={() => setAddMenu(null)} className="doc-add-menu">
+          <div className="doc-menu-search">
+            <input
+              className="office-input doc-menu-search-input"
+              placeholder="搜索要插入的块（如：表格、流程图、目录）"
+              aria-label="搜索块类型"
+              value={addQuery}
+              autoFocus
+              onChange={(event) => setAddQuery(event.target.value)}
+            />
+          </div>
+          {(!addQuery.trim() || "流程图 mermaid flowchart".includes(addQuery.trim().toLowerCase())) ? (
+            <button type="button" className="office-menu-item" onClick={() => insertMenuBlock("code", undefined, "flowchart")}>
+              <span className="doc-menu-icon" aria-hidden>⬡</span>
+              流程图（Mermaid）
+            </button>
+          ) : null}
+          {(!addQuery.trim() || "思维导图 脑图 mindmap".includes(addQuery.trim().toLowerCase())) ? (
+            <button type="button" className="office-menu-item" onClick={() => insertMenuBlock("code", undefined, "mindmap")}>
+              <span className="doc-menu-icon" aria-hidden>🌿</span>
+              思维导图
+            </button>
+          ) : null}
           <div className="doc-menu-label">插入块</div>
-          {BLOCK_TYPE_DEFS.filter((definition) => definition.type !== "heading").map((definition) => (
+          {BLOCK_TYPE_DEFS.filter(
+            (definition) =>
+              definition.type !== "heading" &&
+              (!addQuery.trim() || `${definition.label} ${definition.type}`.toLowerCase().includes(addQuery.trim().toLowerCase())),
+          ).map((definition) => (
             <button
               key={definition.type}
               type="button"
@@ -4505,7 +5200,9 @@ function DocEditor({
           ))}
           <div className="doc-menu-sep" />
           <div className="doc-menu-label">标题</div>
-          {HEADING_LEVELS.map((level) => (
+          {HEADING_LEVELS.filter(
+            (level) => !addQuery.trim() || `标题 ${level} h${level} heading`.includes(addQuery.trim().toLowerCase()),
+          ).map((level) => (
             <button key={level} type="button" className="office-menu-item" onClick={() => insertMenuBlock("heading", level)}>
               <span className="doc-menu-icon" aria-hidden>
                 H{level}
@@ -4534,6 +5231,30 @@ function DocEditor({
             🗑 删除块
           </button>
           <div className="office-menu-sep" />
+          <div className="doc-menu-label">对齐方式</div>
+          <div className="doc-convert-grid">
+            {(
+              [
+                ["left", "⇤", "左对齐"],
+                ["center", "↔", "居中"],
+                ["right", "⇥", "右对齐"],
+                ["justify", "≡", "两端对齐"],
+              ] as const
+            ).map(([al, ic, lb]) => (
+              <button
+                key={al}
+                type="button"
+                className={`doc-convert-btn ${(blockMenuActions.block.align ?? "left") === al ? "active" : ""}`}
+                title={lb}
+                onClick={() => {
+                  setBlockMenu(null);
+                  changeBlock(blockMenu.blockId, { align: al });
+                }}
+              >
+                {ic}
+              </button>
+            ))}
+          </div>
           <div className="doc-menu-label">转换为</div>
           <div className="doc-convert-grid">
             {BLOCK_TYPE_DEFS.map((definition) => (
@@ -4684,24 +5405,34 @@ function DocEditor({
 
       {slash ? (
         <FloatingMenu x={slash.x} y={slash.y} onClose={() => setSlash(null)} className="doc-slash-menu">
-          <div className="doc-menu-label">插入内容</div>
+          <div className="doc-slash-head">
+            <span className="doc-menu-label">插入内容（↑↓ 选择 · Enter 确认）</span>
+            {slash.query ? <code className="doc-slash-query">/{slash.query}</code> : null}
+          </div>
           {slashOptions.length === 0 ? (
             <div className="doc-menu-empty">没有匹配的块类型</div>
           ) : (
-            slashOptions.map((option) => (
-              <button
-                key={`${option.type}-${option.level ?? ""}-${option.special ?? ""}`}
-                type="button"
-                className="office-menu-item"
-                onClick={() => applySlashOption(option.type, option.level, option.special)}
-              >
-                <span className="doc-menu-icon" aria-hidden>
-                  {option.icon}
-                </span>
-                <span className="doc-slash-label">{option.label}</span>
-                <span className="doc-slash-hint">{option.hint}</span>
-              </button>
-            ))
+            slashOptions.map((option, idx) => {
+              const prevGroup = idx > 0 ? slashOptions[idx - 1]?.group : null;
+              const active = idx === Math.min(slashIndex, slashOptions.length - 1);
+              return (
+                <div key={`${option.type}-${option.level ?? ""}-${option.special ?? ""}`}>
+                  {option.group !== prevGroup ? <div className="doc-slash-group">{option.group}</div> : null}
+                  <button
+                    type="button"
+                    className={`office-menu-item doc-slash-item ${active ? "active" : ""}`}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    onClick={() => applySlashOption(option.type, option.level, option.special)}
+                  >
+                    <span className="doc-menu-icon" aria-hidden>
+                      {option.icon}
+                    </span>
+                    <span className="doc-slash-label">{option.label}</span>
+                    <span className="doc-slash-hint">{option.hint}</span>
+                  </button>
+                </div>
+              );
+            })
           )}
         </FloatingMenu>
       ) : null}
@@ -4890,11 +5621,12 @@ function DocEditor({
           onClose={() => setMentionMenu(null)}
           className="doc-mention-menu"
         >
-          <div className="doc-menu-label">提及（@）</div>
+          <div className="doc-menu-label">提及（@ · ↑↓ 选择）</div>
           <button
             type="button"
-            className="office-menu-item doc-mention-option"
+            className={`office-menu-item doc-mention-option ${mentionIndex === 0 ? "active" : ""}`}
             data-testid="doc-reminder"
+            onMouseEnter={() => setMentionIndex(0)}
             onClick={openReminderFromMention}
           >
             <span className="doc-mention-option-icon" aria-hidden>
@@ -4905,8 +5637,9 @@ function DocEditor({
           <div className="doc-menu-sep" />
           <button
             type="button"
-            className="office-menu-item doc-mention-option"
+            className={`office-menu-item doc-mention-option ${mentionIndex === 1 ? "active" : ""}`}
             data-testid="doc-mention-user"
+            onMouseEnter={() => setMentionIndex(1)}
             onClick={() => insertMention({ kind: "user", name: getCurrentUser() ?? "本地用户" })}
           >
             <span className="doc-mention-option-icon" aria-hidden>
@@ -4917,12 +5650,13 @@ function DocEditor({
           <div className="doc-menu-sep" />
           <div className="doc-menu-label">文档</div>
           {mentionCandidates.docs.length ? (
-            mentionCandidates.docs.map((doc) => (
+            mentionCandidates.docs.map((doc, dIdx) => (
               <button
                 key={doc.id}
                 type="button"
-                className="office-menu-item doc-mention-option"
+                className={`office-menu-item doc-mention-option ${mentionIndex === dIdx + 2 ? "active" : ""}`}
                 data-testid="doc-mention-doc"
+                onMouseEnter={() => setMentionIndex(dIdx + 2)}
                 onClick={() => insertMention({ kind: "doc", id: doc.id, title: doc.title || "未命名文档" })}
               >
                 <span className="doc-mention-option-icon" aria-hidden>

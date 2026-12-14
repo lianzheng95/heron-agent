@@ -156,7 +156,7 @@ import {
   type ComputedCellValue,
   type ReferenceShift,
 } from "./formula.js";
-import { isChartTrendlineType, isChartType } from "./model.js";
+import { isChartTrendlineType, isChartType, sanitizeTabColor } from "./model.js";
 import { readImageUpload, saveImageUpload, uploadNameFromUrl } from "../docs/uploads.js";
 import type { Store } from "../../store.js";
 import {
@@ -352,7 +352,18 @@ export interface CreateSheetInput {
   workbook?: unknown;
 }
 
-const TEMPLATE_IDS = ["blank", "budget", "project", "pivot"] as const;
+const TEMPLATE_IDS = [
+  "blank",
+  "budget",
+  "project",
+  "pivot",
+  "okr",
+  "crm",
+  "inventory",
+  "attendance",
+  "expense",
+  "kpi",
+] as const;
 export type SheetTemplateId = (typeof TEMPLATE_IDS)[number];
 
 function sheetNamesFrom(input: CreateSheetInput): string[] {
@@ -437,6 +448,121 @@ export function buildTemplateWorkbook(templateRaw: unknown): WorkbookContent {
       },
     );
     sheet.colWidths = { "0": 130, "1": 100, "2": 100, "3": 90, "4": 110, "5": 110, "6": 90, "7": 160 };
+    sheet.frozenRows = 1;
+  } else if (template === "okr") {
+    sheet.name = "OKR追踪";
+    seed(
+      [
+        ["目标 (O)", "关键结果 (KR)", "负责人", "目标值", "当前值", "完成率", "信心指数"],
+        ["打造飞书级本地办公套件", "文档/表格/演示核心能力覆盖率", "产品组", 100, 96, "=IF(D2=0,0,E2/D2)", "9/10"],
+        ["打造飞书级本地办公套件", "万行表格打开耗时(ms)低于阈值", "研发组", 1000, 780, "=IF(D3=0,0,D3/MAX(E3,D3))", "9/10"],
+        ["提升个人 Agent 记忆精准度", "内部应用操作足迹自动感知率", "AI组", 100, 100, "=IF(D4=0,0,E4/D4)", "10/10"],
+        ["提升个人 Agent 记忆精准度", "日报/周报一键导出与回溯可用率", "AI组", 100, 98, "=IF(D5=0,0,E5/D5)", "9/10"],
+        ["整体平均达成率", "", "", "", "", "=AVERAGE(F2:F5)", ""],
+      ],
+      {
+        A1: headerStyle, B1: headerStyle, C1: headerStyle, D1: headerStyle, E1: headerStyle, F1: headerStyle, G1: headerStyle,
+        F2: { numberFormat: "percent" }, F3: { numberFormat: "percent" }, F4: { numberFormat: "percent" },
+        F5: { numberFormat: "percent" }, F6: { numberFormat: "percent", bold: true },
+      },
+    );
+    sheet.colWidths = { "0": 170, "1": 210, "2": 95, "3": 95, "4": 95, "5": 100, "6": 95 };
+    sheet.frozenRows = 1;
+  } else if (template === "crm") {
+    sheet.name = "销售漏斗";
+    seed(
+      [
+        ["客户名称", "行业", "阶段", "预计签约额", "赢单概率", "加权金额", "跟进人"],
+        ["星云科技", "互联网", "商务谈判", 280000, 0.8, "=D2*E2", "陈晨"],
+        ["远航制造", "高端制造", "方案演示", 450000, 0.5, "=D3*E3", "林涛"],
+        ["青禾教育", "教育培训", "合同审批", 160000, 0.9, "=D4*E4", "陈晨"],
+        ["极光医疗", "生物医药", "需求调研", 320000, 0.3, "=D5*E5", "赵敏"],
+        ["漏斗总计", "", "", "=SUM(D2:D5)", "=AVERAGE(E2:E5)", "=SUM(F2:F5)", ""],
+      ],
+      {
+        A1: headerStyle, B1: headerStyle, C1: headerStyle, D1: headerStyle, E1: headerStyle, F1: headerStyle, G1: headerStyle,
+        D2: currencyStyle, D3: currencyStyle, D4: currencyStyle, D5: currencyStyle, D6: { ...currencyStyle, bold: true },
+        E2: { numberFormat: "percent" }, E3: { numberFormat: "percent" }, E4: { numberFormat: "percent" }, E5: { numberFormat: "percent" }, E6: { numberFormat: "percent", bold: true },
+        F2: currencyStyle, F3: currencyStyle, F4: currencyStyle, F5: currencyStyle, F6: { ...currencyStyle, bold: true },
+      },
+    );
+    sheet.colWidths = { "0": 130, "1": 100, "2": 105, "3": 120, "4": 95, "5": 120, "6": 95 };
+    sheet.frozenRows = 1;
+  } else if (template === "inventory") {
+    sheet.name = "库存台账";
+    seed(
+      [
+        ["SKU编码", "商品名称", "期初库存", "本期入库", "本期出库", "当前结存", "安全库存", "补货预警"],
+        ["SKU-1001", "无线机械键盘", 120, 80, 145, "=C2+D2-E2", 60, '=IF(F2<G2,"需补货","正常")'],
+        ["SKU-1002", "4K 护眼显示器", 45, 30, 52, "=C3+D3-E3", 30, '=IF(F3<G3,"需补货","正常")'],
+        ["SKU-1003", "人体工学支架", 200, 50, 90, "=C4+D4-E4", 80, '=IF(F4<G4,"需补货","正常")'],
+        ["SKU-1004", "降噪会议耳机", 60, 20, 55, "=C5+D5-E5", 35, '=IF(F5<G5,"需补货","正常")'],
+        ["合计", "", "=SUM(C2:C5)", "=SUM(D2:D5)", "=SUM(E2:E5)", "=SUM(F2:F5)", "", ""],
+      ],
+      Object.fromEntries(["A1", "B1", "C1", "D1", "E1", "F1", "G1", "H1"].map((r) => [r, headerStyle])),
+    );
+    sheet.colWidths = { "0": 110, "1": 145, "2": 95, "3": 95, "4": 95, "5": 95, "6": 95, "7": 100 };
+    sheet.frozenRows = 1;
+  } else if (template === "attendance") {
+    sheet.name = "考勤统计";
+    seed(
+      [
+        ["姓名", "部门", "应出勤(天)", "实际出勤", "请假(天)", "加班(小时)", "出勤率"],
+        ["李雷", "研发部", 22, 22, 0, 12, "=D2/C2"],
+        ["韩梅梅", "产品部", 22, 21, 1, 8, "=D3/C3"],
+        ["张伟", "设计部", 22, 20.5, 1.5, 6, "=D4/C4"],
+        ["王芳", "测试部", 22, 22, 0, 10, "=D5/C5"],
+        ["团队平均", "", "=AVERAGE(C2:C5)", "=AVERAGE(D2:D5)", "=SUM(E2:E5)", "=SUM(F2:F5)", "=AVERAGE(G2:G5)"],
+      ],
+      {
+        A1: headerStyle, B1: headerStyle, C1: headerStyle, D1: headerStyle, E1: headerStyle, F1: headerStyle, G1: headerStyle,
+        G2: { numberFormat: "percent" }, G3: { numberFormat: "percent" }, G4: { numberFormat: "percent" },
+        G5: { numberFormat: "percent" }, G6: { numberFormat: "percent", bold: true },
+      },
+    );
+    sheet.colWidths = { "0": 100, "1": 100, "2": 110, "3": 100, "4": 95, "5": 110, "6": 100 };
+    sheet.frozenRows = 1;
+  } else if (template === "expense") {
+    sheet.name = "费用报销";
+    seed(
+      [
+        ["日期", "报销人", "费用类别", "事由说明", "含税金额", "税额", "不含税金额"],
+        ["2026-12-02", "李雷", "差旅交通", "上海客户拜访高铁往返", 1106, 92.17, "=E2-F2"],
+        ["2026-12-03", "李雷", "住宿费", "上海出差酒店 2 晚", 1360, 77.0, "=E3-F3"],
+        ["2026-12-08", "韩梅梅", "云服务采购", "测试环境算力资源包", 2400, 135.85, "=E4-F4"],
+        ["2026-12-10", "王芳", "办公用品", "团队白板与耗材采购", 380, 21.5, "=E5-F5"],
+        ["报销合计", "", "", "", "=SUM(E2:E5)", "=SUM(F2:F5)", "=SUM(G2:G5)"],
+      ],
+      {
+        A1: headerStyle, B1: headerStyle, C1: headerStyle, D1: headerStyle, E1: headerStyle, F1: headerStyle, G1: headerStyle,
+        E2: currencyStyle, F2: currencyStyle, G2: currencyStyle,
+        E3: currencyStyle, F3: currencyStyle, G3: currencyStyle,
+        E4: currencyStyle, F4: currencyStyle, G4: currencyStyle,
+        E5: currencyStyle, F5: currencyStyle, G5: currencyStyle,
+        E6: { ...currencyStyle, bold: true }, F6: { ...currencyStyle, bold: true }, G6: { ...currencyStyle, bold: true },
+      },
+    );
+    sheet.colWidths = { "0": 110, "1": 95, "2": 105, "3": 180, "4": 115, "5": 100, "6": 115 };
+    sheet.frozenRows = 1;
+  } else if (template === "kpi") {
+    sheet.name = "绩效考核";
+    seed(
+      [
+        ["考核维度", "权重", "评分标准", "自评分", "主管评分", "加权得分"],
+        ["业务目标达成", 0.5, "核心里程碑按期高质量交付", 92, 94, "=E2*B2"],
+        ["技术与质量改进", 0.25, "系统稳定性与自动化测试覆盖", 90, 92, "=E3*B3"],
+        ["跨团队协作贡献", 0.15, "文档沉淀与跨组协同响应", 95, 93, "=E4*B4"],
+        ["创新与复盘沉淀", 0.1, "工具提效与最佳实践分享", 88, 90, "=E5*B5"],
+        ["综合评定", "=SUM(B2:B5)", "", "=AVERAGE(D2:D5)", "=AVERAGE(E2:E5)", "=SUM(F2:F5)"],
+      ],
+      {
+        A1: headerStyle, B1: headerStyle, C1: headerStyle, D1: headerStyle, E1: headerStyle, F1: headerStyle,
+        B2: { numberFormat: "percent" }, B3: { numberFormat: "percent" }, B4: { numberFormat: "percent" },
+        B5: { numberFormat: "percent" }, B6: { numberFormat: "percent", bold: true },
+        F6: { bold: true, numberFormat: "number" },
+      },
+    );
+    sheet.colWidths = { "0": 140, "1": 85, "2": 210, "3": 90, "4": 95, "5": 105 };
     sheet.frozenRows = 1;
   } else {
     sheet.name = "数据源";
@@ -3046,6 +3172,8 @@ export interface UpdateTabInput {
   tableRanges?: unknown;
   /** Batch 16：打印设置（区域 / 重复标题 / 纸张方向 / 缩放 / 主题；传 null 清除）。 */
   printSetup?: unknown;
+  /** v1.0.5：工作表底部标签颜色（#hex / rgb() / 颜色名；传 null 或 "" 清除）。 */
+  tabColor?: unknown;
   /** Batch 2：显式绕过保护（例如批量修改受保护工作表的结构）。 */
   unlockProtection?: unknown;
 }
@@ -3326,6 +3454,15 @@ export function updateTab(
     const printSetup = printSetupFromPatch(patch.printSetup, sheet);
     if (printSetup) sheet.printSetup = printSetup;
     else delete sheet.printSetup;
+  }
+  if (patch.tabColor !== undefined) {
+    if (patch.tabColor === null || patch.tabColor === "") {
+      delete sheet.tabColor;
+    } else {
+      const tabColor = sanitizeTabColor(patch.tabColor);
+      if (!tabColor) badRequest("工作表标签颜色格式无效（支持 #hex / rgb() / 颜色名）");
+      sheet.tabColor = tabColor;
+    }
   }
   // 结构变化可能让已应用的视图失效（例如列被删）：失效时自动退出视图。
   if (sheet.activeFilterViewId && !(sheet.filterViews ?? []).some((view) => view.id === sheet.activeFilterViewId)) {
@@ -5947,6 +6084,8 @@ export function sheetSummary(sheet: SheetTab): {
   frozenCols?: number;
   /** Batch 16：打印设置（存在时表示用户自定义过打印配置）。 */
   printSetup?: PrintSetup;
+  /** v1.0.5：工作表标签颜色。 */
+  tabColor?: string;
 } {
   const noteCount = Object.values(sheet.cells).filter((cell) => Boolean(cell.note)).length;
   return {
@@ -5978,6 +6117,7 @@ export function sheetSummary(sheet: SheetTab): {
     ...(sheet.frozenRows ? { frozenRows: sheet.frozenRows } : {}),
     ...(sheet.frozenCols ? { frozenCols: sheet.frozenCols } : {}),
     ...(sheet.printSetup ? { printSetup: sheet.printSetup } : {}),
+    ...(sheet.tabColor ? { tabColor: sheet.tabColor } : {}),
   };
 }
 

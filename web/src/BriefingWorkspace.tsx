@@ -184,77 +184,194 @@ function fallbackWeeklySummary(weekly: WeeklyReport): string {
 }
 
 const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
+  office_doc: "在线文档",
+  office_sheet: "在线表格",
+  office_slide: "在线演示",
+  workbench: "工作台交付",
+  automation: "任务与盯盘",
+  bookmark: "重点收藏",
+  memory: "画像与记忆",
+  plugin: "插件与技能",
   feishu_doc: "飞书文档",
   feishu_chat: "飞书协作",
   workspace_fs: "本地工作区",
   git_commit: "代码提交",
   task_done: "任务产出",
+  chat_note: "对话纪要",
   manual_note: "手动记录",
 };
+
+function isInternalHashUrl(url: string): boolean {
+  return url.startsWith("#/");
+}
+
+function BriefingActionLink({
+  url,
+  className,
+  style,
+  children,
+  internalLabel,
+}: {
+  url: string;
+  className?: string;
+  style?: React.CSSProperties;
+  children: React.ReactNode;
+  internalLabel?: React.ReactNode;
+}) {
+  if (isInternalHashUrl(url)) {
+    return (
+      <a
+        href={url}
+        className={className}
+        style={style}
+        onClick={(e) => {
+          e.preventDefault();
+          window.location.hash = url;
+        }}
+      >
+        {internalLabel ?? children}
+      </a>
+    );
+  }
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className={className} style={style}>
+      {children}
+    </a>
+  );
+}
 
 function ActivityJournalSection({
   title,
   entries,
+  totalCount,
+  breakdown,
   scanning,
   scanMessage,
   onScanNow,
 }: {
   title: string;
   entries: ActivityEntry[];
+  totalCount?: number;
+  breakdown?: Array<{ kind: ActivityKind; label: string; count: number }>;
   scanning: boolean;
   scanMessage: string;
   onScanNow: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [kindFilter, setKindFilter] = useState<ActivityKind | "all">("all");
+  const filtered = kindFilter === "all" ? entries : entries.filter((item) => item.kind === kindFilter);
+  const visible = expanded ? filtered : filtered.slice(0, 10);
+  const effectiveTotal = totalCount ?? entries.length;
+  const computedBreakdown =
+    breakdown && breakdown.length > 0
+      ? breakdown
+      : (() => {
+          const map = new Map<ActivityKind, number>();
+          for (const e of entries) map.set(e.kind, (map.get(e.kind) ?? 0) + 1);
+          return [...map.entries()].map(([kind, count]) => ({
+            kind,
+            label: ACTIVITY_KIND_LABELS[kind] ?? kind,
+            count,
+          }));
+        })();
+
   return (
-    <section className="activity-journal-card">
+    <section className="activity-journal-card" data-testid="briefing-activity-journal">
       <div className="activity-journal-head">
         <div>
           <strong style={{ fontSize: 14.5 }}>
-            {title}（{entries.length}）
+            {title}（{effectiveTotal}）
           </strong>
           <div className="view-muted" style={{ fontSize: 12, marginTop: 2 }}>
-            自动记录飞书文档、协作、工作区与 Git 提交。
+            自动感知并记录在线文档 / 表格 / 演示、专业工作台、任务操作、飞书协作、本地工作区与 Git 提交。
           </div>
         </div>
         <button type="button" className="secondary-btn small" disabled={scanning} onClick={onScanNow}>
           {scanning ? "同步中…" : "🔄 立即同步足迹"}
         </button>
       </div>
+      {computedBreakdown.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+          <button
+            type="button"
+            className={`secondary-btn small ${kindFilter === "all" ? "is-active" : ""}`}
+            style={{
+              padding: "2px 9px",
+              fontSize: 11.5,
+              borderColor: kindFilter === "all" ? "var(--accent)" : undefined,
+              color: kindFilter === "all" ? "var(--accent)" : undefined,
+            }}
+            onClick={() => setKindFilter("all")}
+          >
+            全部 {effectiveTotal}
+          </button>
+          {computedBreakdown.map((b) => (
+            <button
+              key={b.kind}
+              type="button"
+              className={`secondary-btn small ${kindFilter === b.kind ? "is-active" : ""}`}
+              style={{
+                padding: "2px 9px",
+                fontSize: 11.5,
+                borderColor: kindFilter === b.kind ? "var(--accent)" : undefined,
+                color: kindFilter === b.kind ? "var(--accent)" : undefined,
+              }}
+              onClick={() => setKindFilter((cur) => (cur === b.kind ? "all" : b.kind))}
+            >
+              {ACTIVITY_KIND_LABELS[b.kind] ?? b.label} {b.count}
+            </button>
+          ))}
+        </div>
+      )}
       {scanMessage && (
         <div className="view-muted" style={{ fontSize: 12, marginBottom: 10, color: "var(--accent)" }}>
           {scanMessage}
         </div>
       )}
-      {entries.length === 0 ? (
+      {filtered.length === 0 ? (
         <div className="view-muted" style={{ fontSize: 12.5 }}>
           该时间段暂无个人动态。
         </div>
       ) : (
-        <div className="activity-journal-list">
-          {entries.slice(0, 10).map((entry) => (
-            <article key={entry.id} className="activity-journal-item">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-                  <span className="activity-kind-badge">{ACTIVITY_KIND_LABELS[entry.kind] ?? entry.kind}</span>
-                  {entry.title}
-                </div>
-                {entry.summary && (
-                  <div className="view-muted" style={{ fontSize: 12.5, marginTop: 4 }}>
-                    {entry.summary}
+        <>
+          <div className="activity-journal-list">
+            {visible.map((entry) => (
+              <article key={entry.id} className="activity-journal-item" data-activity-kind={entry.kind}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                    <span className="activity-kind-badge">{ACTIVITY_KIND_LABELS[entry.kind] ?? entry.kind}</span>
+                    {entry.title}
                   </div>
-                )}
-                <div className="view-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
-                  来源：{entry.source} · {timeLabel(entry.occurredAt)}
+                  {entry.summary && (
+                    <div className="view-muted" style={{ fontSize: 12.5, marginTop: 4 }}>
+                      {entry.summary}
+                    </div>
+                  )}
+                  <div className="view-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+                    来源：{entry.source} · {timeLabel(entry.occurredAt)}
+                  </div>
                 </div>
-              </div>
-              {entry.url && (
-                <a href={entry.url} target="_blank" rel="noreferrer" className="text-btn" style={{ whiteSpace: "nowrap" }}>
-                  打开原文档 ↗
-                </a>
-              )}
-            </article>
-          ))}
-        </div>
+                {entry.url && (
+                  <BriefingActionLink
+                    url={entry.url}
+                    className="text-btn"
+                    style={{ whiteSpace: "nowrap" }}
+                    internalLabel="进入查看 →"
+                  >
+                    打开原文档 ↗
+                  </BriefingActionLink>
+                )}
+              </article>
+            ))}
+          </div>
+          {filtered.length > 10 && (
+            <div style={{ marginTop: 8 }}>
+              <button type="button" className="text-btn" onClick={() => setExpanded((v) => !v)}>
+                {expanded ? "收起部分足迹" : `展开全部 ${filtered.length} 条足迹 ▾`}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -429,9 +546,9 @@ export function HighlightCard({
             {showDate ? dayClockLabel(highlight.finishedAt) : clockLabel(highlight.finishedAt) || timeLabel(highlight.finishedAt)}
           </span>
           {highlight.url && (
-            <a className="briefing2-link" href={highlight.url} target="_blank" rel="noreferrer">
+            <BriefingActionLink url={highlight.url} className="briefing2-link" internalLabel="进入查看 →">
               详见原文 ↗
-            </a>
+            </BriefingActionLink>
           )}
         </div>
       </div>
@@ -477,9 +594,9 @@ export function SectionRow({
           <>
             {" · "}本期最佳{" "}
             {section.bestUrl ? (
-              <a className="briefing2-link" href={section.bestUrl} target="_blank" rel="noreferrer">
+              <BriefingActionLink url={section.bestUrl} className="briefing2-link">
                 《{section.bestTitle}》
-              </a>
+              </BriefingActionLink>
             ) : (
               <span>《{section.bestTitle}》</span>
             )}
@@ -506,9 +623,9 @@ export function AppendixList({
         <li key={entry.id} className="briefing2-appendix-item">
           <span className={`briefing2-status ${entry.status}`}>{entry.status === "done" ? "完成" : "跳过"}</span>
           {entry.url ? (
-            <a className="briefing2-appendix-link" href={entry.url} target="_blank" rel="noreferrer">
+            <BriefingActionLink url={entry.url} className="briefing2-appendix-link" internalLabel={`${entry.title} →`}>
               {entry.title} ↗
-            </a>
+            </BriefingActionLink>
           ) : (
             <span className="briefing2-appendix-link">{entry.title}</span>
           )}
@@ -648,6 +765,32 @@ export function BriefingWorkspace({
       cancelled = true;
     };
   }, [period, date, weeksAgo, monitorParam, currentPeriodEnabled, reloadNonce]);
+
+  useEffect(() => {
+    if (!currentPeriodEnabled || typeof EventSource === "undefined") return;
+    let es: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      es = new EventSource("/api/stream");
+      es.onmessage = (ev) => {
+        try {
+          const packet = JSON.parse(ev.data) as { type?: string };
+          if (packet.type === "activity_updated" || packet.type === "task_updated") {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => setReloadNonce((n) => n + 1), 350);
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore offline SSE errors
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+      es?.close();
+    };
+  }, [currentPeriodEnabled]);
 
   const handleScanActivities = async () => {
     setScanningActivities(true);
@@ -1072,7 +1215,11 @@ export function BriefingWorkspace({
 
               {digest.items.length === 0 ? (
                 <div className="thread-empty">
-                  <p>{digest.date} 还没有完成的结果。</p>
+                  <p>
+                    {(digest.activityCount ?? digest.activities?.length ?? 0) > 0
+                      ? `${digest.date} 暂无后台盯盘结果，已记录 ${digest.activityCount ?? digest.activities?.length ?? 0} 条 Heron 应用与工作足迹。`
+                      : `${digest.date} 还没有完成的结果。`}
+                  </p>
                 </div>
               ) : null}
 
@@ -1119,8 +1266,10 @@ export function BriefingWorkspace({
               )}
 
               <ActivityJournalSection
-                title="📌 今日个人工作足迹（飞书文档 / 协作 / 工作区）"
-                entries={digest.activities ?? []}
+                title="📌 今日个人工作足迹（办公应用 / 工作台 / 协作与工作区）"
+                entries={digest.allActivities ?? digest.activities ?? []}
+                totalCount={digest.activityCount ?? (digest.allActivities ?? digest.activities ?? []).length}
+                breakdown={digest.activityBreakdown}
                 scanning={scanningActivities}
                 scanMessage={scanMessage}
                 onScanNow={() => void handleScanActivities()}
@@ -1216,7 +1365,11 @@ export function BriefingWorkspace({
 
               {weekly.groups.length === 0 ? (
                 <div className="thread-empty">
-                  <p>这一周还没有结果。</p>
+                  <p>
+                    {(weekly.activityCount ?? weekly.activities?.length ?? 0) > 0
+                      ? `这一周暂无后台盯盘结果，已记录 ${weekly.activityCount ?? weekly.activities?.length ?? 0} 条 Heron 应用与工作足迹。`
+                      : "这一周还没有结果。"}
+                  </p>
                 </div>
               ) : null}
 
@@ -1336,8 +1489,10 @@ export function BriefingWorkspace({
               </section>
 
               <ActivityJournalSection
-                title="📌 本周个人工作足迹汇总（飞书文档 / 协作 / 工作区）"
-                entries={(weekly.activities ?? []).slice(0, 10)}
+                title="📌 本周个人工作足迹汇总（办公应用 / 工作台 / 协作与工作区）"
+                entries={weekly.activities ?? []}
+                totalCount={weekly.activityCount ?? (weekly.activities ?? []).length}
+                breakdown={weekly.activityBreakdown}
                 scanning={scanningActivities}
                 scanMessage={scanMessage}
                 onScanNow={() => void handleScanActivities()}

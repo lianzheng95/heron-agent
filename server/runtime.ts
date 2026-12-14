@@ -86,7 +86,7 @@ import { PluginService } from "./plugins/service.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import type { PluginView } from "./plugins/types.js";
 import { FeishuService } from "./feishu-service.js";
-import { ActivityWatcher, recordActivity } from "./activity-journal.js";
+import { ActivityWatcher, listActivities, recordActivity } from "./activity-journal.js";
 import { EvolutionService } from "./evolution.js";
 import { displayNameFor } from "./identity.js";
 import { inQuietHours, startOfLocalDay } from "./schedules.js";
@@ -1895,6 +1895,23 @@ export class Runtime {
       id: String(resolvedModel.id),
     });
     const customSkills = this.store.listCustomSkills().filter((s) => s.enabled);
+    const recentActs = listActivities(this.store, { days: 2, limit: 12 });
+    const recentActivitiesContext = recentActs.length
+      ? recentActs
+          .map((a) => {
+            const ts = new Date(a.occurredAt).toLocaleString("zh-CN", {
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            });
+            const summary = a.summary ? `：${a.summary.slice(0, 90)}` : "";
+            const ref = a.targetRef ? ` (ref=${a.targetRef})` : "";
+            return `- [${ts}] [${a.source}] ${a.title}${summary}${ref}`;
+          })
+          .join("\n")
+      : "";
 
     const extras = {
       profile: clipText(renderProfileForPrompt(readProfile(this.store)), MAX_PROFILE_PROMPT_CHARS),
@@ -1911,6 +1928,7 @@ export class Runtime {
       referenceContext: turnOptions?.referenceContext,
       pluginHints: this.plugins.chatHints(),
       workbenchContext,
+      recentActivitiesContext,
       now: new Date(),
       securityNote: turnOptions?.securityNote,
     };

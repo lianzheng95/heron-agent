@@ -11,6 +11,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { ChartSvg } from "./ChartSvg";
 import {
+  analyzeFormulaAtCaret,
+  applyFormulaSuggestion,
+  cycleReferenceAbsoluteAtCaret,
+  extractFormulaReferences,
+  insertPointedReference,
+  isFormulaPointingReady,
+} from "./formula-catalog";
+import {
   buildConditionalFormatContext,
   cellDisplayText,
   cellImageAt,
@@ -24,15 +32,19 @@ import {
   formatRangeRange,
   groupToggles,
   isSpilledCell,
+  jumpToDataEdge,
+  measureTextDisplayWidth,
   parseCellRef,
   parseRangeInput,
   selectionRect,
   spillCellTitle,
   sparklineShape,
   sparklineValues,
+  stepVisibleIndex,
   tableRangeAt,
   tableRangeCellStyle,
   validationForCell,
+  validationOptionPillTone,
   type ClientRange,
   type FilterHeaderRegion,
 } from "./utils";
@@ -44,6 +56,7 @@ import type {
   ConditionalMatch,
   EditingCell,
   FloatingImage,
+  MoveAfterCommit,
   Selection,
   SheetGroup,
   SheetTab,
@@ -74,8 +87,18 @@ export interface GridProps {
   onSelectionChange: (selection: Selection) => void;
   onStartEdit: (row: number, col: number, source: "typing" | "edit" | "formula", initial?: string) => void;
   onEditDraftChange: (draft: string) => void;
-  onCommitEdit: (move: "down" | "right" | "left" | "none") => void;
+  onCommitEdit: (move: MoveAfterCommit) => void;
   onCancelEdit: () => void;
+  /** v1.0.5：公式栏光标位置（用于编辑公式时在网格点选/拖拽插入引用）。 */
+  formulaCaret?: number;
+  onFormulaCaretChange?: (caret: number) => void;
+  /** v1.0.5：行列头与单元格右键菜单快捷操作。 */
+  onInsertRow?: (where: "above" | "below") => void;
+  onDeleteRows?: () => void;
+  onInsertCol?: (where: "left" | "right") => void;
+  onDeleteCols?: () => void;
+  onSortColumn?: (col: number, ascending: boolean) => void;
+  onFreeze?: (rows: number, cols: number) => void;
   onDeleteSelection: () => void;
   buildCopyText: () => string;
   onPasteText: (text: string) => void;
@@ -352,8 +375,20 @@ export function Grid(props: GridProps) {
     | null
     | { axis: "col" | "row"; index: number; startPos: number; startSize: number; size: number }
   >(null);
-  /** 右键菜单（复制/粘贴/备注）。 */
-  const [contextMenu, setContextMenu] = useState<{ row: number; col: number; x: number; y: number } | null>(null);
+  /** 右键菜单（单元格 / 行头 / 列头）。 */
+  const [contextMenu, setContextMenu] = useState<{
+    kind: "cell" | "row" | "col";
+    row: number;
+    col: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  /** 单元格内编辑的公式光标与函数补全高亮索引。 */
+  const [inlineCaret, setInlineCaret] = useState(0);
+  const [inlineSuggestIndex, setInlineSuggestIndex] = useState(0);
+  /** 公式点选/拖拽引用区间（允许连续拖拽 B2 -> B2:D5 或换选单元格时原地更新引用）。 */
+  const pointSpanRef = useRef<[number, number] | null>(null);
+  const pointDragAnchorRef = useRef<{ row: number; col: number } | null>(null);
   /** 填充柄拖拽中的选区与目标区域。 */
   const [fillDrag, setFillDrag] = useState<{ source: ClientRange; target: ClientRange } | null>(null);
   const fillDragRef = useRef<{ source: ClientRange; target: ClientRange } | null>(null);
@@ -624,11 +659,48 @@ export function Grid(props: GridProps) {
     if (resizing) return;
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest("textarea, input, .sh-cell-drop, .sh-validation-pop, .sh-fill-handle, .sh-floating-image, .sh-floating-resize, .sh-chart-box")) return;
+    if (
+      target?.closest(
+        "textarea, input, .sh-cell-drop, .sh-validation-pop, .sh-fill-handle, .sh-floating-image, .sh-floating-resize, .sh-chart-box, .sh-formula-suggest, .sh-formula-hint",
+      )
+    ) {
+      return;
+    }
     const hit = cellFromEvent(event);
     if (!hit) return;
+    // v1.0.5：正在编辑 `=` 公式且光标位于运算符/左括号/逗号之后时，点选或拖拽单元格直接写入 A1 / B2:D5 引用！
+    const activeCaret =
+      editing?.source === "formula"
+        ? (props.formulaCaret ?? editing.draft.length)
+        : (editInputRef.current?.selectionStart ?? inlineCaret ?? editing?.draft.length ?? 0);
+    if (editing && !(editing.row === hit.row && editing.col === hit.col) && isFormulaPointingReady(editing.draft, activeCaret, pointSpanRef.current)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setContextMenu(null);
+      const merge = mergeRangeAt(hit.row, hit.col);
+      const refText = merge ? formatRangeRange(merge) : cellKey(hit.row, hit.col);
+      const inserted = insertPointedReference(editing.draft, activeCaret, refText, pointSpanRef.current);
+      pointSpanRef.current = inserted.span;
+      pointDragAnchorRef.current = merge ? { row: merge.startRow, col: merge.startCol } : hit;
+      onEditDraftChange(inserted.text);
+      setInlineCaret(inserted.caret);
+      props.onFormulaCaretChange?.(inserted.caret);
+      window.requestAnimationFrame(() => {
+        if (editing.source !== "formula" && editInputRef.current) {
+          editInputRef.current.focus({ preventScroll: true });
+          try {
+            editInputRef.current.setSelectionRange(inserted.caret, inserted.caret);
+          } catch {
+            // ignore
+          }
+        }
+      });
+      return;
+    }
     event.preventDefault();
     setContextMenu(null);
+    pointSpanRef.current = null;
+    pointDragAnchorRef.current = null;
     rootRef.current?.focus({ preventScroll: true });
     const merge = mergeRangeAt(hit.row, hit.col);
     if (event.shiftKey) {
@@ -645,6 +717,24 @@ export function Grid(props: GridProps) {
   };
 
   const handleMouseOver = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (pointDragAnchorRef.current && editing && pointSpanRef.current) {
+      const hit = cellFromEvent(event);
+      if (!hit) return;
+      const anchor = pointDragAnchorRef.current;
+      const rangeRect: ClientRange = {
+        startRow: Math.min(anchor.row, hit.row),
+        endRow: Math.max(anchor.row, hit.row),
+        startCol: Math.min(anchor.col, hit.col),
+        endCol: Math.max(anchor.col, hit.col),
+      };
+      const refText = formatRangeRange(rangeRect);
+      const inserted = insertPointedReference(editing.draft, pointSpanRef.current[1], refText, pointSpanRef.current);
+      pointSpanRef.current = inserted.span;
+      onEditDraftChange(inserted.text);
+      setInlineCaret(inserted.caret);
+      props.onFormulaCaretChange?.(inserted.caret);
+      return;
+    }
     if (!draggingRef.current || !dragAnchor.current) return;
     const hit = cellFromEvent(event);
     if (!hit) return;
@@ -663,17 +753,79 @@ export function Grid(props: GridProps) {
   };
 
   // ------------------------------------------------------- 右键菜单 / 填充柄
+  const clampContextPos = (x: number, y: number): { x: number; y: number } => ({
+    x: Math.max(8, Math.min(x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 220)),
+    y: Math.max(8, Math.min(y, (typeof window !== "undefined" ? window.innerHeight : 800) - 340)),
+  });
+
   const handleContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     if (editing) return;
+    const target = event.target as HTMLElement | null;
+    const colHead = target?.closest?.("[data-col-head]") as HTMLElement | null;
+    if (colHead) {
+      const col = Number(colHead.dataset.colHead);
+      if (Number.isFinite(col)) {
+        rootRef.current?.focus({ preventScroll: true });
+        const curRect = selectionRect(selection);
+        const fullColSelected =
+          curRect.startRow === 0 &&
+          curRect.endRow === sheet.rowCount - 1 &&
+          col >= curRect.startCol &&
+          col <= curRect.endCol;
+        if (!fullColSelected) selectColumn(col, false);
+        const pos = clampContextPos(event.clientX, event.clientY);
+        setContextMenu({ kind: "col", row: 0, col, ...pos });
+      }
+      return;
+    }
+    const rowHead = target?.closest?.("[data-row-head]") as HTMLElement | null;
+    if (rowHead) {
+      const row = Number(rowHead.dataset.rowHead);
+      if (Number.isFinite(row)) {
+        rootRef.current?.focus({ preventScroll: true });
+        const curRect = selectionRect(selection);
+        const fullRowSelected =
+          curRect.startCol === 0 &&
+          curRect.endCol === sheet.colCount - 1 &&
+          row >= curRect.startRow &&
+          row <= curRect.endRow;
+        if (!fullRowSelected) selectRow(row, false);
+        const pos = clampContextPos(event.clientX, event.clientY);
+        setContextMenu({ kind: "row", row, col: 0, ...pos });
+      }
+      return;
+    }
     const hit = cellFromEvent(event);
     if (!hit) {
       setContextMenu(null);
       return;
     }
     rootRef.current?.focus({ preventScroll: true });
-    onSelectionChange({ anchor: { row: hit.row, col: hit.col }, focus: { row: hit.row, col: hit.col } });
-    setContextMenu({ row: hit.row, col: hit.col, x: event.clientX, y: event.clientY });
+    // v1.0.5：若在已有选区内部右键，保留多格选区（不在选区内时才切换为单格）
+    const curRect = selectionRect(selection);
+    const insideSelection =
+      hit.row >= curRect.startRow &&
+      hit.row <= curRect.endRow &&
+      hit.col >= curRect.startCol &&
+      hit.col <= curRect.endCol;
+    if (!insideSelection) {
+      const merge = mergeRangeAt(hit.row, hit.col);
+      onSelectionChange({
+        anchor: merge ? { row: merge.startRow, col: merge.startCol } : { row: hit.row, col: hit.col },
+        focus: merge ? { row: merge.endRow, col: merge.endCol } : { row: hit.row, col: hit.col },
+      });
+    }
+    const pos = clampContextPos(event.clientX, event.clientY);
+    setContextMenu({ kind: "cell", row: hit.row, col: hit.col, ...pos });
+  };
+
+  const menuCut = () => {
+    setContextMenu(null);
+    onCopySelection();
+    void navigator.clipboard?.writeText(buildCopyText()).catch(() => undefined);
+    onDeleteSelection();
+    rootRef.current?.focus({ preventScroll: true });
   };
 
   const menuCopy = () => {
@@ -830,10 +982,18 @@ export function Grid(props: GridProps) {
     const stopDragging = () => {
       draggingRef.current = false;
       dragAnchor.current = null;
+      pointDragAnchorRef.current = null;
     };
     window.addEventListener("mouseup", stopDragging);
     return () => window.removeEventListener("mouseup", stopDragging);
   }, []);
+
+  useEffect(() => {
+    if (!editing) {
+      pointSpanRef.current = null;
+      pointDragAnchorRef.current = null;
+    }
+  }, [editing]);
 
   // 进入单元格编辑时，把光标放到内容末尾：受控 textarea 挂载时默认光标在开头，
   // 否则「选中单元格后连续键入」会把后续字符插到首字符前面（"10" -> "01"）。
@@ -843,6 +1003,8 @@ export function Grid(props: GridProps) {
     if (!element) return;
     element.focus({ preventScroll: true });
     const end = element.value.length;
+    setInlineCaret(end);
+    setInlineSuggestIndex(0);
     try {
       element.setSelectionRange(end, end);
     } catch {
@@ -851,6 +1013,26 @@ export function Grid(props: GridProps) {
     // 只在「进入编辑」时执行，不随每次按键重跑。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing?.row, editing?.col, editing?.source]);
+
+  const inlineFormulaAnalysis = useMemo(
+    () =>
+      editing && editing.source !== "formula"
+        ? analyzeFormulaAtCaret(editing.draft, inlineCaret)
+        : { isFormula: false, suggest: null, callHint: null },
+    [editing, inlineCaret],
+  );
+
+  useEffect(() => {
+    setInlineSuggestIndex(0);
+  }, [inlineFormulaAnalysis.suggest?.prefix, inlineFormulaAnalysis.suggest?.tokenStart]);
+
+  const formulaRefHighlights = useMemo(
+    () =>
+      editing && editing.draft.trimStart().startsWith("=")
+        ? extractFormulaReferences(editing.draft, sheet.name, sheet.rowCount, sheet.colCount)
+        : [],
+    [editing, sheet.name, sheet.rowCount, sheet.colCount],
+  );
 
   // ------------------------------------------------------------ 列宽行高拖拽
   useEffect(() => {
@@ -889,15 +1071,55 @@ export function Grid(props: GridProps) {
   };
 
   const autoFitColumn = (col: number) => {
-    let widest = 40;
-    const maxRow = Math.min(sheet.rowCount, 400);
+    const headerWidth = measureTextDisplayWidth(colLabel(col), 12, true) + 28;
+    let widest = Math.max(48, headerWidth);
+    const maxRow = Math.min(sheet.rowCount, 600);
     for (let row = 0; row < maxRow; row += 1) {
+      if (filteredRows?.has(row)) continue;
       const ref = cellKey(row, col);
-      const text = cellDisplayText(sheet.cells[ref], computed[ref]);
+      const cell = sheet.cells[ref];
+      const text = cellDisplayText(cell, computed[ref]);
       if (!text) continue;
-      widest = Math.max(widest, Math.min(400, [...text].length * 8 + 22));
+      const fontSize = cell?.style?.fontSize ?? 12.5;
+      const bold = Boolean(cell?.style?.bold);
+      const lines = text.split(/\r?\n/);
+      const maxLinePx = Math.max(...lines.map((line) => measureTextDisplayWidth(line, fontSize, bold)));
+      const hasDrop = Boolean(validationForCell(sheet, row, col)?.type === "list");
+      const hasFilter = Boolean(
+        props.filterHeader &&
+          row === props.filterHeader.headerRow &&
+          col >= props.filterHeader.startCol &&
+          col <= props.filterHeader.endCol,
+      );
+      const extra = 18 + (hasDrop ? 20 : 0) + (hasFilter ? 20 : 0);
+      widest = Math.max(widest, Math.min(480, Math.ceil(maxLinePx + extra)));
     }
     onColumnResize(col, Math.round(widest));
+  };
+
+  const autoFitRow = (row: number) => {
+    let tallest = DEFAULT_ROW_H;
+    const maxCol = Math.min(sheet.colCount, 120);
+    for (let col = 0; col < maxCol; col += 1) {
+      if (hiddenCols?.has(col)) continue;
+      const ref = cellKey(row, col);
+      const cell = sheet.cells[ref];
+      const text = cellDisplayText(cell, computed[ref]);
+      if (!text) continue;
+      const fontSize = cell?.style?.fontSize ?? 12.5;
+      const lineHeight = Math.ceil(fontSize * 1.45);
+      const explicitLines = text.split(/\r?\n/);
+      let lineCount = explicitLines.length;
+      if (cell?.style?.wrap) {
+        const colW = Math.max(32, colWidthOf(col) - 14);
+        lineCount = explicitLines.reduce(
+          (sum, line) => sum + Math.max(1, Math.ceil(measureTextDisplayWidth(line, fontSize, Boolean(cell.style?.bold)) / colW)),
+          0,
+        );
+      }
+      tallest = Math.max(tallest, Math.min(320, lineCount * lineHeight + 8));
+    }
+    onRowResize(row, Math.round(tallest));
   };
 
   const selectColumn = (col: number, extend: boolean) => {
@@ -921,32 +1143,65 @@ export function Grid(props: GridProps) {
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
+    if (event.nativeEvent.isComposing || event.key === "Process" || event.keyCode === 229) return;
     const meta = event.ctrlKey || event.metaKey;
     const focus = selection.focus;
     switch (event.key) {
-      case "ArrowUp":
+      case "ArrowUp": {
         event.preventDefault();
-        moveFocus(focus.row - 1, focus.col, event.shiftKey);
+        if (meta) {
+          const edge = jumpToDataEdge(sheet, computed, focus.row, focus.col, -1, 0, filteredRows, hiddenCols);
+          moveFocus(edge.row, edge.col, event.shiftKey);
+        } else {
+          moveFocus(stepVisibleIndex(focus.row, -1, sheet.rowCount, filteredRows), focus.col, event.shiftKey);
+        }
         return;
-      case "ArrowDown":
+      }
+      case "ArrowDown": {
         event.preventDefault();
-        moveFocus(focus.row + 1, focus.col, event.shiftKey);
+        if (meta) {
+          const edge = jumpToDataEdge(sheet, computed, focus.row, focus.col, 1, 0, filteredRows, hiddenCols);
+          moveFocus(edge.row, edge.col, event.shiftKey);
+        } else {
+          moveFocus(stepVisibleIndex(focus.row, 1, sheet.rowCount, filteredRows), focus.col, event.shiftKey);
+        }
         return;
-      case "ArrowLeft":
+      }
+      case "ArrowLeft": {
         event.preventDefault();
-        moveFocus(focus.row, focus.col - 1, event.shiftKey);
+        if (meta) {
+          const edge = jumpToDataEdge(sheet, computed, focus.row, focus.col, 0, -1, filteredRows, hiddenCols);
+          moveFocus(edge.row, edge.col, event.shiftKey);
+        } else {
+          moveFocus(focus.row, stepVisibleIndex(focus.col, -1, sheet.colCount, hiddenCols), event.shiftKey);
+        }
         return;
-      case "ArrowRight":
+      }
+      case "ArrowRight": {
         event.preventDefault();
-        moveFocus(focus.row, focus.col + 1, event.shiftKey);
+        if (meta) {
+          const edge = jumpToDataEdge(sheet, computed, focus.row, focus.col, 0, 1, filteredRows, hiddenCols);
+          moveFocus(edge.row, edge.col, event.shiftKey);
+        } else {
+          moveFocus(focus.row, stepVisibleIndex(focus.col, 1, sheet.colCount, hiddenCols), event.shiftKey);
+        }
         return;
+      }
       case "Tab":
         event.preventDefault();
-        moveFocus(focus.row, focus.col + (event.shiftKey ? -1 : 1), false);
+        moveFocus(
+          focus.row,
+          stepVisibleIndex(focus.col, event.shiftKey ? -1 : 1, sheet.colCount, hiddenCols),
+          false,
+        );
         return;
       case "Enter":
         event.preventDefault();
-        moveFocus(focus.row + (event.shiftKey ? -1 : 1), focus.col, false);
+        moveFocus(
+          stepVisibleIndex(focus.row, event.shiftKey ? -1 : 1, sheet.rowCount, filteredRows),
+          focus.col,
+          false,
+        );
         return;
       case "Delete":
       case "Backspace":
@@ -1172,6 +1427,20 @@ export function Grid(props: GridProps) {
           )}
           {sparkline ? (
             <SparklineCell sparkline={sparkline} values={sparklineData} width={width} height={height} />
+          ) : listOptions.length > 0 && text && listOptions.includes(text) ? (
+            <span className="sh-cell-text sh-cell-text-pill">
+              <span
+                className="sh-cell-pill"
+                data-testid="sheet-validation-pill"
+                style={{
+                  background: validationOptionPillTone(text, listOptions).bg,
+                  color: validationOptionPillTone(text, listOptions).color,
+                  borderColor: validationOptionPillTone(text, listOptions).border,
+                }}
+              >
+                {text}
+              </span>
+            </span>
           ) : (
             <span className="sh-cell-text">{text}</span>
           )}
@@ -1271,6 +1540,40 @@ export function Grid(props: GridProps) {
         </div>
       );
     });
+
+  const formulaReferenceFrames = (layer: LayerRect, translate: { x: number; y: number }): ReactElement[] => {
+    if (!formulaRefHighlights.length) return [];
+    const elements: ReactElement[] = [];
+    formulaRefHighlights.forEach((highlight, idx) => {
+      const intersect: LayerRect = {
+        rowStart: Math.max(highlight.startRow, layer.rowStart),
+        rowEnd: Math.min(highlight.endRow, layer.rowEnd),
+        colStart: Math.max(highlight.startCol, layer.colStart),
+        colEnd: Math.min(highlight.endCol, layer.colEnd),
+      };
+      if (intersect.rowEnd < intersect.rowStart || intersect.colEnd < intersect.colStart) return;
+      const width = Math.max(0, layout.colOffsets[intersect.colEnd + 1] - layout.colOffsets[intersect.colStart]);
+      const height = Math.max(0, layout.rowOffsets[intersect.rowEnd + 1] - layout.rowOffsets[intersect.rowStart]);
+      if (width <= 0 || height <= 0) return;
+      elements.push(
+        <div
+          key={`fref-${idx}-${highlight.raw}`}
+          className="sh-formula-ref-box"
+          data-testid="sheet-formula-ref-highlight"
+          data-ref-range={highlight.raw}
+          style={{
+            left: layout.colOffsets[intersect.colStart] + translate.x,
+            top: layout.rowOffsets[intersect.rowStart] + translate.y,
+            width,
+            height,
+            borderColor: highlight.color,
+            background: `color-mix(in srgb, ${highlight.color} 10%, transparent)`,
+          }}
+        />,
+      );
+    });
+    return elements;
+  };
 
   const selectionFrame = (layer: LayerRect, translate: { x: number; y: number }): ReactElement | null => {
     const rect = selectionRect(selection);
@@ -1451,6 +1754,11 @@ export function Grid(props: GridProps) {
       aria-rowcount={sheet.rowCount}
       aria-colcount={sheet.colCount}
       onKeyDown={handleKeyDown}
+      onCompositionStart={() => {
+        if (!editing) {
+          onStartEdit(selection.focus.row, selection.focus.col, "typing", "");
+        }
+      }}
       onMouseDown={handleMouseDown}
       onMouseOver={handleMouseOver}
       onDoubleClick={handleDoubleClick}
@@ -1476,8 +1784,10 @@ export function Grid(props: GridProps) {
                   <div
                     key={col}
                     className={`sh-colhead ${selected ? "selected" : ""}`}
+                    data-col-head={col}
                     style={{ left: layout.colOffsets[col], width: colWidthOf(col) }}
                     onMouseDown={(event) => {
+                      if (event.button !== 0) return;
                       event.preventDefault();
                       event.stopPropagation();
                       rootRef.current?.focus({ preventScroll: true });
@@ -1487,7 +1797,7 @@ export function Grid(props: GridProps) {
                       event.stopPropagation();
                       autoFitColumn(col);
                     }}
-                    title={`${colLabel(col)} 列（拖拽边缘调整宽度，双击自适应）`}
+                    title={`${colLabel(col)} 列（拖拽边缘调整宽度，双击自适应，右键菜单）`}
                   >
                     <span>{colLabel(col)}</span>
                     {groupToggle("col", col)}
@@ -1506,14 +1816,20 @@ export function Grid(props: GridProps) {
                   <div
                     key={col}
                     className={`sh-colhead ${selected ? "selected" : ""}`}
+                    data-col-head={col}
                     style={{ left: layout.colOffsets[col], width: colWidthOf(col) }}
                     onMouseDown={(event) => {
+                      if (event.button !== 0) return;
                       event.preventDefault();
                       event.stopPropagation();
                       rootRef.current?.focus({ preventScroll: true });
                       selectColumn(col, event.shiftKey);
                     }}
-                    title={`${colLabel(col)} 列（冻结）`}
+                    onDoubleClick={(event) => {
+                      event.stopPropagation();
+                      autoFitColumn(col);
+                    }}
+                    title={`${colLabel(col)} 列（冻结，双击自适应，右键菜单）`}
                   >
                     <span>{colLabel(col)}</span>
                     {groupToggle("col", col)}
@@ -1534,18 +1850,25 @@ export function Grid(props: GridProps) {
               (_value, index) => {
                 const row = Math.max(lockedRows, frozenRowStart) + index;
                 if (row < 0 || row >= sheet.rowCount || filteredRows?.has(row)) return null;
-                const selected = row >= rect.startRow && row <= rect.endRow;                return (
+                const selected = row >= rect.startRow && row <= rect.endRow;
+                return (
                   <div
                     key={row}
                     className={`sh-rowhead ${selected ? "selected" : ""}`}
+                    data-row-head={row}
                     style={{ top: layout.rowOffsets[row], height: rowHeightOf(row) }}
                     onMouseDown={(event) => {
+                      if (event.button !== 0) return;
                       event.preventDefault();
                       event.stopPropagation();
                       rootRef.current?.focus({ preventScroll: true });
                       selectRow(row, event.shiftKey);
                     }}
-                    title={`第 ${row + 1} 行（拖拽边缘调整高度）`}
+                    onDoubleClick={(event) => {
+                      event.stopPropagation();
+                      autoFitRow(row);
+                    }}
+                    title={`第 ${row + 1} 行（拖拽边缘调整高度，双击自适应，右键菜单）`}
                   >
                     <span>{row + 1}</span>
                     {groupToggle("row", row)}
@@ -1563,14 +1886,20 @@ export function Grid(props: GridProps) {
                   <div
                     key={row}
                     className={`sh-rowhead ${selected ? "selected" : ""}`}
+                    data-row-head={row}
                     style={{ top: layout.rowOffsets[row], height: rowHeightOf(row) }}
                     onMouseDown={(event) => {
+                      if (event.button !== 0) return;
                       event.preventDefault();
                       event.stopPropagation();
                       rootRef.current?.focus({ preventScroll: true });
                       selectRow(row, event.shiftKey);
                     }}
-                    title={`第 ${row + 1} 行（冻结）`}
+                    onDoubleClick={(event) => {
+                      event.stopPropagation();
+                      autoFitRow(row);
+                    }}
+                    title={`第 ${row + 1} 行（冻结，双击自适应，右键菜单）`}
                   >
                     <span>{row + 1}</span>
                     {groupToggle("row", row)}
@@ -1648,6 +1977,7 @@ export function Grid(props: GridProps) {
                 <ChartSvg chart={chart} data={chartDataFor(sheet, props.allComputed, chart, props.sheetNames)} />
               </div>
             ))}
+            {formulaReferenceFrames(mainLayer, { x: 0, y: 0 })}
             {selectionFrame(mainLayer, { x: 0, y: 0 })}
             {activeCell(mainLayer, { x: 0, y: 0 })}
             {fillPreview}
@@ -1659,6 +1989,10 @@ export function Grid(props: GridProps) {
           <div className="sh-frozen-layer sh-frozen-top" style={{ left: ROW_HEADER_W, height: layout.frozenHeight }}>
             <div style={{ position: "relative", width: "100%", height: "100%", transform: `translateX(${-scroll.left}px)` }}>
               {cellElements(frozenRowCells, { x: 0, y: 0 })}
+              {formulaReferenceFrames(
+                { rowStart: 0, rowEnd: lockedRows - 1, colStart: Math.max(lockedCols, mainColStart), colEnd: mainColEnd },
+                { x: 0, y: 0 },
+              )}
               {selectionFrame(
                 { rowStart: 0, rowEnd: lockedRows - 1, colStart: Math.max(lockedCols, mainColStart), colEnd: mainColEnd },
                 { x: 0, y: 0 },
@@ -1676,6 +2010,10 @@ export function Grid(props: GridProps) {
           <div className="sh-frozen-layer sh-frozen-left" style={{ left: ROW_HEADER_W, width: layout.frozenWidth }}>
             <div style={{ position: "relative", width: "100%", height: "100%", transform: `translateY(${-scroll.top}px)` }}>
               {cellElements(frozenColCells, { x: 0, y: 0 })}
+              {formulaReferenceFrames(
+                { rowStart: Math.max(lockedRows, mainRowStart), rowEnd: mainRowEnd, colStart: 0, colEnd: lockedCols - 1 },
+                { x: 0, y: 0 },
+              )}
               {selectionFrame(
                 { rowStart: Math.max(lockedRows, mainRowStart), rowEnd: mainRowEnd, colStart: 0, colEnd: lockedCols - 1 },
                 { x: 0, y: 0 },
@@ -1696,6 +2034,7 @@ export function Grid(props: GridProps) {
           >
             <div style={{ position: "relative", width: "100%", height: "100%" }}>
               {cellElements(cornerCells, { x: 0, y: 0 })}
+              {formulaReferenceFrames({ rowStart: 0, rowEnd: lockedRows - 1, colStart: 0, colEnd: lockedCols - 1 }, { x: 0, y: 0 })}
               {selectionFrame({ rowStart: 0, rowEnd: lockedRows - 1, colStart: 0, colEnd: lockedCols - 1 }, { x: 0, y: 0 })}
               {activeCell({ rowStart: 0, rowEnd: lockedRows - 1, colStart: 0, colEnd: lockedCols - 1 }, { x: 0, y: 0 })}
               {fillHandle({ rowStart: 0, rowEnd: lockedRows - 1, colStart: 0, colEnd: lockedCols - 1 }, { x: 0, y: 0 })}
@@ -1705,39 +2044,194 @@ export function Grid(props: GridProps) {
       </div>
 
       {editing && editing.source !== "formula" && editingPosition && (
-        <textarea
-          className="sh-edit-input"
-          data-testid="sheet-cell-editor"
-          ref={editInputRef}
-          autoFocus
-          value={editing.draft}
-          style={{
-            left: editingPosition.left,
-            top: editingPosition.top,
-            width: editingPosition.width,
-            height: Math.max(editingPosition.height, 24),
-            ...styleCss(sheet.cells[cellKey(editing.row, editing.col)]?.style),
-          }}
-          onChange={(event) => onEditDraftChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.altKey) {
-              event.preventDefault();
-              onCommitEdit(event.shiftKey ? "none" : "down");
-              // textarea 随后会卸载，把焦点交还网格，键盘导航才能继续。
-              rootRef.current?.focus({ preventScroll: true });
-            } else if (event.key === "Tab") {
-              event.preventDefault();
-              onCommitEdit(event.shiftKey ? "left" : "right");
-              rootRef.current?.focus({ preventScroll: true });
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              onCancelEdit();
-              rootRef.current?.focus({ preventScroll: true });
-            }
-          }}
-          onBlur={() => onCommitEdit("none")}
-          aria-label="编辑单元格"
-        />
+        <>
+          <textarea
+            className="sh-edit-input"
+            data-testid="sheet-cell-editor"
+            ref={editInputRef}
+            autoFocus
+            value={editing.draft}
+            style={{
+              left: editingPosition.left,
+              top: editingPosition.top,
+              width: Math.max(editingPosition.width, editing.draft.startsWith("=") ? 220 : editingPosition.width),
+              height: Math.max(editingPosition.height, 24),
+              ...styleCss(sheet.cells[cellKey(editing.row, editing.col)]?.style),
+            }}
+            onClick={(event) => {
+              pointSpanRef.current = null;
+              const pos = event.currentTarget.selectionStart ?? event.currentTarget.value.length;
+              setInlineCaret(pos);
+              props.onFormulaCaretChange?.(pos);
+            }}
+            onKeyUp={(event) => {
+              const pos = event.currentTarget.selectionStart ?? event.currentTarget.value.length;
+              setInlineCaret(pos);
+              props.onFormulaCaretChange?.(pos);
+            }}
+            onChange={(event) => {
+              pointSpanRef.current = null;
+              const pos = event.target.selectionStart ?? event.target.value.length;
+              setInlineCaret(pos);
+              props.onFormulaCaretChange?.(pos);
+              onEditDraftChange(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.key === "Process" || event.keyCode === 229) return;
+              if (inlineFormulaAnalysis.suggest && inlineFormulaAnalysis.suggest.matches.length > 0) {
+                const list = inlineFormulaAnalysis.suggest.matches;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setInlineSuggestIndex((idx) => (idx + 1) % list.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setInlineSuggestIndex((idx) => (idx - 1 + list.length) % list.length);
+                  return;
+                }
+                if (event.key === "Tab" && !event.shiftKey) {
+                  event.preventDefault();
+                  const picked = list[Math.min(inlineSuggestIndex, list.length - 1)];
+                  if (picked) {
+                    const next = applyFormulaSuggestion(editing.draft, inlineFormulaAnalysis.suggest, picked.name);
+                    pointSpanRef.current = null;
+                    onEditDraftChange(next.text);
+                    setInlineCaret(next.caret);
+                    props.onFormulaCaretChange?.(next.caret);
+                    window.requestAnimationFrame(() => {
+                      const el = editInputRef.current;
+                      if (el) {
+                        el.focus({ preventScroll: true });
+                        try {
+                          el.setSelectionRange(next.caret, next.caret);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    });
+                  }
+                  return;
+                }
+              }
+              if (event.key === "F4") {
+                const pos = event.currentTarget.selectionStart ?? editing.draft.length;
+                const cycled = cycleReferenceAbsoluteAtCaret(editing.draft, pos);
+                if (cycled) {
+                  event.preventDefault();
+                  pointSpanRef.current = null;
+                  onEditDraftChange(cycled.text);
+                  setInlineCaret(cycled.caret);
+                  props.onFormulaCaretChange?.(cycled.caret);
+                  const el = event.currentTarget;
+                  window.requestAnimationFrame(() => {
+                    try {
+                      el.setSelectionRange(cycled.tokenStart, cycled.tokenEnd);
+                    } catch {
+                      // ignore
+                    }
+                  });
+                  return;
+                }
+              }
+              if (event.key === "Enter" && !event.altKey) {
+                event.preventDefault();
+                onCommitEdit(event.shiftKey ? "up" : "down");
+                // textarea 随后会卸载，把焦点交还网格，键盘导航才能继续。
+                rootRef.current?.focus({ preventScroll: true });
+              } else if (event.key === "Tab") {
+                event.preventDefault();
+                onCommitEdit(event.shiftKey ? "left" : "right");
+                rootRef.current?.focus({ preventScroll: true });
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                onCancelEdit();
+                rootRef.current?.focus({ preventScroll: true });
+              }
+            }}
+            onBlur={() => onCommitEdit("none")}
+            aria-label="编辑单元格"
+          />
+          {inlineFormulaAnalysis.suggest && inlineFormulaAnalysis.suggest.matches.length > 0 && (
+            <div
+              className="sh-formula-suggest sh-inline-formula-suggest"
+              data-testid="sheet-formula-suggest"
+              role="listbox"
+              aria-label="公式函数补全"
+              style={{
+                left: editingPosition.left,
+                top: editingPosition.top + Math.max(editingPosition.height, 24) + 3,
+              }}
+            >
+              {inlineFormulaAnalysis.suggest.matches.map((entry, idx) => (
+                <button
+                  key={entry.name}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === inlineSuggestIndex}
+                  className={`sh-formula-suggest-item ${idx === inlineSuggestIndex ? "active" : ""}`}
+                  onMouseEnter={() => setInlineSuggestIndex(idx)}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const next = applyFormulaSuggestion(editing.draft, inlineFormulaAnalysis.suggest!, entry.name);
+                    pointSpanRef.current = null;
+                    onEditDraftChange(next.text);
+                    setInlineCaret(next.caret);
+                    props.onFormulaCaretChange?.(next.caret);
+                    window.requestAnimationFrame(() => {
+                      const el = editInputRef.current;
+                      if (el) {
+                        el.focus({ preventScroll: true });
+                        try {
+                          el.setSelectionRange(next.caret, next.caret);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    });
+                  }}
+                >
+                  <span className="sh-formula-fn-name">{entry.name}</span>
+                  <span className="sh-formula-fn-cat">{entry.category}</span>
+                  <span className="sh-formula-fn-desc">{entry.summary}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!inlineFormulaAnalysis.suggest && inlineFormulaAnalysis.callHint && (
+            <div
+              className="sh-formula-hint sh-inline-formula-hint"
+              data-testid="sheet-formula-hint"
+              role="status"
+              style={{
+                left: editingPosition.left,
+                top: editingPosition.top + Math.max(editingPosition.height, 24) + 3,
+              }}
+            >
+              <div className="sh-formula-hint-sig">
+                <strong>{inlineFormulaAnalysis.callHint.entry.name}</strong>
+                <span>(</span>
+                {inlineFormulaAnalysis.callHint.entry.params.map((param, idx) => (
+                  <span key={`${param}-${idx}`}>
+                    {idx > 0 && <span className="sh-formula-hint-comma">, </span>}
+                    <span
+                      className={
+                        idx === inlineFormulaAnalysis.callHint!.activeParamIndex
+                          ? "sh-formula-param-active"
+                          : "sh-formula-param"
+                      }
+                    >
+                      {param}
+                    </span>
+                  </span>
+                ))}
+                <span>)</span>
+              </div>
+              <div className="sh-formula-hint-desc">{inlineFormulaAnalysis.callHint.entry.summary}</div>
+            </div>
+          )}
+        </>
       )}
 
       {validationPicker && (
@@ -1777,229 +2271,493 @@ export function Grid(props: GridProps) {
           style={{ position: "fixed", left: contextMenu.x, top: contextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          <button type="button" className="office-menu-item" role="menuitem" onClick={menuCopy}>
-            复制
-            <span className="sh-menu-hint">Ctrl+C</span>
-          </button>
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            onClick={menuPaste}
-            disabled={!hasInternalClipboard && !(typeof navigator !== "undefined" && navigator.clipboard?.readText)}
-          >
-            粘贴
-            <span className="sh-menu-hint">Ctrl+V</span>
-          </button>
-          {onPasteSpecial && (
+          {contextMenu.kind === "row" ? (
             <>
               <button
                 type="button"
                 className="office-menu-item"
                 role="menuitem"
-                data-testid="sheet-menu-paste-special-values"
                 onClick={() => {
                   setContextMenu(null);
-                  onPasteSpecial("values");
+                  props.onInsertRow?.("above");
                 }}
               >
-                选择性粘贴：仅值
+                在上方插入 {rect.endRow - rect.startRow + 1} 行
               </button>
               <button
                 type="button"
                 className="office-menu-item"
                 role="menuitem"
-                data-testid="sheet-menu-paste-special-formats"
                 onClick={() => {
                   setContextMenu(null);
-                  onPasteSpecial("formats");
+                  props.onInsertRow?.("below");
                 }}
               >
-                选择性粘贴：仅格式
+                在下方插入 {rect.endRow - rect.startRow + 1} 行
+              </button>
+              <button
+                type="button"
+                className="office-menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  props.onDeleteRows?.();
+                }}
+              >
+                删除选中 {rect.endRow - rect.startRow + 1} 行
+              </button>
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetRow = contextMenu.row;
+                  setContextMenu(null);
+                  autoFitRow(targetRow);
+                }}
+              >
+                自适应行高
               </button>
               <button
                 type="button"
                 className="office-menu-item"
                 role="menuitem"
-                data-testid="sheet-menu-paste-special-formulas"
                 onClick={() => {
+                  const targetRow = contextMenu.row;
                   setContextMenu(null);
-                  onPasteSpecial("formulas");
+                  props.onFreeze?.(targetRow + 1, sheet.frozenCols ?? 0);
                 }}
               >
-                选择性粘贴：仅公式
+                冻结至第 {contextMenu.row + 1} 行
+              </button>
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const rows = Array.from({ length: rect.endRow - rect.startRow + 1 }, (_v, i) => rect.startRow + i);
+                  setContextMenu(null);
+                  onHideRows(rows);
+                }}
+              >
+                隐藏选中行
               </button>
               <button
                 type="button"
                 className="office-menu-item"
                 role="menuitem"
-                data-testid="sheet-menu-paste-special-transpose"
                 onClick={() => {
                   setContextMenu(null);
-                  onPasteSpecial("transpose");
+                  onUnhideAll();
                 }}
               >
-                选择性粘贴：转置
+                取消隐藏全部行/列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onGroupSelection("row");
+                }}
+              >
+                组合选中行
               </button>
             </>
-          )}
-          <div className="office-menu-sep" />
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-comment"
-            onClick={() => {
-              const target = contextMenu;
-              setContextMenu(null);
-              if (props.onCommentAt) props.onCommentAt(target.row, target.col);
-              else props.onOpenComments?.();
-            }}
-          >
-            评论…
-          </button>
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            onClick={() => {
-              const target = contextMenu;
-              setContextMenu(null);
-              onOpenNote(target.row, target.col);
-            }}
-          >
-            备注…
-          </button>
-          {sheet.cells[cellKey(contextMenu.row, contextMenu.col)]?.note && (
-            <button
-              type="button"
-              className="office-menu-item danger"
-              role="menuitem"
-              onClick={() => {
-                const target = contextMenu;
-                setContextMenu(null);
-                onClearNote(target.row, target.col);
-              }}
-            >
-              清除备注
-            </button>
-          )}
-          <div className="office-menu-sep" />
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-insert-sparkline"
-            onClick={() => {
-              const target = contextMenu;
-              setContextMenu(null);
-              onInsertSparkline(target.row, target.col);
-            }}
-          >
-            插入迷你图…
-          </button>
-          {sheetSparklineAtMenu && (
-            <button
-              type="button"
-              className="office-menu-item danger"
-              role="menuitem"
-              data-testid="sheet-menu-delete-sparkline"
-              onClick={() => {
-                const target = sheetSparklineAtMenu;
-                setContextMenu(null);
-                onDeleteSparkline(target.id);
-              }}
-            >
-              删除迷你图
-            </button>
-          )}
-          <div className="office-menu-sep" />
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-hide-row"
-            onClick={() => {
-              const target = contextMenu;
-              setContextMenu(null);
-              const rect = selectionRect(selection);
-              const rows =
-                target.row >= rect.startRow && target.row <= rect.endRow
-                  ? Array.from({ length: rect.endRow - rect.startRow + 1 }, (_value, index) => rect.startRow + index)
-                  : [target.row];
-              onHideRows(rows);
-            }}
-          >
-            隐藏本行
-          </button>
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-hide-col"
-            onClick={() => {
-              const target = contextMenu;
-              setContextMenu(null);
-              const rect = selectionRect(selection);
-              const cols =
-                target.col >= rect.startCol && target.col <= rect.endCol
-                  ? Array.from({ length: rect.endCol - rect.startCol + 1 }, (_value, index) => rect.startCol + index)
-                  : [target.col];
-              onHideCols(cols);
-            }}
-          >
-            隐藏本列
-          </button>
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-unhide"
-            onClick={() => {
-              setContextMenu(null);
-              onUnhideAll();
-            }}
-          >
-            取消隐藏行/列
-          </button>
-          <div className="office-menu-sep" />
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-group-rows"
-            onClick={() => {
-              setContextMenu(null);
-              onGroupSelection("row");
-            }}
-          >
-            组合选中行
-          </button>
-          <button
-            type="button"
-            className="office-menu-item"
-            role="menuitem"
-            data-testid="sheet-menu-group-cols"
-            onClick={() => {
-              setContextMenu(null);
-              onGroupSelection("col");
-            }}
-          >
-            组合选中列
-          </button>
-          {(sheet.groups ?? []).length > 0 && (
-            <button
-              type="button"
-              className="office-menu-item danger"
-              role="menuitem"
-              data-testid="sheet-menu-ungroup"
-              onClick={() => {
-                setContextMenu(null);
-                onUngroupAll();
-              }}
-            >
-              取消全部分组
-            </button>
+          ) : contextMenu.kind === "col" ? (
+            <>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  props.onInsertCol?.("left");
+                }}
+              >
+                在左侧插入 {rect.endCol - rect.startCol + 1} 列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  props.onInsertCol?.("right");
+                }}
+              >
+                在右侧插入 {rect.endCol - rect.startCol + 1} 列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  props.onDeleteCols?.();
+                }}
+              >
+                删除选中 {rect.endCol - rect.startCol + 1} 列
+              </button>
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetCol = contextMenu.col;
+                  setContextMenu(null);
+                  autoFitColumn(targetCol);
+                }}
+              >
+                自适应列宽
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetCol = contextMenu.col;
+                  setContextMenu(null);
+                  props.onSortColumn?.(targetCol, true);
+                }}
+              >
+                按 {colLabel(contextMenu.col)} 列升序排序
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetCol = contextMenu.col;
+                  setContextMenu(null);
+                  props.onSortColumn?.(targetCol, false);
+                }}
+              >
+                按 {colLabel(contextMenu.col)} 列降序排序
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const targetCol = contextMenu.col;
+                  setContextMenu(null);
+                  props.onFreeze?.(sheet.frozenRows ?? 0, targetCol + 1);
+                }}
+              >
+                冻结至 {colLabel(contextMenu.col)} 列
+              </button>
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const cols = Array.from({ length: rect.endCol - rect.startCol + 1 }, (_v, i) => rect.startCol + i);
+                  setContextMenu(null);
+                  onHideCols(cols);
+                }}
+              >
+                隐藏选中列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onUnhideAll();
+                }}
+              >
+                取消隐藏全部行/列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onGroupSelection("col");
+                }}
+              >
+                组合选中列
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="office-menu-item" role="menuitem" onClick={menuCut}>
+                剪切
+                <span className="sh-menu-hint">Ctrl+X</span>
+              </button>
+              <button type="button" className="office-menu-item" role="menuitem" onClick={menuCopy}>
+                复制
+                <span className="sh-menu-hint">Ctrl+C</span>
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={menuPaste}
+                disabled={!hasInternalClipboard && !(typeof navigator !== "undefined" && navigator.clipboard?.readText)}
+              >
+                粘贴
+                <span className="sh-menu-hint">Ctrl+V</span>
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onDeleteSelection();
+                  rootRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                清除内容
+                <span className="sh-menu-hint">Del</span>
+              </button>
+              {onPasteSpecial && (
+                <>
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    data-testid="sheet-menu-paste-special-values"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onPasteSpecial("values");
+                    }}
+                  >
+                    选择性粘贴：仅值
+                  </button>
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    data-testid="sheet-menu-paste-special-formats"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onPasteSpecial("formats");
+                    }}
+                  >
+                    选择性粘贴：仅格式
+                  </button>
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    data-testid="sheet-menu-paste-special-formulas"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onPasteSpecial("formulas");
+                    }}
+                  >
+                    选择性粘贴：仅公式
+                  </button>
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    data-testid="sheet-menu-paste-special-transpose"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onPasteSpecial("transpose");
+                    }}
+                  >
+                    选择性粘贴：转置
+                  </button>
+                </>
+              )}
+              {props.onInsertRow && props.onInsertCol && (
+                <>
+                  <div className="office-menu-sep" />
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      props.onInsertRow?.("below");
+                    }}
+                  >
+                    在下方插入行
+                  </button>
+                  <button
+                    type="button"
+                    className="office-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      props.onInsertCol?.("right");
+                    }}
+                  >
+                    在右侧插入列
+                  </button>
+                </>
+              )}
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-comment"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  if (props.onCommentAt) props.onCommentAt(target.row, target.col);
+                  else props.onOpenComments?.();
+                }}
+              >
+                评论…
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  onOpenNote(target.row, target.col);
+                }}
+              >
+                备注…
+              </button>
+              {sheet.cells[cellKey(contextMenu.row, contextMenu.col)]?.note && (
+                <button
+                  type="button"
+                  className="office-menu-item danger"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = contextMenu;
+                    setContextMenu(null);
+                    onClearNote(target.row, target.col);
+                  }}
+                >
+                  清除备注
+                </button>
+              )}
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-insert-sparkline"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  onInsertSparkline(target.row, target.col);
+                }}
+              >
+                插入迷你图…
+              </button>
+              {sheetSparklineAtMenu && (
+                <button
+                  type="button"
+                  className="office-menu-item danger"
+                  role="menuitem"
+                  data-testid="sheet-menu-delete-sparkline"
+                  onClick={() => {
+                    const target = sheetSparklineAtMenu;
+                    setContextMenu(null);
+                    onDeleteSparkline(target.id);
+                  }}
+                >
+                  删除迷你图
+                </button>
+              )}
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-hide-row"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  const curRect = selectionRect(selection);
+                  const rows =
+                    target.row >= curRect.startRow && target.row <= curRect.endRow
+                      ? Array.from({ length: curRect.endRow - curRect.startRow + 1 }, (_value, index) => curRect.startRow + index)
+                      : [target.row];
+                  onHideRows(rows);
+                }}
+              >
+                隐藏本行
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-hide-col"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  const curRect = selectionRect(selection);
+                  const cols =
+                    target.col >= curRect.startCol && target.col <= curRect.endCol
+                      ? Array.from({ length: curRect.endCol - curRect.startCol + 1 }, (_value, index) => curRect.startCol + index)
+                      : [target.col];
+                  onHideCols(cols);
+                }}
+              >
+                隐藏本列
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-unhide"
+                onClick={() => {
+                  setContextMenu(null);
+                  onUnhideAll();
+                }}
+              >
+                取消隐藏行/列
+              </button>
+              <div className="office-menu-sep" />
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-group-rows"
+                onClick={() => {
+                  setContextMenu(null);
+                  onGroupSelection("row");
+                }}
+              >
+                组合选中行
+              </button>
+              <button
+                type="button"
+                className="office-menu-item"
+                role="menuitem"
+                data-testid="sheet-menu-group-cols"
+                onClick={() => {
+                  setContextMenu(null);
+                  onGroupSelection("col");
+                }}
+              >
+                组合选中列
+              </button>
+              {(sheet.groups ?? []).length > 0 && (
+                <button
+                  type="button"
+                  className="office-menu-item danger"
+                  role="menuitem"
+                  data-testid="sheet-menu-ungroup"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onUngroupAll();
+                  }}
+                >
+                  取消全部分组
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

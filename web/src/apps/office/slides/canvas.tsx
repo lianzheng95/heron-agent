@@ -6,7 +6,11 @@
  * 同步生成子元素的几何补丁（子元素保持绝对坐标）。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 import { animationCssClass, animationSummary, playbackPlan } from "./animation";
 import { canvasElementKeyAction, elementAriaLabel, nextElementFocusId } from "./a11y";
 import type { ElementCommentMarker } from "./comments";
@@ -14,7 +18,7 @@ import { ElementBody, paragraphsToHtml, readEditedParagraphs, transformGroupChil
 import { linkSummary } from "./links";
 import { isElementLocked } from "./locking";
 import { SNAP_THRESHOLD_PX, computeSnapGuides, type SnapGuide } from "./snap";
-import type { DeckTheme, Slide, SlideElement, TextElement, TextParagraph } from "./types";
+import type { DeckTheme, ShapeElement, Slide, SlideElement, TextAlign, TextElement, TextParagraph } from "./types";
 
 const CANVAS_WIDTH = 960;
 const CANVAS_HEIGHT = 540;
@@ -35,7 +39,16 @@ interface OriginBox {
 type Interaction =
   | { mode: "move"; pointerId: number; startX: number; startY: number; origins: Map<string, OriginBox> }
   | { mode: "resize"; pointerId: number; handle: Handle; startX: number; startY: number; origin: OriginBox; elementId: string }
-  | { mode: "rotate"; pointerId: number; elementId: string; centerX: number; centerY: number; startAngle: number; startRotation: number };
+  | { mode: "rotate"; pointerId: number; elementId: string; centerX: number; centerY: number; startAngle: number; startRotation: number }
+  | { mode: "marquee"; pointerId: number; startX: number; startY: number; additive: boolean; initialSelection: string[] };
+
+export type CanvasQuickAction =
+  | "align-left"
+  | "align-center-h"
+  | "align-top"
+  | "distribute-h"
+  | "group"
+  | "delete";
 
 export interface CanvasProps {
   slide: Slide;
@@ -62,6 +75,12 @@ export interface CanvasProps {
   onInteractionEnd?: () => void;
   onEditText: (elementId: string | null) => void;
   onTextChange: (elementId: string, paragraphs: TextParagraph[]) => void;
+  /** v1.0.5：双击形状原位编辑内嵌文本。 */
+  onShapeTextChange?: (elementId: string, text: string) => void;
+  /** v1.0.5：右键画布元素打开上下文菜单。 */
+  onElementContextMenu?: (payload: { clientX: number; clientY: number; elementId: string }) => void;
+  /** v1.0.5：多选浮动快捷工具条动作。 */
+  onQuickAction?: (action: CanvasQuickAction) => void;
   /** Batch 2：双击表格元素时打开表格编辑器。 */
   onEditTable?: (elementId: string) => void;
   /** 「预览动画」按钮的递增计数；变化时在当前页重播动画。 */
@@ -109,6 +128,9 @@ export function SlideCanvas({
   onInteractionEnd,
   onEditText,
   onTextChange,
+  onShapeTextChange,
+  onElementContextMenu,
+  onQuickAction,
   onEditTable,
   animationPreviewKey = 0,
   animationPreviewSlideId,
@@ -121,6 +143,8 @@ export function SlideCanvas({
   const interactionChangedRef = useRef(false);
   /** 当前显示的对齐参考线（拖动/缩放过程中更新；结束时清空）。 */
   const [guides, setGuides] = useState<SnapGuide[]>([]);
+  /** 框选矩形（画布坐标）。 */
+  const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const editElementRef = useRef<TextElement | null>(null);
 
   // 编辑器「预览动画」：仅针对触发预览的那一页，用 CSS 时间轴整体重播。
@@ -144,6 +168,25 @@ export function SlideCanvas({
     () => (editingId ? slide.elements.find((element) => element.id === editingId && element.type === "text") ?? null : null),
     [editingId, slide.elements],
   ) as TextElement | null;
+  const editingShapeElement = useMemo(
+    () =>
+      editingId
+        ? (slide.elements.find(
+            (element) => element.id === editingId && element.type === "shape" && element.shape !== "line",
+          ) as ShapeElement | undefined) ?? null
+        : null,
+    [editingId, slide.elements],
+  );
+  const multiBounds = useMemo(() => {
+    if (selection.length < 2) return null;
+    const picked = slide.elements.filter((element) => selection.includes(element.id));
+    if (picked.length < 2) return null;
+    const minX = Math.min(...picked.map((element) => element.x));
+    const minY = Math.min(...picked.map((element) => element.y));
+    const maxX = Math.max(...picked.map((element) => element.x + element.w));
+    const maxY = Math.max(...picked.map((element) => element.y + element.h));
+    return { x: minX, y: minY, w: Math.max(16, maxX - minX), h: Math.max(16, maxY - minY), count: picked.length };
+  }, [selection, slide.elements]);
 
   // 进入编辑时只生成一次初始 HTML：编辑期间由浏览器持有 DOM，React 不再覆盖。
   const editHtml = useMemo(
@@ -167,6 +210,16 @@ export function SlideCanvas({
       selectionRange?.addRange(range);
     }
   }, [editingElement?.id]);
+
+  useEffect(() => {
+    if (!editingShapeElement) return;
+    const node = document.querySelector<HTMLTextAreaElement>('[data-testid="slide-edit-shape-text"]');
+    if (node) {
+      node.focus();
+      const len = node.value.length;
+      node.setSelectionRange(len, len);
+    }
+  }, [editingShapeElement?.id]);
 
   const pointOf = (clientX: number, clientY: number): CanvasPoint => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -206,7 +259,7 @@ export function SlideCanvas({
     event.stopPropagation();
     const isSelected = selection.includes(element.id);
     let nextSelection: string[];
-    if (event.shiftKey) {
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
       nextSelection = isSelected ? selection.filter((id) => id !== element.id) : [...selection, element.id];
       if (!nextSelection.length) nextSelection = [element.id];
     } else if (isSelected) {
@@ -229,7 +282,6 @@ export function SlideCanvas({
       startY: point.y,
       origins: selectedOrigins(movable),
     };
-    canvasRef.current?.setPointerCapture(event.pointerId);
   };
 
   const startResize = (event: ReactPointerEvent<HTMLDivElement>, handle: Handle, element: SlideElement): void => {
@@ -272,9 +324,34 @@ export function SlideCanvas({
     const interaction = interactionRef.current;
     if (!interaction || interaction.pointerId !== event.pointerId) return;
     const point = pointOf(event.clientX, event.clientY);
+    if (interaction.mode === "marquee") {
+      const rx = Math.min(interaction.startX, point.x);
+      const ry = Math.min(interaction.startY, point.y);
+      const rw = Math.abs(point.x - interaction.startX);
+      const rh = Math.abs(point.y - interaction.startY);
+      if (rw < 3 && rh < 3) {
+        setMarqueeRect(null);
+        return;
+      }
+      setMarqueeRect({ x: rx, y: ry, w: rw, h: rh });
+      const hits = slide.elements
+        .filter((element) => element.x < rx + rw && element.x + element.w > rx && element.y < ry + rh && element.y + element.h > ry)
+        .map((element) => element.id);
+      const merged = interaction.additive ? Array.from(new Set([...interaction.initialSelection, ...hits])) : hits;
+      onSelect(merged);
+      return;
+    }
     if (interaction.mode === "move") {
       let dx = point.x - interaction.startX;
       let dy = point.y - interaction.startY;
+      if (Math.hypot(dx, dy) < 2 && !interactionChangedRef.current) return;
+      try {
+        if (!canvasRef.current?.hasPointerCapture(event.pointerId)) {
+          canvasRef.current?.setPointerCapture(event.pointerId);
+        }
+      } catch {
+        // synthetic pointer events may not support capture
+      }
       let bounds = { x: Infinity, y: Infinity, w: 0, h: 0 };
       let minX = Infinity;
       let minY = Infinity;
@@ -325,6 +402,16 @@ export function SlideCanvas({
       const south = handle.includes("s");
       let w = origin.w + (east ? localDx : west ? -localDx : 0);
       let h = origin.h + (south ? localDy : north ? -localDy : 0);
+      if (event.shiftKey && (west || east) && (north || south) && origin.h > 0) {
+        const ratio = origin.w / origin.h;
+        if (Math.abs(localDx) >= Math.abs(localDy)) {
+          w = clamp(w, 24, width * 2);
+          h = w / Math.max(0.05, ratio);
+        } else {
+          h = clamp(h, 24, height * 2);
+          w = h * Math.max(0.05, ratio);
+        }
+      }
       w = clamp(w, 24, width * 2);
       h = clamp(h, 24, height * 2);
       let x = origin.x;
@@ -380,8 +467,16 @@ export function SlideCanvas({
   const endInteraction = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!interactionRef.current) return;
     if (interactionRef.current.pointerId !== event.pointerId) return;
+    const finished = interactionRef.current;
     interactionRef.current = null;
     setGuides([]);
+    if (finished.mode === "marquee") {
+      const point = pointOf(event.clientX, event.clientY);
+      if (Math.abs(point.x - finished.startX) < 3 && Math.abs(point.y - finished.startY) < 3 && !finished.additive) {
+        onSelect([]);
+      }
+      setMarqueeRect(null);
+    }
     try {
       canvasRef.current?.releasePointerCapture(event.pointerId);
     } catch {
@@ -396,9 +491,57 @@ export function SlideCanvas({
   };
 
   const onBackgroundPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.target !== event.currentTarget) return;
-    onSelect([]);
+    if (event.target !== event.currentTarget || event.button !== 0) return;
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    if (!additive) onSelect([]);
     onEditText(null);
+    const point = pointOf(event.clientX, event.clientY);
+    interactionRef.current = {
+      mode: "marquee",
+      pointerId: event.pointerId,
+      startX: point.x,
+      startY: point.y,
+      additive,
+      initialSelection: additive ? [...selection] : [],
+    };
+    setMarqueeRect(null);
+    canvasRef.current?.setPointerCapture(event.pointerId);
+  };
+
+  const syncEditingDom = (): void => {
+    const element = editElementRef.current;
+    if (!element) return;
+    const node = document.querySelector<HTMLElement>(`[data-edit-element="${element.id}"]`);
+    if (!node) return;
+    const paragraphs = readEditedParagraphs(node, element.paragraphs);
+    onTextChange(element.id, paragraphs);
+  };
+
+  const runInlineExecCommand = (command: string, value?: string): void => {
+    const element = editElementRef.current;
+    if (!element) return;
+    const node = document.querySelector<HTMLElement>(`[data-edit-element="${element.id}"]`);
+    node?.focus({ preventScroll: true });
+    try {
+      document.execCommand(command, false, value);
+    } catch {
+      // ignore unsupported execCommand in synthetic environments
+    }
+    syncEditingDom();
+  };
+
+  const applyInlineAlign = (align: TextAlign): void => {
+    const element = editElementRef.current;
+    if (!element) return;
+    const node = document.querySelector<HTMLElement>(`[data-edit-element="${element.id}"]`);
+    const current = node ? readEditedParagraphs(node, element.paragraphs) : element.paragraphs;
+    const next = current.map((paragraph) => ({ ...paragraph, align }));
+    onTextChange(element.id, next);
+    if (node) {
+      for (const p of Array.from(node.querySelectorAll<HTMLElement>("[data-slide-paragraph]"))) {
+        p.style.textAlign = align;
+      }
+    }
   };
 
   const updateEditingText = (event: React.FormEvent<HTMLDivElement>): void => {
@@ -518,6 +661,18 @@ export function SlideCanvas({
                   zIndex: element.z + 10,
                 }}
                 onPointerDown={(event) => startElementPointer(event, element)}
+                onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
+                  if (!onElementContextMenu) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (!selection.includes(element.id)) onSelect([element.id]);
+                  onEditText(null);
+                  onElementContextMenu({
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                    elementId: element.id,
+                  });
+                }}
                 onDoubleClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -529,6 +684,9 @@ export function SlideCanvas({
                   if (element.type === "text") {
                     onSelect([element.id]);
                     onEditText(element.id);
+                  } else if (element.type === "shape" && element.shape !== "line" && onShapeTextChange) {
+                    onSelect([element.id]);
+                    onEditText(element.id);
                   } else if (element.type === "table") {
                     // Batch 2：双击表格打开单元格编辑器（Tab / Enter 编辑）。
                     onSelect([element.id]);
@@ -536,7 +694,36 @@ export function SlideCanvas({
                   }
                 }}
               >
-                {editing && editingElement ? (
+                {editing && editingShapeElement ? (
+                  <div className="slide-edit-shape-wrap" style={{ position: "relative", width: "100%", height: "100%" }}>
+                    <ElementBody element={{ ...editingShapeElement, text: undefined }} theme={theme} />
+                    <textarea
+                      autoFocus
+                      data-testid="slide-edit-shape-text"
+                      aria-label="编辑形状内文字"
+                      className="slide-edit-shape-textarea"
+                      value={editingShapeElement.text ?? ""}
+                      placeholder="输入形状文字…"
+                      style={{
+                        color: editingShapeElement.textColor ?? (editingShapeElement.fill ? "#ffffff" : theme.textColor),
+                        fontSize: editingShapeElement.fontSize ?? 18,
+                        fontWeight: editingShapeElement.bold ? 700 : 400,
+                        fontStyle: editingShapeElement.italic ? "italic" : "normal",
+                        textAlign: editingShapeElement.align ?? "center",
+                      }}
+                      onChange={(event) => onShapeTextChange?.(editingShapeElement.id, event.target.value)}
+                      onBlur={() => onEditText(null)}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          onEditText(null);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : editing && editingElement ? (
                   <div
                     className="slide-edit-text"
                     style={{
@@ -573,6 +760,15 @@ export function SlideCanvas({
                           event.preventDefault();
                           event.stopPropagation();
                           onEditText(null);
+                          return;
+                        }
+                        if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+                          const lower = event.key.toLowerCase();
+                          if (lower === "b" || lower === "i" || lower === "u") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            runInlineExecCommand(lower === "b" ? "bold" : lower === "i" ? "italic" : "underline");
+                          }
                         }
                       }}
                     />
@@ -656,6 +852,125 @@ export function SlideCanvas({
         </div>
 
         {/* 单元素选中框、缩放手柄与旋转手柄；Batch 13：锁定元素只显示选中框（无手柄）。 */}
+        {editingElement && (
+          <div
+            className="slide-inline-format-bar"
+            data-testid="slide-inline-format-bar"
+            role="toolbar"
+            aria-label="原位文本格式栏"
+            style={{
+              position: "absolute",
+              left: clamp(editingElement.x, 8, Math.max(8, width - 270)),
+              top: editingElement.y >= 46 ? editingElement.y - 42 : editingElement.y + editingElement.h + 8,
+              zIndex: 10050,
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <button type="button" title="加粗（Ctrl+B）" onClick={() => runInlineExecCommand("bold")}>
+              <strong>B</strong>
+            </button>
+            <button type="button" title="斜体（Ctrl+I）" onClick={() => runInlineExecCommand("italic")}>
+              <em>I</em>
+            </button>
+            <button type="button" title="下划线（Ctrl+U）" onClick={() => runInlineExecCommand("underline")}>
+              <u>U</u>
+            </button>
+            <button type="button" title="删除线" onClick={() => runInlineExecCommand("strikeThrough")}>
+              <s>S</s>
+            </button>
+            <span className="slide-inline-bar-sep" aria-hidden />
+            <button type="button" title="左对齐" onClick={() => applyInlineAlign("left")}>
+              ⬅
+            </button>
+            <button type="button" title="居中对齐" onClick={() => applyInlineAlign("center")}>
+              ⬌
+            </button>
+            <button type="button" title="右对齐" onClick={() => applyInlineAlign("right")}>
+              ➡
+            </button>
+            <span className="slide-inline-bar-sep" aria-hidden />
+            {["#0f172a", "#2563eb", "#dc2626", "#16a34a", "#d97706"].map((swatch) => (
+              <button
+                key={swatch}
+                type="button"
+                className="slide-inline-color-dot"
+                title={`文字颜色 ${swatch}`}
+                style={{ background: swatch }}
+                onClick={() => runInlineExecCommand("foreColor", swatch)}
+              />
+            ))}
+          </div>
+        )}
+
+        {multiBounds && !editingId && (
+          <div
+            className="slide-multi-selection"
+            data-testid="slide-multi-selection"
+            style={{
+              position: "absolute",
+              left: multiBounds.x,
+              top: multiBounds.y,
+              width: multiBounds.w,
+              height: multiBounds.h,
+              zIndex: 10030,
+              pointerEvents: "none",
+            }}
+          >
+            {onQuickAction && (
+              <div
+                className="slide-multi-quick-bar"
+                data-testid="slide-multi-quick-bar"
+                role="toolbar"
+                aria-label="多选快捷操作"
+                style={{
+                  top: multiBounds.y >= 44 ? -40 : multiBounds.h + 8,
+                  pointerEvents: "auto",
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <button type="button" title="左对齐" onClick={() => onQuickAction("align-left")}>
+                  ⇤ 左对齐
+                </button>
+                <button type="button" title="水平居中" onClick={() => onQuickAction("align-center-h")}>
+                  ↔ 居中
+                </button>
+                <button type="button" title="顶对齐" onClick={() => onQuickAction("align-top")}>
+                  ⤒ 顶对齐
+                </button>
+                {multiBounds.count >= 3 && (
+                  <button type="button" title="水平等距分布" onClick={() => onQuickAction("distribute-h")}>
+                    ⇹ 等距
+                  </button>
+                )}
+                <button type="button" title="组合（Ctrl+G）" onClick={() => onQuickAction("group")}>
+                  ⧉ 组合
+                </button>
+                <button type="button" className="is-danger" title="删除所选" onClick={() => onQuickAction("delete")}>
+                  删除
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {marqueeRect && (
+          <div
+            className="slide-marquee"
+            data-testid="slide-marquee"
+            aria-hidden
+            style={{
+              position: "absolute",
+              left: marqueeRect.x,
+              top: marqueeRect.y,
+              width: marqueeRect.w,
+              height: marqueeRect.h,
+              zIndex: 10040,
+              pointerEvents: "none",
+            }}
+          />
+        )}
+
         {selectedElement && !editingId && (
           <div
             className={`slide-selection ${selectedLocked ? "is-locked" : ""}`}

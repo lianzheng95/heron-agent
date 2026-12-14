@@ -1,23 +1,27 @@
 /**
- * 在线表格 — 列表页（对标飞书表格首页）。
+ * 在线表格 — 列表页（对标飞书电子表格首页）。
  *
- * 支持搜索、全部/收藏/回收站、文件夹筛选、四种模板新建，以及重命名 / 收藏 /
- * 复制 / 移动 / 回收站 / 恢复 / 彻底删除等行操作。所有请求走 sheets/api.ts。
+ * 支持搜索、全部/收藏/最近/回收站、嵌套云空间文件夹管理、10 套模板新建、
+ * 本地 Excel (.xlsx) / CSV / TSV 导入，以及重命名 / 收藏 / 复制 / 移动 /
+ * 回收站 / 恢复 / 彻底删除等完整操作。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listOfficeFolders } from "../api";
 import type { OfficeFolder } from "../types";
 import {
+  OfficeFolderSidebar,
   OfficeHomeEmpty,
   OfficeHomeFrame,
   OfficeHomeSection,
   OfficeHomeTable,
+  buildFolderTree,
 } from "../home/OfficeHomeFrame";
 import type { OfficeHomeProps } from "../surface";
 import {
   createSheetItem,
   deleteSheetItemForever,
   duplicateSheetItem,
+  importSheetFile,
   listSheetItems,
   patchSheetItem,
   restoreSheetItem,
@@ -26,16 +30,19 @@ import {
 import { REVISION_CONFLICT_NOTICE, isRevisionConflictError } from "./revision";
 import type { SheetItemSummary } from "./types";
 
-type HomeTab = "all" | "starred" | "trash";
+type HomeTab = "all" | "starred" | "recent" | "trash";
+type SortMode = "updated" | "title";
 
-const TABS: Array<{ id: HomeTab; label: string; icon: string }> = [
-  { id: "all", label: "全部表格", icon: "▦" },
-  { id: "starred", label: "收藏", icon: "★" },
-  { id: "trash", label: "回收站", icon: "♻" },
+const TABS: Array<{ id: HomeTab; label: string }> = [
+  { id: "all", label: "全部表格" },
+  { id: "starred", label: "我的收藏" },
+  { id: "recent", label: "最近" },
+  { id: "trash", label: "回收站" },
 ];
 
 interface TemplateDef {
   id: string;
+  category: string;
   name: string;
   title: string;
   description: string;
@@ -44,10 +51,16 @@ interface TemplateDef {
 }
 
 const TEMPLATES: TemplateDef[] = [
-  { id: "blank", name: "空白表格", title: "未命名表格", description: "从零开始，默认 200 行 × 26 列", icon: "▦", accent: "#00b96b" },
-  { id: "budget", name: "预算表", title: "预算表", description: "预算 / 实际 / 差额 / 执行率，含公式", icon: "💰", accent: "#3f7fd4" },
-  { id: "project", name: "项目管理", title: "项目管理", description: "任务、负责人、状态、进度与截止日期", icon: "🗂️", accent: "#b9772c" },
-  { id: "pivot", name: "数据透视素材", title: "数据透视素材", description: "带公式的明细数据 + 透视汇总工作表", icon: "📈", accent: "#8a5fd0" },
+  { id: "blank", category: "基础", name: "空白表格", title: "未命名表格", description: "从零开始，默认 200 行 × 26 列", icon: "▦", accent: "#00b96b" },
+  { id: "budget", category: "财务与费用", name: "月度预算表", title: "预算表", description: "预算 / 实际 / 差额 / 执行率，含汇总公式", icon: "💰", accent: "#3f7fd4" },
+  { id: "expense", category: "财务与费用", name: "费用报销明细", title: "费用报销明细", description: "差旅/采购含税金额、税额与不含税自动核算", icon: "🧾", accent: "#2563eb" },
+  { id: "project", category: "项目与目标", name: "项目管理排期", title: "项目管理", description: "任务、负责人、状态、优先级、进度与截止日期", icon: "🗂️", accent: "#b9772c" },
+  { id: "okr", category: "项目与目标", name: "OKR 目标追踪", title: "OKR目标追踪", description: "目标 O、关键结果 KR、达成率公式与信心指数", icon: "🎯", accent: "#0d9488" },
+  { id: "pivot", category: "销售与分析", name: "销售明细与透视分析", title: "数据透视素材", description: "双工作表：区域产品销售明细 + SUMIF 汇总分析", icon: "📈", accent: "#8a5fd0" },
+  { id: "crm", category: "销售与分析", name: "销售客户漏斗", title: "销售客户漏斗", description: "商机阶段、预计签约额、赢单概率与加权金额", icon: "🤝", accent: "#7c3aed" },
+  { id: "inventory", category: "运营与人事", name: "库存进销存台账", title: "库存进销存台账", description: "期初/入库/出库自动结存 + IF 安全库存预警", icon: "📦", accent: "#d97706" },
+  { id: "attendance", category: "运营与人事", name: "团队考勤统计", title: "团队考勤统计", description: "应出勤、实出勤、请假、加班与团队出勤率", icon: "📅", accent: "#059669" },
+  { id: "kpi", category: "运营与人事", name: "绩效考核评分表", title: "绩效考核表", description: "考核维度权重、自评/主管评分与加权总分", icon: "🏆", accent: "#e11d48" },
 ];
 
 function relativeTime(iso: string): string {
@@ -62,31 +75,25 @@ function relativeTime(iso: string): string {
   return new Date(time).toLocaleDateString("zh-CN");
 }
 
-function metaText(item: SheetItemSummary): string {
-  const sheets = item.meta?.sheets;
-  const cells = item.meta?.cells;
-  const parts: string[] = [];
-  if (typeof sheets === "number") parts.push(`${sheets} 个工作表`);
-  if (typeof cells === "number") parts.push(`${cells} 个单元格`);
-  if (item.preview) parts.push(item.preview);
-  return parts.join(" · ") || "空白表格";
-}
-
 export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   const [items, setItems] = useState<SheetItemSummary[]>([]);
   const [folders, setFolders] = useState<OfficeFolder[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<HomeTab>("all");
+  const [sort, setSort] = useState<SortMode>("updated");
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
-  const [folderId, setFolderId] = useState("");
+  const [folderId, setFolderId] = useState<string | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [creating, setCreating] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [renameTarget, setRenameTarget] = useState<SheetItemSummary | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [moveTarget, setMoveTarget] = useState<SheetItemSummary | null>(null);
   const [moveFolder, setMoveFolder] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<SheetItemSummary | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -107,7 +114,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
       const list = await listSheetItems({
         trashed: tab === "trash",
         starred: tab === "starred",
-        folderId: folderId || undefined,
+        folderId: folderId && tab !== "trash" ? folderId : undefined,
         query: appliedQuery || undefined,
       });
       if (mounted.current) setItems(list);
@@ -116,7 +123,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     } finally {
       if (mounted.current) setLoading(false);
     }
-  }, [tab, starredKey(tab), folderId, appliedQuery, notify]);
+  }, [tab, folderId, appliedQuery, notify]);
 
   useEffect(() => {
     void load();
@@ -132,10 +139,22 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
       });
   }, []);
 
+  const displayedItems = useMemo(() => {
+    const copy = [...items];
+    if (sort === "title") {
+      copy.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+    } else {
+      copy.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+    return tab === "recent" ? copy.slice(0, 20) : copy;
+  }, [items, sort, tab]);
+
+  const folderTree = useMemo(() => buildFolderTree(folders), [folders]);
+
   const folderName = useMemo(() => {
-    const map = new Map(folders.map((folder) => [folder.id, folder.name]));
+    const map = new Map(folderTree.flat.map((node) => [node.folder.id, node.pathLabel]));
     return (id?: string): string => (id ? map.get(id) ?? "未知文件夹" : "");
-  }, [folders]);
+  }, [folderTree]);
 
   const createFromTemplate = async (template: TemplateDef) => {
     if (creating) return;
@@ -144,7 +163,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
       const item = await createSheetItem({
         title: template.title,
         ...(template.id !== "blank" ? { template: template.id } : {}),
-        ...(folderId ? { folderId } : {}),
+        ...(folderId && tab !== "trash" ? { folderId } : {}),
       });
       setTemplateOpen(false);
       notify(`已新建「${item.title}」`);
@@ -156,6 +175,50 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     }
   };
 
+  const handleImportSheet = async (file: File) => {
+    if (importing) return;
+    setImporting(true);
+    try {
+      const targetFolder = folderId && tab !== "trash" ? folderId : undefined;
+      const baseTitle = file.name.replace(/\.(xlsx|csv|tsv)$/i, "").trim().slice(0, 160) || "导入表格";
+      if (/\.xlsx$/i.test(file.name)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(reader.error ?? new Error("读取 Excel 文件失败"));
+          reader.readAsDataURL(file);
+        });
+        const comma = dataUrl.indexOf(",");
+        const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        const res = await importSheetFile({ xlsxBase64: base64, title: baseTitle, folderId: targetFolder });
+        const warnText = res.warnings?.length ? `（${res.warnings.length} 项提示）` : "";
+        notify(`已导入 Excel《${res.item.title}》，共 ${res.sheets} 个工作表${warnText}`);
+        onOpen(res.id);
+      } else {
+        const text = await file.text();
+        const csvText = /\.tsv$/i.test(file.name)
+          ? text
+              .split(/\r?\n/)
+              .map((line) =>
+                line
+                  .split("\t")
+                  .map((cell) => (/[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell))
+                  .join(","),
+              )
+              .join("\n")
+          : text;
+        const res = await importSheetFile({ csv: csvText, title: baseTitle, folderId: targetFolder });
+        notify(`已导入《${res.item.title}》`);
+        onOpen(res.id);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "导入表格失败", "error");
+    } finally {
+      if (mounted.current) setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  };
+
   const runItemAction = async (item: SheetItemSummary, action: () => Promise<unknown>, success: string) => {
     setBusyId(item.id);
     try {
@@ -164,7 +227,6 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
       await load();
     } catch (error) {
       if (isRevisionConflictError(error)) {
-        // 列表上的写请求同样带 expectedRevision：版本过期时刷新列表并提示，而不是静默覆盖。
         notify(REVISION_CONFLICT_NOTICE, "error");
         await load();
       } else {
@@ -200,6 +262,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     setTemplateOpen(false);
     setRenameTarget(null);
     setMoveTarget(null);
+    setDeleteTarget(null);
   }, []);
 
   useEffect(() => {
@@ -213,10 +276,22 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   return (
     <>
       <OfficeHomeFrame
+        testId="sheets-home"
         title="表格"
-        meta={loading ? "加载中…" : `${items.length} 个`}
+        meta={loading ? "加载中…" : `${displayedItems.length} 个`}
         toolbar={
           <>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".xlsx,.csv,.tsv"
+              style={{ display: "none" }}
+              data-testid="sheets-import-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImportSheet(file);
+              }}
+            />
             <input
               className="office-search sh-home-search"
               type="search"
@@ -227,18 +302,24 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             />
             <select
               className="office-select"
-              value={folderId}
-              onChange={(event) => setFolderId(event.target.value)}
-              aria-label="按文件夹筛选"
-              title="按文件夹筛选"
+              value={sort}
+              onChange={(event) => setSort(event.target.value as SortMode)}
+              aria-label="排序方式"
+              title="排序方式"
             >
-              <option value="">全部文件夹</option>
-              {folders.map((folder) => (
-                <option key={folder.id} value={folder.id}>
-                  {folder.name}
-                </option>
-              ))}
+              <option value="updated">最近更新</option>
+              <option value="title">标题排序</option>
             </select>
+            <button
+              type="button"
+              className="office-btn"
+              data-testid="sheets-import"
+              disabled={importing}
+              title="从本地导入 Excel (.xlsx) 或 CSV / TSV"
+              onClick={() => importInputRef.current?.click()}
+            >
+              {importing ? "导入中…" : "📥 导入"}
+            </button>
             <button
               type="button"
               className="office-btn primary"
@@ -254,18 +335,28 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
           {
             id: "new",
             icon: "📊",
-            label: "新建表格",
-            hint: "空白工作表",
+            label: "新建空白表格",
+            hint: "一键进入工作表",
             testId: "sheets-card-new",
-            onClick: () => setTemplateOpen(true),
+            disabled: creating !== null,
+            onClick: () => void createFromTemplate(TEMPLATES[0]),
           },
           {
             id: "template",
             icon: "🧩",
             label: "从模板新建",
-            hint: `${TEMPLATES.length} 套模板`,
+            hint: `${TEMPLATES.length - 1} 套行业模板`,
             testId: "sheets-card-template",
             onClick: () => setTemplateOpen(true),
+          },
+          {
+            id: "import",
+            icon: "📥",
+            label: "导入 Excel / CSV",
+            hint: "保留样式、合并与公式",
+            testId: "sheets-card-import",
+            disabled: importing,
+            onClick: () => importInputRef.current?.click(),
           },
           {
             id: "starred",
@@ -275,74 +366,44 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             testId: "sheets-card-starred",
             onClick: () => setTab("starred"),
           },
-          {
-            id: "trash",
-            icon: "🗑️",
-            label: "回收站",
-            hint: "删除后可恢复",
-            testId: "sheets-card-trash",
-            onClick: () => setTab("trash"),
-          },
         ]}
         sidebar={
-          <div className="oh-side-group">
-            <div className="oh-side-head">
-              <span>我的文件夹</span>
-            </div>
-            <button
-              type="button"
-              className={`oh-side-item ${folderId === "" ? "active" : ""}`}
-              onClick={() => setFolderId("")}
-            >
-              <span className="oh-side-ico" aria-hidden>
-                🗂️
-              </span>
-              <span className="oh-side-name">全部文件夹</span>
-            </button>
-            {folders.map((folder) => (
-              <button
-                key={folder.id}
-                type="button"
-                className={`oh-side-item ${folderId === folder.id ? "active" : ""}`}
-                onClick={() => setFolderId(folder.id)}
-                title={folder.name}
-              >
-                <span className="oh-side-ico" aria-hidden>
-                  📁
-                </span>
-                <span className="oh-side-name">{folder.name}</span>
-              </button>
-            ))}
-            {folders.length === 0 ? <div className="oh-side-empty">还没有文件夹</div> : null}
-          </div>
+          <OfficeFolderSidebar
+            folders={folders}
+            activeFolderId={folderId}
+            allLabel="全部表格"
+            onSelectFolder={setFolderId}
+            onFoldersChange={setFolders}
+            onAfterDelete={() => void load()}
+            notify={notify}
+          />
         }
       >
         <OfficeHomeSection
           lead={
-            <div className="sh-home-tabs" role="tablist" aria-label="表格分类">
+            <div className="office-toolbar" role="tablist" aria-label="表格分类">
               {TABS.map((entry) => (
                 <button
                   key={entry.id}
                   type="button"
                   role="tab"
                   aria-selected={tab === entry.id}
-                  className={`sh-home-tab ${tab === entry.id ? "active" : ""}`}
+                  className={`office-chip ${tab === entry.id ? "active" : ""}`}
                   onClick={() => setTab(entry.id)}
                 >
-                  <span aria-hidden>{entry.icon}</span>
                   {entry.label}
                 </button>
               ))}
             </div>
           }
-          extra={appliedQuery ? `搜索「${appliedQuery}」` : `${items.length} 个`}
+          extra={appliedQuery ? `搜索「${appliedQuery}」` : `${displayedItems.length} 个`}
         >
           {loading ? (
             <div className="office-loading" role="status">
               <span className="office-spinner" aria-hidden />
               正在加载表格…
             </div>
-          ) : items.length === 0 ? (
+          ) : displayedItems.length === 0 ? (
             <OfficeHomeEmpty
               icon={tab === "trash" ? "♻" : "📊"}
               title={
@@ -357,10 +418,10 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
               hint={
                 tab === "trash"
                   ? "删除的表格会在这里保留，可随时恢复。"
-                  : "从空白表或模板开始，也可以让 Heron Agent 帮你建表并写入数据。"
+                  : "从空白表、行业模板或本地 Excel/CSV 导入开始，也可以让 Heron Agent 帮你建表。"
               }
               action={
-                tab === "all" && !appliedQuery ? (
+                tab !== "trash" && !appliedQuery ? (
                   <button type="button" className="office-btn primary" onClick={() => setTemplateOpen(true)}>
                     ＋ 新建第一张表格
                   </button>
@@ -369,7 +430,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             />
           ) : (
             <OfficeHomeTable columns={["标题", "文件夹", "修改时间", ""]}>
-              {items.map((item) => (
+              {displayedItems.map((item) => (
                 <div
                   key={item.id}
                   className="oh-row"
@@ -453,7 +514,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
                             setMoveFolder(item.folderId ?? "");
                           }}
                         >
-                          ⇥
+                          📁
                         </button>
                         <button
                           type="button"
@@ -484,11 +545,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
                           title="彻底删除"
                           aria-label="彻底删除"
                           disabled={busyId === item.id}
-                          onClick={() => {
-                            if (window.confirm(`彻底删除「${item.title}」？此操作不可恢复。`)) {
-                              void runItemAction(item, () => deleteSheetItemForever(item.id, item.revision), "已彻底删除");
-                            }
-                          }}
+                          onClick={() => setDeleteTarget(item)}
                         >
                           ✕
                         </button>
@@ -504,14 +561,15 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
 
       {templateOpen && (
         <div className="office-modal-backdrop" role="dialog" aria-modal="true" aria-label="选择表格模板" onClick={() => setTemplateOpen(false)}>
-          <div className="office-modal sh-template-modal" onClick={(event) => event.stopPropagation()}>
+          <div className="office-modal sh-template-modal" style={{ maxWidth: 740, width: "92vw" }} onClick={(event) => event.stopPropagation()}>
             <div className="office-modal-head">
               <strong>新建表格</strong>
+              <span className="office-hint">共 {TEMPLATES.length - 1} 套精选带公式行业模板，也可从空白表开始</span>
               <button type="button" className="office-btn ghost icon" onClick={() => setTemplateOpen(false)} aria-label="关闭">
                 ✕
               </button>
             </div>
-            <div className="office-modal-body">
+            <div className="office-modal-body" style={{ maxHeight: "68vh", overflowY: "auto" }}>
               <div className="sh-template-grid" data-testid="sheets-templates">
                 {TEMPLATES.map((template) => (
                   <button
@@ -536,7 +594,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
               </div>
             </div>
             <div className="office-modal-foot">
-              <span className="office-hint">新建后可直接编辑；所有改动自动保存。</span>
+              <span className="office-hint">新建后可直接编辑；公式与数据改动自动保存。</span>
             </div>
           </div>
         </div>
@@ -605,9 +663,9 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
                   onChange={(event) => setMoveFolder(event.target.value)}
                 >
                   <option value="">根目录</option>
-                  {folders.map((folder) => (
-                    <option key={folder.id} value={folder.id}>
-                      {folder.name}
+                  {folderTree.flat.map((node) => (
+                    <option key={node.folder.id} value={node.folder.id}>
+                      {node.pathLabel}
                     </option>
                   ))}
                 </select>
@@ -624,11 +682,44 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
           </div>
         </div>
       )}
+
+      {deleteTarget && (
+        <div
+          className="office-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="彻底删除表格"
+          onClick={() => setDeleteTarget(null)}
+        >
+          <div className="office-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="office-modal-head">
+              <strong>彻底删除「{deleteTarget.title}」？</strong>
+              <button type="button" className="office-btn ghost icon" aria-label="关闭" onClick={() => setDeleteTarget(null)}>
+                ✕
+              </button>
+            </div>
+            <div className="office-modal-body">
+              <p className="office-hint">彻底删除后无法恢复，历史版本与单元格批注也会一并移除。</p>
+            </div>
+            <div className="office-modal-foot">
+              <button type="button" className="office-btn" onClick={() => setDeleteTarget(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="office-btn danger"
+                onClick={() => {
+                  const target = deleteTarget;
+                  setDeleteTarget(null);
+                  void runItemAction(target, () => deleteSheetItemForever(target.id, target.revision), "已彻底删除");
+                }}
+              >
+                彻底删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
-}
-
-/** 依赖数组用的小工具：让 load 只依赖 tab 的字符串值。 */
-function starredKey(tab: HomeTab): string {
-  return tab === "starred" ? "starred" : "";
 }

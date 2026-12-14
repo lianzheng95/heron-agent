@@ -36,6 +36,7 @@ import {
   rejectOutbox,
 } from "./outbox.js";
 import { recordMemoryItem } from "./memory-rsi.js";
+import { emitActivityEvent, listActivities, recordActivity } from "./activity-journal.js";
 import {
   appendHistoryJournal,
   ensureMemoryFiles,
@@ -281,7 +282,7 @@ function publicSettings() {
     };
   });
   let profileHints: Array<{ dimension: string; text: string }> = [];
-  let recentActivities: Array<{ kind: string; title: string }> = [];
+  let recentActivities: Array<{ kind: string; title: string; source?: string; url?: string; summary?: string }> = [];
   try {
     const knownSecrets = secretsFromConfig(store.config);
     profileHints = parseProfileEntries(readProfile(store))
@@ -290,17 +291,32 @@ function publicSettings() {
         dimension: entry.dimension,
         text: String(stripSecretsDeep(entry.text, knownSecrets)).slice(0, 120),
       }));
+    const structured = listActivities(store, { days: 7, limit: 8 }).map((entry) => ({
+      kind: entry.kind,
+      title: String(stripSecretsDeep(entry.title, knownSecrets)).slice(0, 120),
+      source: entry.source,
+      url: entry.url,
+      summary: entry.summary ? String(stripSecretsDeep(entry.summary, knownSecrets)).slice(0, 140) : undefined,
+    }));
     const journal = readHistoryJournal(store);
-    recentActivities = journal.content
+    const historyRows = journal.content
       .split(/\r?\n/)
       .map((line) => /^-\s+\d{2}:\d{2}:\d{2}\s+\(([^)]+)\)\s+(.+)$/.exec(line.trim()))
       .filter((m): m is RegExpExecArray => Boolean(m))
-      .slice(-8)
+      .slice(-6)
       .reverse()
       .map((m) => ({
         kind: m[1],
         title: String(stripSecretsDeep(m[2].replace(/\s*\[[^\]]+\]\s*$/, ""), knownSecrets)).slice(0, 120),
       }));
+    const seenTitles = new Set<string>();
+    for (const item of [...structured, ...historyRows]) {
+      const key = `${item.kind}:${item.title}`;
+      if (seenTitles.has(key)) continue;
+      seenTitles.add(key);
+      recentActivities.push(item);
+      if (recentActivities.length >= 10) break;
+    }
   } catch {
     // non-fatal personalization signals
   }
@@ -690,6 +706,18 @@ app.post("/api/events/route", (req, res) => {
           eventId: eventIds[0],
           provenanceTags: ["origin:manual", "trigger:inbox_route"],
         });
+        emitActivityEvent(
+          runtime.events,
+          recordActivity(store, {
+            kind: "automation",
+            source: "收件箱分拣",
+            title: `手动分派 ${result.created} 条收件箱信息至「${monitor.name}」`,
+            targetRef: `monitor:${monitorId}`,
+            url: `#/automation/${encodeURIComponent(monitorId)}`,
+            dedupeKey: `inbox_route:${monitorId}:${Math.floor(Date.now() / 10_000)}`,
+            metadata: { actor: "user", monitorId, count: result.created },
+          }),
+        );
       } catch {
         // non-fatal
       }
@@ -913,7 +941,11 @@ app.post("/api/workspaces/validate", (req, res) => {
 registerPluginOpsRoutes(app, { store, runtime, fail, publicSettings });
 registerFeishuOwnerRoutes(app, { store, runtime, fail, publicSettings });
 // Office suite (online docs / sheets / slides): its own extensible app layer.
-registerOfficeRoutes(app, { store, fail });
+registerOfficeRoutes(app, {
+  store,
+  fail,
+  onActivity: (entry, meta) => emitActivityEvent(runtime.events, { created: meta.created, updated: meta.updated, entry }),
+});
 
 app.get("/api/search", (req, res) => {
   const query = typeof req.query.q === "string" ? req.query.q : "";
@@ -1276,6 +1308,19 @@ app.post("/api/monitors", (req, res) => {
   } catch {
     // non-fatal
   }
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: "automation",
+      source: "持续盯盘",
+      title: `创建盯盘任务「${monitor.name}」`,
+      summary: monitor.intent.replace(/\s+/g, " ").slice(0, 160),
+      targetRef: `monitor:${monitor.id}`,
+      url: `#/automation/${encodeURIComponent(monitor.id)}`,
+      dedupeKey: `auto_create:${monitor.id}`,
+      metadata: { actor: "user", kind: "monitor", id: monitor.id },
+    }),
+  );
   if (monitor.enabled) runtime.wake(sourceIds);
   res.json({ ok: true, monitor });
 });
@@ -1616,6 +1661,19 @@ app.post("/api/tasks/:id/bookmark", (req, res) => {
         eventId: task.eventId,
         provenanceTags: [...(task.provenanceTags ?? []), "bookmark:saved"],
       });
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "bookmark",
+          source: "结果收藏",
+          title: `收藏任务结果《${task.title}》`,
+          summary: task.summary?.replace(/\s+/g, " ").slice(0, 160),
+          targetRef: `task:${task.id}`,
+          url: "#/saved",
+          dedupeKey: `task_bookmark:${task.id}`,
+          metadata: { actor: "user", taskId: task.id, monitorId: task.monitorId },
+        }),
+      );
     } catch {
       // non-fatal auxiliary signal
     }

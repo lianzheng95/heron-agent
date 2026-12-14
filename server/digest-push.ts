@@ -32,7 +32,7 @@ export function pushDigestEvent(store: Store, now = new Date(), dateOverride?: s
   const date = digest.date;
   const prefix = date === yesterday ? "昨日摘要" : date === today ? "今日摘要" : "每日摘要";
   const title = `${prefix} · ${new Date(`${date}T12:00:00`).toLocaleDateString("zh-CN", { month: "long", day: "numeric" })}`;
-  if (!digest.items.length) return { created: false, date, title };
+  if (!digest.items.length && !digest.activityCount) return { created: false, date, title };
 
   const source = ensureDigestSource(store);
   const result = store.db.run(

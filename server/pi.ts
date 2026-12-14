@@ -232,6 +232,8 @@ export interface ChatPromptExtras {
   pluginHints?: string[];
   /** Workbench role/instructions when this conversation belongs to a workbench. */
   workbenchContext?: string;
+  /** Recent user actions in Heron internal apps (Office docs/sheets/slides, workbench, workspace, etc.). */
+  recentActivitiesContext?: string;
   /** Local time the turn starts; the model cannot resolve "上周" without it. */
   now?: Date;
   /** Turn-local security note (e.g. prompt-extraction attempt detected). */
@@ -383,6 +385,9 @@ export function workbenchSystemPrompt(state: AppState, extras: ChatPromptExtras 
   const rsiBlock = extras.recalledMemory?.trim()
     ? `与本轮相关的动态记忆召回：\n${extras.recalledMemory.trim()}`
     : "";
+  const activityBlock = extras.recentActivitiesContext?.trim()
+    ? `用户近期在 Heron 内部应用与工作区的操作足迹（可直接据此续写或调用对应工具读取详情）：\n${extras.recentActivitiesContext.trim()}`
+    : "";
 
   return [
     "你是 Heron 专业工作台中的领域专家 Agent。",
@@ -412,6 +417,7 @@ export function workbenchSystemPrompt(state: AppState, extras: ChatPromptExtras 
     `当前本地时间：${formatChatNow(now)}。`,
     memoryBlock,
     rsiBlock,
+    activityBlock,
   ]
     .filter(Boolean)
     .join("\n");
@@ -466,6 +472,9 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     : "关于他的长期记忆：还没有记录。只有他明确说出稳定的事实时，才用 update_profile 记一条。";
   const rsiBlock = extras.recalledMemory?.trim()
     ? `\n\n与本轮相关的动态记忆召回（Memory RSI，按精确边界+语义混合排序）：\n${extras.recalledMemory.trim()}`
+    : "";
+  const activityBlock = extras.recentActivitiesContext?.trim()
+    ? `\n\n用户近期在 Heron 内部应用与工作区的操作记录（你已实时感知，需要生成日报/周报或查询更早足迹时可调用 list_activities）：\n${extras.recentActivitiesContext.trim()}`
     : "";
   const owner = extras.owner;
   const ownerBlock = owner?.name?.trim() || extras.account?.username
@@ -531,7 +540,7 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "",
     `现在是 ${formatChatNow(now)}。他说“今天 / 上周 / 最近”时按这个时间算。`,
     "",
-    memoryBlock + rsiBlock,
+    memoryBlock + rsiBlock + activityBlock,
     "",
     "优先级：他的边界与约束 > 输出偏好 > 当前任务的判断标准。",
     recent.length

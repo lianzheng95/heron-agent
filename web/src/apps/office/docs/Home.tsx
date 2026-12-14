@@ -3,12 +3,7 @@
  * 行内操作与回收站语义。深链由套件外壳负责，这里只调用 onOpen(id)。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  createOfficeFolder,
-  deleteOfficeFolder,
-  listOfficeFolders,
-  renameOfficeFolder,
-} from "../api";
+import { listOfficeFolders } from "../api";
 import type { OfficeHomeProps } from "../surface";
 import type { OfficeFolder } from "../types";
 import {
@@ -17,6 +12,8 @@ import {
   duplicateDoc,
   fetchDocTree,
   fetchTemplates,
+  importDocxFile,
+  importMarkdown,
   listDocs,
   patchDoc,
   patchDocTree,
@@ -24,10 +21,12 @@ import {
   trashDoc,
 } from "./api";
 import {
+  OfficeFolderSidebar,
   OfficeHomeEmpty,
   OfficeHomeFrame,
   OfficeHomeSection,
   OfficeHomeTable,
+  buildFolderTree,
 } from "../home/OfficeHomeFrame";
 import { relativeTime } from "./model";
 import {
@@ -216,9 +215,9 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   const [renameTarget, setRenameTarget] = useState<DocsItem | null>(null);
   const [moveTarget, setMoveTarget] = useState<DocsItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocsItem | null>(null);
-  const [folderPrompt, setFolderPrompt] = useState<"create" | OfficeFolder | null>(null);
-  const [deleteFolderTarget, setDeleteFolderTarget] = useState<OfficeFolder | null>(null);
+  const [importing, setImporting] = useState(false);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -478,10 +477,45 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     });
 
   const currentView = VIEWS.find((entry) => entry.id === view)!;
+  const folderOptions = useMemo(() => buildFolderTree(folders).flat, [folders]);
+
+  const handleImportDocFile = async (file: File) => {
+    if (importing) return;
+    setImporting(true);
+    try {
+      const targetFolder = folderId && view !== "trash" ? folderId : undefined;
+      const baseTitle = file.name.replace(/\.(docx|md|markdown|txt)$/i, "").trim().slice(0, 160) || "导入文档";
+      if (/\.docx$/i.test(file.name)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(reader.error ?? new Error("读取 Word 文件失败"));
+          reader.readAsDataURL(file);
+        });
+        const comma = dataUrl.indexOf(",");
+        const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        const res = await importDocxFile(base64, { title: baseTitle, folderId: targetFolder });
+        const warnText = res.warnings?.length ? `（${res.warnings.length} 条格式转换提示）` : "";
+        notify(`已导入 Word 文档《${res.item.title}》${warnText}`);
+        onOpen(res.item.id);
+      } else {
+        const text = await file.text();
+        const item = await importMarkdown(text, baseTitle, targetFolder);
+        notify(`已导入《${item.title}》`);
+        onOpen(item.id);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "导入文档失败", "error");
+    } finally {
+      if (mountedRef.current) setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  };
 
   return (
     <>
       <OfficeHomeFrame
+        testId="docs-home"
         title="文档"
         meta={loading ? "加载中…" : `${displayed.length} 篇`}
         toolbar={
@@ -507,6 +541,27 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
                 </option>
               ))}
             </select>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".docx,.md,.markdown,.txt"
+              style={{ display: "none" }}
+              data-testid="docs-import-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImportDocFile(file);
+              }}
+            />
+            <button
+              type="button"
+              className="office-btn"
+              data-testid="docs-import"
+              disabled={importing}
+              title="从本地导入 Word (.docx) 或 Markdown (.md / .txt)"
+              onClick={() => importInputRef.current?.click()}
+            >
+              {importing ? "导入中…" : "📥 导入"}
+            </button>
             <button
               type="button"
               className="office-btn primary"
@@ -537,6 +592,15 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             onClick: () => openTemplateModal(),
           },
           {
+            id: "import",
+            icon: "📥",
+            label: "导入本地文档",
+            hint: "支持 Word (.docx) 与 Markdown",
+            testId: "docs-card-import",
+            disabled: importing,
+            onClick: () => importInputRef.current?.click(),
+          },
+          {
             id: "starred",
             icon: "⭐",
             label: "我的收藏",
@@ -544,79 +608,18 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             testId: "docs-card-starred",
             onClick: () => setView("starred"),
           },
-          {
-            id: "trash",
-            icon: "🗑️",
-            label: "回收站",
-            hint: "删除后可恢复",
-            testId: "docs-card-trash",
-            onClick: () => setView("trash"),
-          },
         ]}
         sidebar={
           <>
-            <div className="oh-side-group">
-              <div className="oh-side-head">
-                <span>我的文件夹</span>
-                <button
-                  type="button"
-                  className="oh-side-add"
-                  title="新建文件夹"
-                  aria-label="新建文件夹"
-                  onClick={() => setFolderPrompt("create")}
-                >
-                  ＋
-                </button>
-              </div>
-              <button
-                type="button"
-                className={`oh-side-item ${folderId === null ? "active" : ""}`}
-                onClick={() => setFolderId(null)}
-              >
-                <span className="oh-side-ico" aria-hidden>
-                  🗂️
-                </span>
-                <span className="oh-side-name">全部文档</span>
-              </button>
-              {folders.map((folder) => (
-                <div
-                  key={folder.id}
-                  className={`oh-side-row ${folderId === folder.id ? "active" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className={`oh-side-item ${folderId === folder.id ? "active" : ""}`}
-                    onClick={() => setFolderId(folder.id)}
-                    title={folder.name}
-                  >
-                    <span className="oh-side-ico" aria-hidden>
-                      📁
-                    </span>
-                    <span className="oh-side-name">{folder.name}</span>
-                  </button>
-                  <span className="oh-side-ops">
-                    <button
-                      type="button"
-                      className="oh-side-op"
-                      title="重命名文件夹"
-                      aria-label="重命名文件夹"
-                      onClick={() => setFolderPrompt(folder)}
-                    >
-                      ✎
-                    </button>
-                    <button
-                      type="button"
-                      className="oh-side-op danger"
-                      title="删除文件夹"
-                      aria-label="删除文件夹"
-                      onClick={() => setDeleteFolderTarget(folder)}
-                    >
-                      ✕
-                    </button>
-                  </span>
-                </div>
-              ))}
-            </div>
+            <OfficeFolderSidebar
+              folders={folders}
+              activeFolderId={folderId}
+              allLabel="全部文档"
+              onSelectFolder={setFolderId}
+              onFoldersChange={setFolders}
+              onAfterDelete={() => void load()}
+              notify={notify}
+            />
 
             <div className="oh-side-group" data-testid="docs-tree" aria-label="页面树">
               <div className="oh-side-head">
@@ -1013,23 +1016,24 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             >
               🗂️ 根目录
             </button>
-            {folders.map((folder) => (
+            {folderOptions.map((node) => (
               <button
-                key={folder.id}
+                key={node.folder.id}
                 type="button"
-                className={`doc-move-item ${moveTarget.folderId === folder.id ? "active" : ""}`}
+                className={`doc-move-item ${moveTarget.folderId === node.folder.id ? "active" : ""}`}
+                style={{ paddingLeft: `${12 + node.depth * 14}px` }}
                 onClick={async () => {
                   try {
-                    await patchDoc(moveTarget.id, { folderId: folder.id });
+                    await patchDoc(moveTarget.id, { folderId: node.folder.id });
                     setMoveTarget(null);
-                    notify(`已移动到「${folder.name}」`);
+                    notify(`已移动到「${node.pathLabel}」`);
                     await load();
                   } catch (error) {
                     notify(error instanceof Error ? error.message : "移动失败", "error");
                   }
                 }}
               >
-                📁 {folder.name}
+                📁 {node.pathLabel}
               </button>
             ))}
             {folders.length === 0 ? <p className="doc-dialog-text">还没有文件夹，可先在左侧新建。</p> : null}
@@ -1052,55 +1056,6 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
               await load();
             } catch (error) {
               notify(error instanceof Error ? error.message : "删除失败", "error");
-            }
-          }}
-        />
-      ) : null}
-
-      {folderPrompt ? (
-        <PromptDialog
-          title={folderPrompt === "create" ? "新建文件夹" : "重命名文件夹"}
-          label="文件夹名称"
-          initialValue={folderPrompt === "create" ? "" : folderPrompt.name}
-          confirmText={folderPrompt === "create" ? "创建" : "保存"}
-          onClose={() => setFolderPrompt(null)}
-          onSubmit={async (value) => {
-            const name = value.trim();
-            if (!name) return;
-            try {
-              if (folderPrompt === "create") {
-                const folder = await createOfficeFolder({ name });
-                setFolders((current) => [...current, folder].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")));
-                setFolderId(folder.id);
-                notify("已创建文件夹");
-              } else {
-                const folder = await renameOfficeFolder(folderPrompt.id, name);
-                setFolders((current) => current.map((entry) => (entry.id === folder.id ? folder : entry)));
-                notify("已重命名文件夹");
-              }
-              setFolderPrompt(null);
-            } catch (error) {
-              notify(error instanceof Error ? error.message : "操作失败", "error");
-            }
-          }}
-        />
-      ) : null}
-
-      {deleteFolderTarget ? (
-        <ConfirmDialog
-          title="删除文件夹"
-          confirmText="删除文件夹"
-          message={`确定删除文件夹「${deleteFolderTarget.name}」吗？文件夹里的文档会移动到根目录，不会被删除。`}
-          onClose={() => setDeleteFolderTarget(null)}
-          onConfirm={async () => {
-            try {
-              await deleteOfficeFolder(deleteFolderTarget.id);
-              if (folderId === deleteFolderTarget.id) setFolderId(null);
-              setDeleteFolderTarget(null);
-              notify("已删除文件夹，文档已移回根目录");
-              await load();
-            } catch (error) {
-              notify(error instanceof Error ? error.message : "删除文件夹失败", "error");
             }
           }}
         />

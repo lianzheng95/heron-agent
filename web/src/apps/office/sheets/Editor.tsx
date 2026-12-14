@@ -34,7 +34,7 @@ import {
 import { FilterDropdown } from "./FilterDropdown";
 import { Grid } from "./Grid";
 import { PivotPanel } from "./PivotPanel";
-import { SheetTabs } from "./SheetTabs";
+import { SheetTabs, type SheetStatusMetric } from "./SheetTabs";
 import { Toolbar, type BorderAction } from "./Toolbar";
 import {
   addConditionalFormat,
@@ -115,6 +115,7 @@ import type {
   FloatingImage,
   FormulaAuditPayload,
   FormulaIssue,
+  MoveAfterCommit,
   PrintPreviewPayload,
   PrintSetup,
   Selection,
@@ -197,6 +198,7 @@ import {
   sheetHiddenStats,
   sheetPrintBounds,
   sheetUnlocked,
+  stepVisibleIndex,
   visibleSheetList,
   splitPreviewLines,
   styleMatrixFromCells,
@@ -609,6 +611,17 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
   const [formatSuggestionFromAi, setFormatSuggestionFromAi] = useState(false);
   const [formatSuggestionNote, setFormatSuggestionNote] = useState<string | null>(null);
   const [formatApplyBusy, setFormatApplyBusy] = useState(false);
+  /** v1.0.5：公式光标偏移（供网格点选插入单元格引用）与格式刷状态。 */
+  const [formulaCaret, setFormulaCaret] = useState(0);
+  const [formatPainter, setFormatPainter] = useState<{
+    mode: "single" | "locked";
+    styles: Array<Array<CellStyle | undefined>>;
+  } | null>(null);
+  const formatPainterRef = useRef<{
+    mode: "single" | "locked";
+    styles: Array<Array<CellStyle | undefined>>;
+  } | null>(null);
+  formatPainterRef.current = formatPainter;
   /** 上次「选择性粘贴」的源区域（复制来源）。 */
   const pasteSourceRef = useRef<ClientRange | null>(null);
 
@@ -1104,7 +1117,7 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
   }, []);
 
   const commitEdit = useCallback(
-    (move: "down" | "right" | "left" | "none") => {
+    (move: MoveAfterCommit) => {
       const current = editingRef.current;
       if (!current) return;
       const cellRow = current.row;
@@ -1165,12 +1178,17 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         const sheet = workbookRef.current ? sheetFor(workbookRef.current) : undefined;
         const rowCount = sheet?.rowCount ?? 200;
         const colCount = sheet?.colCount ?? 26;
+        const hidden = sheet ? sheetHiddenIndices(sheet) : { rows: new Set<number>(), cols: new Set<number>() };
+        const filt = sheet ? filterHiddenRows(sheet, computedRef.current[sheet.id] ?? {}) : null;
+        if (filt) for (const r of filt) hidden.rows.add(r);
         const next =
           move === "down"
-            ? { row: clamp(cellRow + 1, 0, rowCount - 1), col: cellCol }
-            : move === "right"
-              ? { row: cellRow, col: clamp(cellCol + 1, 0, colCount - 1) }
-              : { row: cellRow, col: clamp(cellCol - 1, 0, colCount - 1) };
+            ? { row: stepVisibleIndex(cellRow, 1, rowCount, hidden.rows), col: cellCol }
+            : move === "up"
+              ? { row: stepVisibleIndex(cellRow, -1, rowCount, hidden.rows), col: cellCol }
+              : move === "right"
+                ? { row: cellRow, col: stepVisibleIndex(cellCol, 1, colCount, hidden.cols) }
+                : { row: cellRow, col: stepVisibleIndex(cellCol, -1, colCount, hidden.cols) };
         const nextSelection = { anchor: { row: next.row, col: next.col }, focus: { row: next.row, col: next.col } };
         selectionRef.current = nextSelection;
         setSelection(nextSelection);
@@ -1708,6 +1726,83 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
       return draft;
     });
   const setAlign = (align: "left" | "center" | "right") => applyStyleTransform((style) => ({ ...style, align }));
+  const setValign = (valign: "top" | "middle" | "bottom") =>
+    applyStyleTransform((style) => {
+      const draft = { ...style };
+      if (valign === "middle") delete draft.valign;
+      else draft.valign = valign;
+      return draft;
+    });
+  const toggleWrap = () => {
+    const current = activeSheet?.cells[activeCellRef]?.style;
+    const next = !current?.wrap;
+    applyStyleTransform((style) => {
+      const draft = { ...style };
+      if (next) draft.wrap = true;
+      else delete draft.wrap;
+      return draft;
+    });
+  };
+  const captureFormatPainter = (locked: boolean) => {
+    if (!activeSheet) return;
+    if (formatPainter && (!locked || formatPainter.mode === "locked")) {
+      setFormatPainter(null);
+      return;
+    }
+    const rect = selectionRect(selectionRef.current);
+    const sourceCells: Array<Array<Cell | undefined>> = [];
+    for (let r = rect.startRow; r <= rect.endRow; r += 1) {
+      const line: Array<Cell | undefined> = [];
+      for (let c = rect.startCol; c <= rect.endCol; c += 1) {
+        line.push(activeSheet.cells[cellKey(r, c)]);
+      }
+      sourceCells.push(line);
+    }
+    const styles = styleMatrixFromCells(sourceCells);
+    setFormatPainter({ mode: locked ? "locked" : "single", styles });
+    notify(locked ? "已锁定格式刷：连续框选目标区域套用格式（Esc 退出）" : "已复制格式：点击目标单元格或框选区域即可套用");
+  };
+  const applyFormatPainterToRect = useCallback(
+    (target: ClientRange) => {
+      const painter = formatPainterRef.current;
+      if (!painter || !painter.styles.length || !painter.styles[0]?.length) return;
+      if (!guardRangeEdit(target)) return;
+      const srcH = painter.styles.length;
+      const srcW = painter.styles[0].length;
+      mutate((draftWorkbook) => {
+        const sheet = sheetFor(draftWorkbook);
+        if (!sheet) return;
+        const patch: ComputedPatch = {};
+        for (let r = target.startRow; r <= target.endRow; r += 1) {
+          for (let c = target.startCol; c <= target.endCol; c += 1) {
+            const ref = cellKey(r, c);
+            const existing = sheet.cells[ref];
+            const picked = painter.styles[(r - target.startRow) % srcH]?.[(c - target.startCol) % srcW];
+            const nextStyle = cleanStyle(picked ? { ...picked } : {});
+            if (!nextStyle) {
+              if (existing?.input !== undefined || existing?.note) {
+                const copy: Cell = { ...existing };
+                delete copy.style;
+                sheet.cells[ref] = copy;
+              } else {
+                delete sheet.cells[ref];
+              }
+            } else {
+              sheet.cells[ref] = { ...(existing ?? {}), style: nextStyle };
+            }
+            const val = computed[sheet.id]?.[ref]?.value ?? existing?.input ?? null;
+            setComputedCell(patch, sheet.id, ref, {
+              value: typeof val === "number" || typeof val === "string" || typeof val === "boolean" ? val : null,
+              display: formatDisplayValue(val, nextStyle?.numberFormat),
+            });
+          }
+        }
+        return patch;
+      });
+      if (painter.mode === "single") setFormatPainter(null);
+    },
+    [computed, guardRangeEdit, mutate],
+  );
   const setNumberFormat = (format: string) =>
     applyStyleTransform(
       (style) => {
@@ -1943,6 +2038,29 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     void runServerOp(
       (expected) => sortSheetRange(itemRef.current!.id, activeSheet.id, { range, column, ascending }, expected),
       `已按第 ${column} 列${ascending ? "升序" : "降序"}排序`,
+    );
+  };
+
+  /** 列头右键直接按指定列排序（单行或整列选中时自动取已用数据区域）。 */
+  const sortSpecificColumn = (col: number, ascending: boolean) => {
+    if (!itemRef.current || !activeSheet) return;
+    const used = workbookUsedBounds(activeSheet);
+    if (used.maxRow < 1) {
+      notify("当前工作表可排序数据不足两行", "error");
+      return;
+    }
+    const targetRect: ClientRange = {
+      startRow: 0,
+      endRow: Math.max(1, used.maxRow),
+      startCol: 0,
+      endCol: Math.max(col, used.maxCol),
+    };
+    if (!guardRangeEdit(targetRect)) return;
+    const range = formatRangeRange(targetRect);
+    const column = col - targetRect.startCol + 1;
+    void runServerOp(
+      (expected) => sortSheetRange(itemRef.current!.id, activeSheet.id, { range, column, ascending }, expected),
+      `已按 ${colLabel(col)} 列${ascending ? "升序" : "降序"}排序`,
     );
   };
 
@@ -3250,6 +3368,31 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     });
   };
 
+  /** v1.0.5：设置或清除工作表底部标签主题色。 */
+  const setTabColor = (sheetId: string, tabColor: string | null) => {
+    if (!itemRef.current) return;
+    setTabMenu(null);
+    void runServerOp(
+      (expected) => patchSheetTab(itemRef.current!.id, sheetId, { tabColor }, expected),
+      tabColor ? "已更新工作表标签颜色" : "已清除工作表标签颜色",
+    );
+  };
+
+  /** v1.0.5：工作表标签拖拽排序。 */
+  const reorderTab = (sheetId: string, targetIndex: number) => {
+    if (!itemRef.current || !workbookRef.current) return;
+    const targetSheet = workbookRef.current.sheets.find((entry) => entry.id === sheetId);
+    if (!targetSheet) return;
+    if (protectionBlocksStructure(targetSheet) && !sheetUnlocked(targetSheet, unlockedSheetIdsRef.current)) {
+      notify(activeProtection(targetSheet)?.message || "工作表已开启结构保护，无法调整顺序", "error");
+      return;
+    }
+    void runServerOp(
+      (expected) => patchSheetTab(itemRef.current!.id, sheetId, { index: targetIndex }, expected),
+      `已调整工作表「${targetSheet.name}」顺序`,
+    );
+  };
+
   // ------------------------- 表格格式 / 历史版本 / 公式校验（Batch 3）
   const TABLE_STYLE_NAMES: Record<SheetTableStyleId, string> = {
     blue: "蓝色",
@@ -4504,7 +4647,8 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         }
       }
       if (event.key === "Escape") {
-        if (printOpen) setPrintOpen(false);
+        if (formatPainterRef.current) setFormatPainter(null);
+        else if (printOpen) setPrintOpen(false);
         else if (chartDraft) setChartDraft(null);
         else if (cfOpen) setCfOpen(false);
         else if (validationOpen) setValidationOpen(false);
@@ -4563,18 +4707,60 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
   }, [flushSave]);
 
   // ---------------------------------------------------------------- 派生值
+  const activeStats = useMemo(
+    () => (activeSheet ? selectionStats(activeSheet, activeComputed, selection) : null),
+    [activeSheet, activeComputed, selection],
+  );
+
   const statusText = useMemo(() => {
-    if (!activeSheet) return "";
-    const stats = selectionStats(activeSheet, activeComputed, selection);
-    if (!stats.count) return "未选择数据";
+    if (!activeStats || !activeStats.count) return "未选择数据";
     const parts: string[] = [];
-    if (stats.numericCount) {
-      parts.push(`求和 ${formatDisplayValue(stats.sum, "general")}`);
-      parts.push(`平均 ${formatDisplayValue(Number(stats.average.toFixed(4)), "general")}`);
+    if (activeStats.numericCount) {
+      parts.push(`求和 ${formatDisplayValue(activeStats.sum, "general")}`);
+      parts.push(`平均 ${formatDisplayValue(Number(activeStats.average.toFixed(4)), "general")}`);
     }
-    parts.push(`计数 ${stats.count}`);
+    parts.push(`计数 ${activeStats.count}`);
     return parts.join(" · ");
-  }, [activeSheet, activeComputed, selection]);
+  }, [activeStats]);
+
+  const statusMetrics = useMemo<SheetStatusMetric[]>(() => {
+    if (!activeStats || !activeStats.count) return [];
+    const metrics: SheetStatusMetric[] = [];
+    if (activeStats.numericCount > 0) {
+      const sumStr = formatDisplayValue(Number(activeStats.sum.toFixed(6)), "general");
+      const avgStr = formatDisplayValue(Number(activeStats.average.toFixed(4)), "general");
+      metrics.push({ label: "求和", value: sumStr, raw: String(activeStats.sum) });
+      metrics.push({ label: "平均", value: avgStr, raw: String(Number(activeStats.average.toFixed(6))) });
+      if (activeStats.min !== null && activeStats.max !== null && activeStats.numericCount > 1) {
+        metrics.push({
+          label: "最小",
+          value: formatDisplayValue(activeStats.min, "general"),
+          raw: String(activeStats.min),
+        });
+        metrics.push({
+          label: "最大",
+          value: formatDisplayValue(activeStats.max, "general"),
+          raw: String(activeStats.max),
+        });
+      }
+      if (activeStats.numericCount !== activeStats.count) {
+        metrics.push({ label: "数值计数", value: String(activeStats.numericCount), raw: String(activeStats.numericCount) });
+      }
+    }
+    metrics.push({ label: "计数", value: String(activeStats.count), raw: String(activeStats.count) });
+    return metrics;
+  }, [activeStats]);
+
+  const copyStatusMetric = useCallback(
+    (metric: SheetStatusMetric) => {
+      const text = metric.raw ?? metric.value;
+      void navigator.clipboard
+        ?.writeText(text)
+        .then(() => notify(`已复制 ${metric.label}：${metric.value}`))
+        .catch(() => notify(`${metric.label}：${metric.value}`));
+    },
+    [notify],
+  );
 
   const activeStyle = activeSheet?.cells[activeCellRef]?.style;
   const rect = selectionRect(selection);
@@ -4957,6 +5143,11 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         commentsOpen={commentsOpen}
         onOpenAi={openAiPanel}
         aiOpen={aiOpen}
+        formatPainterMode={formatPainter?.mode ?? "none"}
+        onFormatPainterClick={() => captureFormatPainter(false)}
+        onFormatPainterDoubleClick={() => captureFormatPainter(true)}
+        onToggleWrap={toggleWrap}
+        onValign={setValign}
       />
 
       <FormulaBar
@@ -4964,7 +5155,9 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         formulaValue={formulaValue}
         editing={Boolean(editing)}
         onNameCommit={handleNameCommit}
-        onFormulaChange={(value) => {
+        onFormulaCaretChange={setFormulaCaret}
+        onFormulaChange={(value, caretPos) => {
+          if (caretPos !== undefined) setFormulaCaret(caretPos);
           if (editing) editDraftChange(value);
           else {
             const focus = selectionRef.current.focus;
@@ -5057,11 +5250,22 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
               editingRef.current = null;
               setEditing(null);
             }
+            if (formatPainterRef.current) {
+              applyFormatPainterToRect(selectionRect(next));
+            }
           }}
           onStartEdit={startEdit}
           onEditDraftChange={editDraftChange}
           onCommitEdit={commitEdit}
           onCancelEdit={cancelEdit}
+          formulaCaret={formulaCaret}
+          onFormulaCaretChange={setFormulaCaret}
+          onInsertRow={insertRows}
+          onDeleteRows={deleteRows}
+          onInsertCol={insertCols}
+          onDeleteCols={deleteCols}
+          onSortColumn={sortSpecificColumn}
+          onFreeze={freezeCells}
           onDeleteSelection={deleteSelection}
           buildCopyText={buildCopyText}
           onPasteText={pasteText}
@@ -5134,6 +5338,8 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         renamingId={renamingTabId}
         renameDraft={tabDraft}
         statusText={statusText}
+        statusMetrics={statusMetrics}
+        onCopyMetric={copyStatusMetric}
         saveText={saveText}
         revision={serverRevision}
         onOpenHidden={() => setHiddenOpen(true)}
@@ -5144,6 +5350,7 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
         onRenameCommit={commitRenameTab}
         onRenameCancel={() => setRenamingTabId(null)}
         onContextMenu={(sheetId, x, y) => setTabMenu({ sheetId, x, y })}
+        onReorder={reorderTab}
       />
 
       <PrintPanel
@@ -7560,7 +7767,17 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
       )}
 
       {tabMenu && (
-        <div className="office-menu sh-tab-menu" role="menu" style={{ position: "fixed", left: tabMenu.x, top: tabMenu.y }}>
+        <div
+          className="office-menu sh-tab-menu"
+          role="menu"
+          style={{
+            position: "fixed",
+            left: Math.min(tabMenu.x, Math.max(8, window.innerWidth - 236)),
+            bottom: Math.max(8, window.innerHeight - tabMenu.y + 6),
+            maxHeight: "min(440px, calc(100vh - 24px))",
+            overflowY: "auto",
+          }}
+        >
           <button
             type="button"
             className="office-menu-item"
@@ -7616,7 +7833,7 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
             className="office-menu-item"
             role="menuitem"
             onClick={() => {
-              freezeCells(selection.focus.row + 1, 0);
+              freezeCells(selection.focus.row + 1, activeSheet.frozenCols ?? 0);
               setTabMenu(null);
             }}
           >
@@ -7633,6 +7850,36 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
           >
             取消冻结
           </button>
+          <div className="office-menu-sep" />
+          <div className="sh-tab-color-menu" data-testid="sheet-tab-color-picker">
+            <span className="sh-tab-color-title">标签颜色</span>
+            <div className="sh-tab-color-swatches">
+              {(["#3370ff", "#00b42a", "#ff7d00", "#f53f3f", "#722ed1", "#0fc6c2", "#eb2f96", "#646a73"] as const).map(
+                (swatch) => {
+                  const currentTab = workbook.sheets.find((entry) => entry.id === tabMenu.sheetId);
+                  return (
+                    <button
+                      key={swatch}
+                      type="button"
+                      className={`sh-tab-color-swatch ${currentTab?.tabColor === swatch ? "active" : ""}`}
+                      style={{ background: swatch }}
+                      title={`标签颜色 ${swatch}`}
+                      aria-label={`标签颜色 ${swatch}`}
+                      onClick={() => setTabColor(tabMenu.sheetId, swatch)}
+                    />
+                  );
+                },
+              )}
+              <button
+                type="button"
+                className="sh-tab-color-clear"
+                title="清除标签颜色"
+                onClick={() => setTabColor(tabMenu.sheetId, null)}
+              >
+                无
+              </button>
+            </div>
+          </div>
           <div className="office-menu-sep" />
           <button
             type="button"

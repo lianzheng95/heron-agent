@@ -1,7 +1,13 @@
 import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
-import { activityKindLabel, listActivities, type ActivityEntry } from "./activity-journal.js";
+import {
+  activityKindLabel,
+  listActivities,
+  summarizeActivitiesByKind,
+  type ActivityEntry,
+  type ActivityKindCount,
+} from "./activity-journal.js";
 import {
   buildAppendix,
   buildComparisonLine,
@@ -93,6 +99,7 @@ export interface WeeklyReport {
   monitorCount: number;
   activityCount: number;
   activities: ActivityEntry[];
+  activityBreakdown?: ActivityKindCount[];
   costUsd: number;
   groups: WeeklyMonitorGroup[];
   /** Done/cancelled split by source kind (arXiv / RSS / alerts…). */
@@ -546,6 +553,7 @@ export function buildWeeklyReport(
     endIso: end.toISOString(),
     limit: 120,
   });
+  const activityBreakdown = summarizeActivitiesByKind(activities);
   const shownActivities = activities.slice(0, 10);
 
   const startDay = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
@@ -636,6 +644,9 @@ export function buildWeeklyReport(
 
   if (shownActivities.length) {
     lines.push(`## 个人工作足迹（共 ${activities.length} 条，显示 ${shownActivities.length} 条）`, "");
+    if (activityBreakdown.length > 0) {
+      lines.push(`分类分布：${activityBreakdown.map((item) => `${item.label} ${item.count}`).join(" · ")}`, "");
+    }
     for (const activity of shownActivities) {
       lines.push(
         `- \`${localDay(activity.occurredAt)}\` [${activityKindLabel(activity.kind)} · ${activity.source}] **${activity.title}**${
@@ -668,6 +679,7 @@ export function buildWeeklyReport(
     monitorCount: ordered.length,
     activityCount: activities.length,
     activities,
+    activityBreakdown,
     costUsd: Number(costUsd.toFixed(6)),
     groups: ordered,
     sources,
@@ -696,6 +708,8 @@ export function buildWeeklyReport(
       bookmarked: report.bookmarked,
       monitorCount: report.monitorCount,
       activityCount: report.activityCount,
+      activities: report.activities,
+      activityBreakdown: report.activityBreakdown,
       costUsd: report.costUsd,
       trend: report.trend,
       sources: report.sources,

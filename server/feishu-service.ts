@@ -373,6 +373,16 @@ export class FeishuService {
       return;
     }
     this.ingest(sourceId, [item]);
+    recordActivity(this.store, {
+      kind: "feishu_chat",
+      source: "飞书消息",
+      title: item.title || "收到飞书新消息",
+      summary: item.abstract?.slice(0, 180),
+      targetRef: item.externalId,
+      url: item.url || undefined,
+      dedupeKey: `feishu_msg:${item.externalId}`,
+      occurredAt: item.publishedAt,
+    });
     this.store.db.setMeta(META_EVENT_AT, new Date().toISOString());
     this.store.recordSourcePoll(sourceId, { at: new Date().toISOString() });
   }

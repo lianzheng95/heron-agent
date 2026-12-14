@@ -6998,8 +6998,450 @@
 @media print {
   .doc-comment-format-bar,
   .doc-comment-edit-form,
-  .doc-comment-stats {
+  .doc-comment-stats,
+  .doc-selection-bubble,
+  .doc-info-popover,
+  .doc-table-edge-row,
+  .doc-table-edge-col,
+  .doc-mermaid-head,
+  .doc-mermaid-input {
     display: none !important;
   }
 }
+
+/* ============================ v1.0.5：对标飞书文档交互增强 ============================ */
+
+/* 1. 字号选择器 */
+.doc-fontsize-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+.doc-fontsize-select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+/* 2. 划词悬浮工具栏（Selection Bubble Toolbar） */
+.doc-selection-bubble {
+  position: fixed;
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  user-select: none;
+}
+
+.doc-bubble-fontsize {
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+.doc-bubble-fontsize:hover {
+  background: var(--surface-2);
+}
+
+.doc-bubble-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.doc-bubble-btn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.doc-bubble-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.doc-bubble-btn.accent {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.doc-bubble-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--line);
+}
+
+/* 3. 本地 Mermaid 流程图 / 时序图 / 状态图 / 思维导图 */
+.doc-mermaid {
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.doc-mermaid-static {
+  padding: 16px;
+  text-align: center;
+  overflow-x: auto;
+  background: var(--surface-2);
+}
+.doc-mermaid-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.doc-mermaid-templates,
+.doc-mermaid-modes,
+.doc-mermaid-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.doc-mermaid-body {
+  display: grid;
+  min-height: 150px;
+}
+.doc-mermaid-body.mode-split {
+  grid-template-columns: minmax(220px, 38%) 1fr;
+}
+.doc-mermaid-body.mode-preview,
+.doc-mermaid-body.mode-code {
+  grid-template-columns: 1fr;
+}
+.doc-mermaid-input {
+  width: 100%;
+  margin: 0;
+  padding: 12px;
+  border: none;
+  border-right: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+}
+.doc-mermaid-body.mode-code .doc-mermaid-input {
+  border-right: none;
+}
+.doc-mermaid-canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  background: #ffffff;
+}
+:root[data-theme="dark"] .doc-mermaid-canvas {
+  background: #f8fafc;
+}
+.doc-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* 4. 14 色飞书高亮块（Callout）与图标配色弹层 */
+.doc-callout {
+  position: relative;
+}
+.doc-callout-cyan { background: #e6f7fb; border-color: #9ae3f3; }
+.doc-callout-teal { background: #e6f7f4; border-color: #95e1d3; }
+.doc-callout-lime { background: #f1f9e6; border-color: #c3e88d; }
+.doc-callout-orange { background: #fff1e6; border-color: #f9c79b; }
+.doc-callout-pink { background: #fdeaf3; border-color: #f5b5d4; }
+.doc-callout-indigo { background: #eceefe; border-color: #b7bffa; }
+.doc-callout-brown { background: #f5eee8; border-color: #d8c2b0; }
+.doc-callout-slate { background: #edf1f5; border-color: #cbd5e1; }
+
+.doc-callout-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+}
+.doc-callout-picker {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  z-index: 49;
+  width: 248px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+.doc-callout-picker-label {
+  margin: 0 0 6px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+.doc-callout-tone-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.doc-callout-tone-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(15, 23, 42, 0.14);
+  cursor: pointer;
+}
+.doc-callout-tone-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.doc-callout-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 3px;
+}
+.doc-callout-emoji-option {
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 15px;
+  cursor: pointer;
+}
+.doc-callout-emoji-option:hover,
+.doc-callout-emoji-option.active {
+  background: var(--surface-2);
+}
+
+/* 5. 表格多行单元格与边缘快捷增行/增列 */
+.doc-table-grid-box {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+.doc-table-grid-box .doc-table {
+  flex: 1 1 auto;
+}
+.doc-table td textarea.doc-table-cell-input,
+.doc-table th textarea.doc-table-cell-input {
+  display: block;
+  width: 100%;
+  min-height: 22px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+  overflow: hidden;
+}
+.doc-table-edge-col {
+  flex: 0 0 20px;
+  margin-left: 3px;
+  border: 1px dashed transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: transparent;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.doc-table-wrap:hover .doc-table-edge-col {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.doc-table-edge-col:hover {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+.doc-table-edge-row {
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin-top: 3px;
+  border: 1px dashed transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: transparent;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.doc-table-wrap:hover .doc-table-edge-row {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.doc-table-edge-row:hover {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+/* 6. 斜杠菜单 / + 插入菜单 / @提及菜单 分组与键盘高亮 */
+.doc-slash-menu,
+.doc-add-menu {
+  min-width: 276px;
+  max-height: 380px;
+  overflow-y: auto;
+}
+.doc-slash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 8px;
+}
+.doc-slash-query {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+}
+.doc-slash-group {
+  padding: 6px 10px 3px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  border-top: 1px solid var(--line);
+  margin-top: 3px;
+}
+.doc-slash-group:first-child {
+  border-top: none;
+  margin-top: 0;
+}
+.doc-slash-item.active,
+.doc-mention-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.doc-menu-search {
+  padding: 4px 6px 6px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.doc-menu-search-input {
+  height: 28px;
+  font-size: 12px;
+}
+
+/* 7. 大纲层级筛选与折叠箭头 */
+.doc-outline-filter {
+  margin-bottom: 8px;
+}
+.doc-outline-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.doc-outline-caret {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.doc-outline-caret:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.doc-outline-caret-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+}
+.doc-outline-row .doc-outline-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 8. 底栏文档信息卡片（Document Info Popover） */
+.doc-footer {
+  position: relative;
+}
+.doc-footer-info-btn {
+  margin-left: 4px;
+}
+.doc-info-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 45;
+  width: 300px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  color: var(--ink);
+}
+.doc-info-popover-title {
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.doc-info-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 0;
+}
+.doc-info-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.doc-info-grid > div.wide {
+  grid-column: 1 / -1;
+}
+.doc-info-grid dt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.doc-info-grid dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
 

@@ -343,7 +343,22 @@ export function downloadDocExport(id: string, format: DocExportFormat, fallbackN
   return officeDownloadFile(`/docs/${encodeURIComponent(id)}/export?format=${format}`, `${fallbackName}.${format}`);
 }
 
-export async function importMarkdown(markdown: string, title?: string): Promise<DocsItem> {
-  const body = await officePost<{ item: DocsItem }>(`${BASE}/import`, { markdown, ...(title ? { title } : {}) });
+export async function importMarkdown(markdown: string, title?: string, folderId?: string): Promise<DocsItem> {
+  const body = await officePost<{ item: DocsItem }>(`${BASE}/import`, {
+    markdown,
+    ...(title ? { title } : {}),
+    ...(folderId ? { folderId } : {}),
+  });
   return body.item;
+}
+
+export async function importDocxFile(
+  dataBase64: string,
+  options: { title?: string; folderId?: string } = {},
+): Promise<{ item: DocsItem; warnings?: string[] }> {
+  return officePost<{ item: DocsItem; warnings?: string[] }>(`${BASE}/import-docx`, {
+    dataBase64,
+    ...(options.title ? { title: options.title } : {}),
+    ...(options.folderId ? { folderId: options.folderId } : {}),
+  });
 }

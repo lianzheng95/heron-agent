@@ -31,6 +31,10 @@
   backdrop-filter: blur(12px);
 }
 
+.office-tabs.is-editor-open {
+  display: none;
+}
+
 .office-tab-list {
   display: flex;
   align-items: center;

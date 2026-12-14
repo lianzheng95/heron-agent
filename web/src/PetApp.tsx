@@ -690,10 +690,12 @@ export default function PetApp() {
           if (parsed.type === "pet_updated") {
             void refreshPet(true);
           } else if (parsed.type === "activity_updated") {
-            const title = String(parsed.data?.title || "一条新的工作足迹");
-            const source = String(parsed.data?.source || "工作区");
-            playReaction("click-star-hop", ["⚡", "✦"], 700);
-            flashBubble(`捕捉到 [${source}]：${title}，已记进你的本地足迹！`, "observing", "记录新足迹", 9500);
+            if (!parsed.data?.coalesced) {
+              const title = String(parsed.data?.title || "一条新的工作足迹");
+              const source = String(parsed.data?.source || "工作区");
+              playReaction("click-star-hop", ["⚡", "✦"], 700);
+              flashBubble(`捕捉到 [${source}]：${title}，已记进你的本地足迹！`, "observing", "记录新足迹", 9500);
+            }
             void refreshPet(false);
           } else if (parsed.type === "task_updated") {
             const status = String(parsed.data?.status || "");

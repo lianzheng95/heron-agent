@@ -121,6 +121,13 @@ export interface ToolbarProps {
   onOpenAi: () => void;
   /** AI 面板是否打开（工具栏高亮）。 */
   aiOpen: boolean;
+  /** v1.0.5：格式刷状态（none=关闭，single=单次，locked=双击锁定连续刷格式）。 */
+  formatPainterMode?: "none" | "single" | "locked";
+  onFormatPainterClick?: () => void;
+  onFormatPainterDoubleClick?: () => void;
+  /** v1.0.5：自动换行与垂直对齐。 */
+  onToggleWrap?: () => void;
+  onValign?: (valign: "top" | "middle" | "bottom") => void;
 }
 
 interface MenuProps {
@@ -265,6 +272,24 @@ export function Toolbar(props: ToolbarProps) {
       <div className="sh-tool-group">
         <ToolButton label="↶" title="撤销 (Ctrl+Z)" disabled={!props.canUndo} onClick={props.onUndo} />
         <ToolButton label="↷" title="重做 (Ctrl+Y)" disabled={!props.canRedo} onClick={props.onRedo} />
+        {props.onFormatPainterClick && (
+          <button
+            type="button"
+            className={`sh-tool-btn ${props.formatPainterMode && props.formatPainterMode !== "none" ? "active" : ""}`}
+            data-testid="sheets-format-painter"
+            title={
+              props.formatPainterMode === "locked"
+                ? "格式刷已锁定（连续点击目标区域套用，点击或按 Esc 退出）"
+                : "格式刷（单击刷一次，双击锁定连续刷格式）"
+            }
+            aria-label="格式刷"
+            aria-pressed={Boolean(props.formatPainterMode && props.formatPainterMode !== "none")}
+            onClick={props.onFormatPainterClick}
+            onDoubleClick={props.onFormatPainterDoubleClick}
+          >
+            🖌{props.formatPainterMode === "locked" ? "🔒" : ""}
+          </button>
+        )}
       </div>
       <span className="sh-tool-sep" aria-hidden />
       <div className="sh-tool-group">
@@ -332,9 +357,81 @@ export function Toolbar(props: ToolbarProps) {
         <ToolButton label="⌫" title="左对齐" active={style?.align === "left"} onClick={() => props.onAlign("left")} />
         <ToolButton label="≡" title="居中对齐" active={style?.align === "center"} onClick={() => props.onAlign("center")} />
         <ToolButton label="⌦" title="右对齐" active={style?.align === "right"} onClick={() => props.onAlign("right")} />
+        {props.onValign && (
+          <MenuButton
+            label={style?.valign === "top" ? "⤒" : style?.valign === "bottom" ? "⤓" : "↕"}
+            title="垂直对齐（顶端 / 居中 / 底端）"
+            testId="sheets-valign"
+          >
+            {(close) => (
+              <>
+                <button
+                  type="button"
+                  className="office-menu-item"
+                  onClick={() => {
+                    props.onValign?.("top");
+                    close();
+                  }}
+                >
+                  ⤒ 顶端对齐
+                </button>
+                <button
+                  type="button"
+                  className="office-menu-item"
+                  onClick={() => {
+                    props.onValign?.("middle");
+                    close();
+                  }}
+                >
+                  ↕ 垂直居中
+                </button>
+                <button
+                  type="button"
+                  className="office-menu-item"
+                  onClick={() => {
+                    props.onValign?.("bottom");
+                    close();
+                  }}
+                >
+                  ⤓ 底端对齐
+                </button>
+              </>
+            )}
+          </MenuButton>
+        )}
+        {props.onToggleWrap && (
+          <ToolButton
+            label="↵"
+            title="自动换行"
+            testId="sheets-wrap"
+            active={Boolean(style?.wrap)}
+            onClick={props.onToggleWrap}
+          />
+        )}
       </div>
       <span className="sh-tool-sep" aria-hidden />
       <div className="sh-tool-group">
+        <ToolButton
+          label="¥"
+          title="货币格式 (¥#,##0.00)"
+          testId="sheets-fmt-currency"
+          active={activeNumberFormat === "currency" || activeNumberFormat === "rmb2"}
+          onClick={() => props.onNumberFormat(activeNumberFormat === "currency" ? "general" : "currency")}
+        />
+        <ToolButton
+          label="%"
+          title="百分比格式 (0.00%)"
+          testId="sheets-fmt-percent"
+          active={activeNumberFormat === "percent" || activeNumberFormat === "percent2"}
+          onClick={() => props.onNumberFormat(activeNumberFormat === "percent" ? "general" : "percent")}
+        />
+        <ToolButton
+          label=","
+          title="千分位格式 (#,##0.00)"
+          testId="sheets-fmt-thousands"
+          active={activeNumberFormat === "thousands2"}
+          onClick={() => props.onNumberFormat(activeNumberFormat === "thousands2" ? "general" : "thousands2")}
+        />
         <label className="sh-format-select" title="数字格式">
           <select
             className="office-select sh-select"
@@ -444,6 +541,17 @@ export function Toolbar(props: ToolbarProps) {
         <MenuButton label="冻结" title="冻结行列" testId="sheets-freeze">
           {(close) => (
             <>
+              <button
+                type="button"
+                className="office-menu-item"
+                data-testid="sheet-freeze-both"
+                onClick={() => {
+                  props.onFreeze(Math.max(1, activeRow), Math.max(1, activeCol));
+                  close();
+                }}
+              >
+                冻结至第 {activeRow} 行第 {activeCol} 列
+              </button>
               <button
                 type="button"
                 className="office-menu-item"

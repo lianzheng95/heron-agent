@@ -583,6 +583,8 @@ export interface Digest {
   monitorCount: number;
   activityCount?: number;
   activities?: ActivityEntry[];
+  allActivities?: ActivityEntry[];
+  activityBreakdown?: ActivityKindCount[];
   items: DigestItem[];
   markdown: string;
 }
@@ -615,6 +617,7 @@ export interface WeeklyReport {
   monitorCount: number;
   activityCount?: number;
   activities?: ActivityEntry[];
+  activityBreakdown?: ActivityKindCount[];
   costUsd?: number;
   groups: Array<{
     monitorId?: string;
@@ -1207,23 +1210,38 @@ export interface ControlPlaneEvent {
 // -------------------------------------------- Personal Activity & Companion Pet
 
 export type ActivityKind =
+  | "office_doc"
+  | "office_sheet"
+  | "office_slide"
+  | "workbench"
+  | "automation"
+  | "bookmark"
+  | "memory"
+  | "plugin"
   | "feishu_doc"
   | "feishu_chat"
   | "workspace_fs"
   | "git_commit"
   | "task_done"
+  | "chat_note"
   | "manual_note";
+
+export interface ActivityKindCount {
+  kind: ActivityKind;
+  label: string;
+  count: number;
+}
 
 export interface ActivityEntry {
   id: string;
   kind: ActivityKind;
   source: string;
   title: string;
-  summary: string;
+  summary?: string;
   targetRef?: string;
   url?: string;
   occurredAt: string;
-  createdAt: string;
+  createdAt?: string;
   metadata?: Record<string, unknown>;
 }
 

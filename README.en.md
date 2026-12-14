@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.4-0f766e?style=flat-square" alt="v1.0.4" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.5-0f766e?style=flat-square" alt="v1.0.5" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## What is Heron
 
-**Current version v1.0.4** (v1.0.0 was the first stable release).
+**Current version v1.0.5** (v1.0.0 was the first stable release).
 
 Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
@@ -46,7 +46,7 @@ Heron is an always-on personal AI agent that runs on your own computer. It watch
 - **Multi-model routing, per-node binding & forks**: configure one API key per provider to unlock all of its models; configure distinct **default orchestrator** and **default worker** models, switch models per session or message node, and fork any conversation from any message.
 - **Provenance**: every task, result, briefing and memory carries source tags and can be traced back in the UI.
 
-### Sources and tools (59 plugins · 218 tools)
+### Sources and tools (59 plugins · 219 tools)
 
 | Category | Coverage |
 |---|---|
@@ -67,17 +67,18 @@ Finance, consulting, accounting, marketing, design, e-commerce, teaching, health
 
 ### Online docs / sheets / slides
 
-A built-in office suite comparable to Feishu Docs, Sheets and Slides, exposed to the agent through **107 tools**.
+A built-in office suite engineered for full Feishu / Lark Docs, Sheets and Slides parity — unified by an immersive single-header editor shell and a nested Cloud Drive folder tree, and exposed to the agent through **107 tools**.
 
-- **Docs**: block editing, rich text, comments, outline, version history, Markdown / Word export.
-- **Sheets**: multiple sheets, 80 functions, formula shifting, conditional formatting, validation, charts, Excel / CSV import and export.
-- **Slides**: 8 layouts, 6 themes, element animation, presentation mode, PPTX import and export.
+- **Docs**: block editing, floating selection bubble toolbar, per-span font sizes, categorised `/` slash menu, offline Mermaid diagrams (flowcharts, sequence, state & mindmaps), 14-tone callouts, quoted selection comments, outline, version history, Word / Markdown import & export.
+- **Sheets**: multi-sheet tabs with tab colours & drag reorder, **116 functions** with live formula autocomplete & parameter signature hints, point-and-click cell references with coloured overlays & `F4` `$` cycling, format painter, conditional formatting, capsule validation pills, pivot tables, charts, 10 formula-backed templates, Excel / CSV import & export.
+- **Slides**: 8 layouts, 6 themes, double-click inline shape text, rubber-band marquee & multi-selection quick bar, canvas zoom & clipboard/drag-and-drop image upload, element animations & live slide transitions, presenter mode with `G` slide grid overview & `W` pen annotations, PPTX import & export.
 
 ### Memory and briefings
 
 - **4-layer Memory RSI**: working context → episodic memory → semantic memory → core profile, with dedupe, corrections and forgetting-curve weights.
+- **Internal app activity perception**: user actions across Online Docs/Sheets/Slides, Workbenches, Automations, Bookmarks, Profile and Plugins are recorded with 30-minute rolling session coalescing (excluding automated agent tool calls) and surfaced to chat, background workers (`list_activities`) and Memory RSI.
 - **Editable profile**: `memory/USER.md` is your own file — inspect, edit or roll back at any time.
-- **Daily / weekly briefings** summarise output and spend, exportable as Markdown.
+- **Daily / weekly briefings** summarise monitor output, internal app footprints and spend with category filters, one-click in-app deep links and Markdown export.
 
 ### Desktop pet
 
@@ -176,14 +177,15 @@ npm run check:secrets   # scan git-tracked files for secrets
 
 | Document | Contents |
 |---|---|
+| [v1.0.5 release notes](docs/releases/v1.0.5.md) | Full Feishu-parity Office Suite upgrade & internal app activity perception for briefings |
 | [v1.0.4 release notes](docs/releases/v1.0.4.md) | 48px title bar & shell rework, onboarding, task/chat UX, single-column settings & dual model routing |
 | [v1.0.3 release notes](docs/releases/v1.0.3.md) | Transparent colour icon, workspace picker rework |
 | [v1.0.2 release notes](docs/releases/v1.0.2.md) | Icon, faster updates, shell/visual polish, model fix |
 | [v1.0.1 release notes](docs/releases/v1.0.1.md) | UX fixes, briefing rebuild and pet animations 50/50 |
 | [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
-| [Changelog](docs/CHANGELOG.md) | 1.0.4 – 1.0.0 and historical changes |
+| [Changelog](docs/CHANGELOG.md) | 1.0.5 – 1.0.0 and historical changes |
 | [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
-| [Sources](docs/sources.md) | 59 plugins and 218 tools |
+| [Sources](docs/sources.md) | 59 plugins and 219 tools |
 | [Plugin SDK](docs/plugins.md) | Writing your own plugin |
 | [Workbenches](docs/workbench.md) | 34 scenarios, skills and artifacts |
 | [Office suite](docs/office-suite/ARCHITECTURE.md) | Docs / sheets / slides architecture and API |

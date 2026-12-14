@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { upgradeSqlite, type SqliteUpgradeResult } from "./sqlite-upgrade.js";
 
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS activity_logs (
 );
 
 CREATE INDEX IF NOT EXISTS activity_logs_occurred ON activity_logs (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS activity_logs_kind_target ON activity_logs (kind, target_ref, occurred_at DESC);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id             TEXT PRIMARY KEY,
@@ -758,6 +759,7 @@ export class Db {
           metadata_json TEXT
         );
         CREATE INDEX IF NOT EXISTS activity_logs_occurred ON activity_logs (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS activity_logs_kind_target ON activity_logs (kind, target_ref, occurred_at DESC);
       `);
     }
     if (version < 21) {
@@ -769,6 +771,11 @@ export class Db {
       this.addColumnIfMissing("chat_sessions", "forked_at", "TEXT");
       this.handle.exec(
         "CREATE INDEX IF NOT EXISTS chat_sessions_parent ON chat_sessions (parent_session_id, created_at DESC)",
+      );
+    }
+    if (version < 22) {
+      this.handle.exec(
+        "CREATE INDEX IF NOT EXISTS activity_logs_kind_target ON activity_logs (kind, target_ref, occurred_at DESC)",
       );
     }
     // Additive, backward-compatible column for full historical task config snapshots (v1.0.4).

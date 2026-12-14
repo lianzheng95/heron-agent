@@ -3,6 +3,7 @@ import type { Store } from "../store.js";
 import type { Runtime } from "../runtime.js";
 import type { MonitorOutput, ScheduleFrequency } from "../types.js";
 import { appendHistoryJournal } from "../memory.js";
+import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { validateWorkspaceDir } from "../workspace.js";
 
 export interface AutomationRouteDeps {
@@ -80,6 +81,19 @@ export function registerAutomationRoutes(
         }
         const linkedChat = store.ensureAutomationChatSession(schedule.id, { backfill: false });
         const item = store.listAutomations().find((a) => a.id === schedule.id);
+        emitActivityEvent(
+          runtime.events,
+          recordActivity(store, {
+            kind: "automation",
+            source: "定时任务",
+            title: `创建定时任务「${schedule.name || schedule.instruction.slice(0, 40)}」`,
+            summary: `执行时间：${schedule.timeOfDay}（${schedule.frequency}）`,
+            targetRef: `schedule:${schedule.id}`,
+            url: `#/automation/${encodeURIComponent(schedule.id)}`,
+            dedupeKey: `auto_create:${schedule.id}`,
+            metadata: { actor: "user", kind: "schedule", id: schedule.id },
+          }),
+        );
         runtime.events.emit("automation_updated", { id: schedule.id, kind: "schedule" });
         res.json({ ok: true, automation: item, schedule: store.getSchedule(schedule.id) ?? schedule, chatSession: linkedChat });
       } catch (error) {
@@ -135,6 +149,19 @@ export function registerAutomationRoutes(
     const linkedChat = store.ensureAutomationChatSession(monitor.id, { backfill: false });
     if (monitor.enabled) runtime.wake(sourceIds);
     const item = store.listAutomations().find((a) => a.id === monitor.id);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "持续盯盘",
+        title: `创建盯盘任务「${monitor.name}」`,
+        summary: monitor.intent.replace(/\s+/g, " ").slice(0, 160),
+        targetRef: `monitor:${monitor.id}`,
+        url: `#/automation/${encodeURIComponent(monitor.id)}`,
+        dedupeKey: `auto_create:${monitor.id}`,
+        metadata: { actor: "user", kind: "monitor", id: monitor.id },
+      }),
+    );
     runtime.events.emit("automation_updated", { id: monitor.id, kind: "event" });
     res.json({ ok: true, automation: item, monitor: store.getMonitor(monitor.id) ?? monitor, chatSession: linkedChat });
   });
@@ -187,6 +214,23 @@ export function registerAutomationRoutes(
           if (JSON.stringify(nextSnap) !== beforeSnap) {
             store.recordConfigSnapshot(updated.id, updated.instruction, "manual", nextSnap);
           }
+          emitActivityEvent(
+            runtime.events,
+            recordActivity(store, {
+              kind: "automation",
+              source: "定时任务",
+              title:
+                typeof body.enabled === "boolean" && Object.keys(body).length === 1
+                  ? `${updated.enabled ? "启动" : "暂停"}定时任务「${updated.name || updated.instruction.slice(0, 32)}」`
+                  : `更新定时任务「${updated.name || updated.instruction.slice(0, 32)}」`,
+              summary: `执行时间：${updated.timeOfDay} · 状态：${updated.enabled ? "进行中" : "已停止"}`,
+              targetRef: `schedule:${updated.id}`,
+              url: `#/automation/${encodeURIComponent(updated.id)}`,
+              dedupeKey: `auto_edit:${updated.id}`,
+              coalesceWindowMs: 15 * 60_000,
+              metadata: { actor: "user", kind: "schedule", id: updated.id, enabled: updated.enabled },
+            }),
+          );
         }
         const item = store.listAutomations().find((a) => a.id === id);
         res.json({ ok: true, automation: item, schedule: updated });
@@ -237,6 +281,23 @@ export function registerAutomationRoutes(
       if (JSON.stringify(nextSnap) !== beforeSnap) {
         store.recordConfigSnapshot(updated.id, updated.intent, "manual", nextSnap);
       }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "持续盯盘",
+          title:
+            typeof body.enabled === "boolean" && Object.keys(body).length === 1
+              ? `${updated.enabled ? "启动" : "暂停"}盯盘任务「${updated.name}」`
+              : `更新盯盘任务「${updated.name}」`,
+          summary: `状态：${updated.enabled ? "进行中" : "已停止"} · ${updated.intent.replace(/\s+/g, " ").slice(0, 120)}`,
+          targetRef: `monitor:${updated.id}`,
+          url: `#/automation/${encodeURIComponent(updated.id)}`,
+          dedupeKey: `auto_edit:${updated.id}`,
+          coalesceWindowMs: 15 * 60_000,
+          metadata: { actor: "user", kind: "monitor", id: updated.id, enabled: updated.enabled },
+        }),
+      );
     }
     if (updated?.enabled) runtime.wake(updated.sourceIds);
     const item = store.listAutomations().find((a) => a.id === id);
@@ -345,6 +406,19 @@ export function registerAutomationRoutes(
         } catch {
           // non-fatal
         }
+        emitActivityEvent(
+          runtime.events,
+          recordActivity(store, {
+            kind: "automation",
+            source: "定时任务",
+            title: `克隆定时任务「${cloned.name || nextName}」`,
+            summary: `默认处于已暂停状态，可调整参数后启用`,
+            targetRef: `schedule:${cloned.id}`,
+            url: `#/automation/${encodeURIComponent(cloned.id)}`,
+            dedupeKey: `auto_clone:${cloned.id}`,
+            metadata: { actor: "user", kind: "schedule", id: cloned.id, clonedFrom: schedule.id },
+          }),
+        );
         runtime.events.emit("automation_updated", { id: cloned.id, kind: "schedule" });
         res.json({ ok: true, id: cloned.id, kind: "schedule", schedule: cloned });
       } catch (error) {
@@ -389,6 +463,19 @@ export function registerAutomationRoutes(
       } catch {
         // non-fatal
       }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "持续盯盘",
+          title: `克隆盯盘任务「${cloned.name}」`,
+          summary: `默认处于已暂停状态，可调整参数后启用`,
+          targetRef: `monitor:${cloned.id}`,
+          url: `#/automation/${encodeURIComponent(cloned.id)}`,
+          dedupeKey: `auto_clone:${cloned.id}`,
+          metadata: { actor: "user", kind: "monitor", id: cloned.id, clonedFrom: monitor.id },
+        }),
+      );
       runtime.events.emit("automation_updated", { id: cloned.id, kind: "event" });
       res.json({ ok: true, id: cloned.id, kind: "monitor", monitor: cloned });
     } catch (error) {

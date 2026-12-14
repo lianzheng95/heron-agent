@@ -482,8 +482,37 @@ export interface TableCellStyle {
   align?: Align;
 }
 
-export type CalloutTone = "blue" | "green" | "yellow" | "red" | "purple" | "gray";
-const CALLOUT_TONES: readonly CalloutTone[] = ["blue", "green", "yellow", "red", "purple", "gray"];
+export type CalloutTone =
+  | "blue"
+  | "green"
+  | "yellow"
+  | "red"
+  | "purple"
+  | "gray"
+  | "cyan"
+  | "teal"
+  | "lime"
+  | "orange"
+  | "pink"
+  | "indigo"
+  | "brown"
+  | "slate";
+export const CALLOUT_TONES: readonly CalloutTone[] = [
+  "blue",
+  "green",
+  "yellow",
+  "red",
+  "purple",
+  "gray",
+  "cyan",
+  "teal",
+  "lime",
+  "orange",
+  "pink",
+  "indigo",
+  "brown",
+  "slate",
+];
 
 /** 图片对齐（Batch 2：只允许 left / center / right，justify 不适用于图片）。 */
 export type ImageAlign = "left" | "center" | "right";
@@ -1568,6 +1597,8 @@ export interface InlineSpan {
   highlight?: boolean;
   color?: string;
   bg?: string;
+  /** 行内字号（px，12–32 整数，v1.0.5 对标飞书字号选择器）。 */
+  fontSize?: number;
   link?: string;
   /**
    * 行内公式（Batch 2）：LaTeX 源码（≤2000）。与 `text` 互斥——
@@ -1808,6 +1839,18 @@ const SAFE_COLOR_NAMES = new Set([
   "pink",
   "brown",
 ]);
+
+export const MIN_SPAN_FONT_SIZE = 12;
+export const MAX_SPAN_FONT_SIZE = 32;
+
+/** 行内字号规范化：只接受 12–32 的整数像素值；缺省 / 越界返回 undefined。 */
+export function sanitizeFontSize(value: unknown): number | undefined {
+  const numeric = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (typeof numeric !== "number" || !Number.isFinite(numeric)) return undefined;
+  const px = Math.round(numeric);
+  if (px < MIN_SPAN_FONT_SIZE || px > MAX_SPAN_FONT_SIZE) return undefined;
+  return px;
+}
 
 /** 颜色只接受 CSS 安全子集，避免 `url()`/`expression()` 之类注入到 HTML 导出。 */
 export function sanitizeColor(value: unknown): string | undefined {
@@ -2180,6 +2223,8 @@ function normalizeSpan(raw: unknown): InlineSpan | undefined {
   if (color) span.color = color;
   const bg = sanitizeColor(value.bg);
   if (bg) span.bg = bg;
+  const fontSize = sanitizeFontSize(value.fontSize);
+  if (fontSize) span.fontSize = fontSize;
   const link = sanitizeLink(value.link);
   if (link) span.link = link;
   return span;

@@ -362,16 +362,21 @@ export interface ListDecksOptions {
   trashed?: boolean;
   folderId?: string;
   starred?: boolean;
+  query?: string;
   limit?: number;
 }
 
 export function listDecks(db: OfficeDb, options: ListDecksOptions = {}): OfficeItemSummary[] {
   const limit = intValue(options.limit, LIST_LIMIT, 1, LIST_LIMIT);
-  const rows = db.all<DeckRow>(
+  const needle = cleanText(options.query, 200);
+  let rows = db.all<DeckRow>(
     `SELECT ${ROW_COLUMNS} FROM office_slides WHERE trashed = ? ORDER BY starred DESC, updated_at DESC LIMIT ?`,
     options.trashed ? 1 : 0,
     limit,
   );
+  if (needle) {
+    rows = rows.filter((row) => textMatches(row.title, needle) || textMatches(row.text_content, needle));
+  }
   let items = rows.map(rowSummary);
   if (options.folderId) items = items.filter((item) => item.folderId === options.folderId);
   if (options.starred) items = items.filter((item) => item.starred);

@@ -26,7 +26,21 @@ export type BlockType =
   | "quote_container";
 
 export type Align = "left" | "center" | "right" | "justify";
-export type CalloutTone = "blue" | "green" | "yellow" | "red" | "purple" | "gray";
+export type CalloutTone =
+  | "blue"
+  | "green"
+  | "yellow"
+  | "red"
+  | "purple"
+  | "gray"
+  | "cyan"
+  | "teal"
+  | "lime"
+  | "orange"
+  | "pink"
+  | "indigo"
+  | "brown"
+  | "slate";
 /** 内嵌块类型（与服务端 EmbedKind 一致）。 */
 export type EmbedKind = "video" | "web";
 /** 多段落引用容器样式（Batch 16，与服务端 QuoteContainerStyle 一致）。 */
@@ -283,6 +297,8 @@ export interface InlineSpan {
   highlight?: boolean;
   color?: string;
   bg?: string;
+  /** 行内字号（px，12–32 整数，对标飞书字号选择器）。 */
+  fontSize?: number;
   link?: string;
   /** 行内公式 LaTeX（与 text 互斥，text 恒为空串；Batch 2）。 */
   equation?: string;

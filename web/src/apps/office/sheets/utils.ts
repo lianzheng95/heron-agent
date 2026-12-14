@@ -608,30 +608,179 @@ export function selectionArea(selection: Selection): number {
   return (rect.endRow - rect.startRow + 1) * (rect.endCol - rect.startCol + 1);
 }
 
-/** 选中区域的数值统计（服务端计算值优先）。 */
+/** 选中区域的数值统计（服务端计算值优先；超大选区自动走稀疏单元格扫描避免卡顿）。 */
 export function selectionStats(
   sheet: SheetTab,
   computed: Record<string, ComputedCellValue>,
   selection: Selection,
-): { count: number; sum: number; average: number; numericCount: number } {
+): { count: number; sum: number; average: number; numericCount: number; min: number | null; max: number | null } {
   const rect = selectionRect(selection);
   let total = 0;
   let numericCount = 0;
   let count = 0;
-  for (let row = rect.startRow; row <= rect.endRow; row += 1) {
-    for (let col = rect.startCol; col <= rect.endCol; col += 1) {
-      const ref = cellKey(row, col);
-      const computedValue = computed[ref];
-      const value = computedValue?.value ?? sheet.cells[ref]?.input;
-      if (value === null || value === undefined || value === "") continue;
-      count += 1;
-      if (typeof value === "number") {
-        numericCount += 1;
-        total += value;
+  let min: number | null = null;
+  let max: number | null = null;
+  const accumulate = (value: unknown) => {
+    if (value === null || value === undefined || value === "") return;
+    count += 1;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      numericCount += 1;
+      total += value;
+      if (min === null || value < min) min = value;
+      if (max === null || value > max) max = value;
+    }
+  };
+  const area = (rect.endRow - rect.startRow + 1) * (rect.endCol - rect.startCol + 1);
+  if (area > 10_000) {
+    const visited = new Set<string>();
+    for (const [ref, entry] of Object.entries(computed)) {
+      const parsed = parseCellRef(ref);
+      if (!parsed) continue;
+      if (parsed.row < rect.startRow || parsed.row > rect.endRow || parsed.col < rect.startCol || parsed.col > rect.endCol) continue;
+      visited.add(ref);
+      accumulate(entry?.value ?? sheet.cells[ref]?.input);
+    }
+    for (const [ref, cell] of Object.entries(sheet.cells)) {
+      if (visited.has(ref)) continue;
+      const parsed = parseCellRef(ref);
+      if (!parsed) continue;
+      if (parsed.row < rect.startRow || parsed.row > rect.endRow || parsed.col < rect.startCol || parsed.col > rect.endCol) continue;
+      accumulate(cell?.input);
+    }
+  } else {
+    for (let row = rect.startRow; row <= rect.endRow; row += 1) {
+      for (let col = rect.startCol; col <= rect.endCol; col += 1) {
+        const ref = cellKey(row, col);
+        accumulate(computed[ref]?.value ?? sheet.cells[ref]?.input);
       }
     }
   }
-  return { count, sum: total, average: numericCount ? total / numericCount : 0, numericCount };
+  return { count, sum: total, average: numericCount ? total / numericCount : 0, numericCount, min, max };
+}
+
+/** 中英文混合显示宽度估算（双击列头自适应列宽用）。 */
+export function measureTextDisplayWidth(text: string, fontSize = 12.5, bold = false): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    const isWide =
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe10 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6) ||
+      code > 0x1f000;
+    width += isWide ? fontSize * 1.08 : fontSize * 0.62;
+  }
+  return bold ? width * 1.08 : width;
+}
+
+/** 沿指定方向单步跳过隐藏行/列（全部隐藏时停留在原位）。 */
+export function stepVisibleIndex(
+  current: number,
+  delta: -1 | 1,
+  count: number,
+  hidden?: Set<number> | null,
+): number {
+  let cursor = current + delta;
+  while (cursor >= 0 && cursor < count) {
+    if (!hidden?.has(cursor)) return cursor;
+    cursor += delta;
+  }
+  return clamp(current, 0, Math.max(0, count - 1));
+}
+
+function cellHasContentForJump(
+  sheet: SheetTab,
+  computed: Record<string, ComputedCellValue>,
+  row: number,
+  col: number,
+): boolean {
+  const ref = cellKey(row, col);
+  const comp = computed[ref];
+  if (comp && comp.value !== null && comp.value !== undefined && comp.value !== "") return true;
+  const input = sheet.cells[ref]?.input;
+  return input !== null && input !== undefined && input !== "";
+}
+
+/**
+ * 飞书 / Excel `Ctrl+方向键` 数据边缘跳转：
+ * - 当前格与相邻可见格都非空 → 跳到本段连续非空区域的最后一个非空可见格；
+ * - 否则 → 跨过空白区跳到下一个非空可见格（若到底仍为空则停在最后一个可见格）。
+ */
+export function jumpToDataEdge(
+  sheet: SheetTab,
+  computed: Record<string, ComputedCellValue>,
+  row: number,
+  col: number,
+  dRow: -1 | 0 | 1,
+  dCol: -1 | 0 | 1,
+  hiddenRows?: Set<number> | null,
+  hiddenCols?: Set<number> | null,
+): { row: number; col: number } {
+  const nextVisible = (r: number, c: number): { row: number; col: number } | null => {
+    let nr = r + dRow;
+    let nc = c + dCol;
+    while (nr >= 0 && nr < sheet.rowCount && nc >= 0 && nc < sheet.colCount) {
+      if (!hiddenRows?.has(nr) && !hiddenCols?.has(nc)) return { row: nr, col: nc };
+      nr += dRow;
+      nc += dCol;
+    }
+    return null;
+  };
+
+  const first = nextVisible(row, col);
+  if (!first) return { row, col };
+  const currentFilled = cellHasContentForJump(sheet, computed, row, col);
+  const firstFilled = cellHasContentForJump(sheet, computed, first.row, first.col);
+
+  if (currentFilled && firstFilled) {
+    let last = first;
+    let probe = nextVisible(last.row, last.col);
+    while (probe && cellHasContentForJump(sheet, computed, probe.row, probe.col)) {
+      last = probe;
+      probe = nextVisible(last.row, last.col);
+    }
+    return last;
+  }
+
+  let cursor = first;
+  while (true) {
+    if (cellHasContentForJump(sheet, computed, cursor.row, cursor.col)) return cursor;
+    const next = nextVisible(cursor.row, cursor.col);
+    if (!next) return cursor;
+    cursor = next;
+  }
+}
+
+const VALIDATION_PILL_PALETTE: ReadonlyArray<{ bg: string; color: string; border: string }> = [
+  { bg: "rgba(51, 112, 255, 0.12)", color: "#1d4ed8", border: "rgba(51, 112, 255, 0.28)" },
+  { bg: "rgba(0, 180, 42, 0.12)", color: "#15803d", border: "rgba(0, 180, 42, 0.28)" },
+  { bg: "rgba(255, 125, 0, 0.14)", color: "#c2410c", border: "rgba(255, 125, 0, 0.30)" },
+  { bg: "rgba(114, 46, 209, 0.12)", color: "#6d28d9", border: "rgba(114, 46, 209, 0.28)" },
+  { bg: "rgba(245, 63, 63, 0.12)", color: "#b91c1c", border: "rgba(245, 63, 63, 0.28)" },
+  { bg: "rgba(15, 198, 194, 0.13)", color: "#0f766e", border: "rgba(15, 198, 194, 0.30)" },
+  { bg: "rgba(235, 47, 150, 0.12)", color: "#be185d", border: "rgba(235, 47, 150, 0.28)" },
+  { bg: "rgba(100, 106, 115, 0.14)", color: "#374151", border: "rgba(100, 106, 115, 0.28)" },
+];
+
+/** 飞书电子表格下拉选项彩色胶囊配色（按选项在列表中的位置稳定映射，常见状态词自动语义着色）。 */
+export function validationOptionPillTone(
+  value: string,
+  options: readonly string[],
+): { bg: string; color: string; border: string } {
+  const trimmed = value.trim();
+  if (/^(高|紧急|阻塞|失败|驳回|超支|风险|P0)$/i.test(trimmed)) return VALIDATION_PILL_PALETTE[4]!;
+  if (/^(中|进行中|待审|审核中|预警|P1)$/i.test(trimmed)) return VALIDATION_PILL_PALETTE[2]!;
+  if (/^(已完成|完成|通过|正常|已签约|在库|出勤|达标|是)$/i.test(trimmed)) return VALIDATION_PILL_PALETTE[1]!;
+  if (/^(待开始|未开始|草稿|暂停|归档|低|否|P3)$/i.test(trimmed)) return VALIDATION_PILL_PALETTE[7]!;
+  const idx = options.indexOf(value);
+  if (idx >= 0) return VALIDATION_PILL_PALETTE[idx % VALIDATION_PILL_PALETTE.length]!;
+  let hash = 0;
+  for (let i = 0; i < trimmed.length; i += 1) hash = (hash * 31 + trimmed.charCodeAt(i)) >>> 0;
+  return VALIDATION_PILL_PALETTE[hash % VALIDATION_PILL_PALETTE.length]!;
 }
 
 // ----------------------------------------------------------------- charts

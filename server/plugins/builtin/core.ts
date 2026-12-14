@@ -1,3 +1,9 @@
+import {
+  activityKindLabel,
+  listActivities,
+  summarizeActivitiesByKind,
+  type ActivityKind,
+} from "../../activity-journal.js";
 import type { PluginManifest } from "../types.js";
 
 /**
@@ -90,6 +96,71 @@ export const corePlugin: PluginManifest = {
         additionalProperties: false,
       },
     },
+    {
+      name: "list_activities",
+      label: "查询用户工作足迹",
+      description:
+        "Query the user's recorded operations across Heron internal apps (online docs, sheets, slides, workbenches, automations, bookmarks, memory) as well as Feishu, local workspaces, and Git commits. Ideal for daily/weekly reports and continuing recent user edits.",
+      risk: "read",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "Optional local date YYYY-MM-DD" },
+          days: { type: "number", description: "Recent N days when date is omitted (default 1, max 90)" },
+          kind: {
+            type: "string",
+            description:
+              "Optional filter: office_doc, office_sheet, office_slide, workbench, automation, bookmark, memory, plugin, feishu_doc, feishu_chat, workspace_fs, git_commit, task_done, chat_note",
+          },
+          limit: { type: "number", description: "Max entries to return (default 40, max 150)" },
+        },
+        additionalProperties: false,
+      },
+      execute(context, args) {
+        const rawDate = typeof args.date === "string" ? args.date.trim() : "";
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+        const rawDays = Number(args.days);
+        const days = date ? undefined : Number.isFinite(rawDays) && rawDays > 0 ? Math.min(90, Math.round(rawDays)) : 1;
+        const rawKind = typeof args.kind === "string" && args.kind.trim() ? (args.kind.trim() as ActivityKind) : undefined;
+        const rawLimit = Number(args.limit);
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(150, Math.round(rawLimit)) : 40;
+
+        const entries = listActivities(context.store, {
+          date,
+          days,
+          kind: rawKind,
+          limit,
+        });
+        const scopeLabel = date ? `日期 ${date}` : `最近 ${days ?? 1} 天`;
+        if (!entries.length) {
+          return {
+            content: [{ type: "text", text: `${scopeLabel}${rawKind ? `（类型：${rawKind}）` : ""}暂无记录在案的用户活动足迹。` }],
+          };
+        }
+        const breakdown = summarizeActivitiesByKind(entries)
+          .map((item) => `${item.label} ${item.count} 条`)
+          .join(" · ");
+        const lines: string[] = [
+          `【Heron 用户操作与工作足迹 · ${scopeLabel}】共 ${entries.length} 条（${breakdown}）`,
+          "",
+        ];
+        for (const entry of entries) {
+          const ts = new Date(entry.occurredAt).toLocaleString("zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          });
+          const summary = entry.summary ? ` — ${entry.summary}` : "";
+          const ref = entry.targetRef ? ` (ref: ${entry.targetRef})` : "";
+          const url = entry.url ? ` [${entry.url}]` : "";
+          lines.push(`- [${ts}] [${activityKindLabel(entry.kind)} · ${entry.source}] ${entry.title}${summary}${ref}${url}`);
+        }
+        return { content: [{ type: "text", text: lines.join("\n") }] };
+      },
+    },
   ],
-  chatHint: "可读写长期记忆，并直接列出、读取、写入当前工作区目录内的文本与代码文件。",
+  chatHint:
+    "可读写长期记忆，直接列出/读取/写入工作区文件，并通过 list_activities 查询用户在在线文档/表格/演示、工作台、任务及工作区的操作足迹（支撑日报周报与上下文续写）。",
 };

@@ -14,6 +14,7 @@ import {
   type MemoryStatus,
   type RecalledMemory,
 } from "../memory-rsi.js";
+import { recordActivity } from "../activity-journal.js";
 import {
   PROFILE_DIMENSIONS,
   appendProfileEntry,
@@ -36,6 +37,7 @@ const VALID_MEMORY_SOURCE_KINDS = new Set([
   "chat_conclusion",
   "task_result",
   "bookmark",
+  "artifact_saved",
   "consolidation",
   "profile_sync",
 ]);
@@ -73,6 +75,17 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
+      recordActivity(store, {
+        kind: "memory",
+        source: "用户画像",
+        title: `新增画像条目（${dimension}）`,
+        summary: content.replace(/\s+/g, " ").slice(0, 140),
+        targetRef: "profile:USER.md",
+        url: "#/settings",
+        dedupeKey: "profile_edit:USER.md",
+        coalesceWindowMs: 20 * 60_000,
+        metadata: { actor: "user", dimension },
+      });
       res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
     } catch (error) {
       fail(res, 400, "memory_append_failed", error instanceof Error ? error.message : String(error));
@@ -161,6 +174,17 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
+      recordActivity(store, {
+        kind: "memory",
+        source: "用户画像",
+        title: "编辑并保存长期用户画像（USER.md）",
+        summary: `当前共维护 ${after.length} 条个人画像与偏好记录。`,
+        targetRef: "profile:USER.md",
+        url: "#/settings",
+        dedupeKey: "profile_edit:USER.md",
+        coalesceWindowMs: 20 * 60_000,
+        metadata: { actor: "user", entryCount: after.length },
+      });
       res.json({ ok: true, entries: after });
     } catch (error) {
       fail(res, 400, "memory_write_failed", error instanceof Error ? error.message : String(error));

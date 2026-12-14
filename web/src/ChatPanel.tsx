@@ -53,7 +53,7 @@ export interface HomeContext {
   activeMonitors: number;
   sources: number;
   profileHints?: Array<{ dimension: string; text: string }>;
-  recentActivities?: Array<{ kind: string; title: string }>;
+  recentActivities?: Array<{ kind: string; title: string; source?: string; url?: string; summary?: string }>;
   monitors?: Monitor[];
   schedules?: Schedule[];
   workbenches?: WorkbenchSummary[];
@@ -157,7 +157,22 @@ export function buildPersonalizedHomeTips(home: HomeContext): string[] {
     pushTip(`查看已暂停任务「${label}」，评估调整条件后是否重新开启`);
   }
 
-  // 3. Historical user operations (prior conversations, workbenches, custom workspace, journal)
+  // 3. Historical user operations (Heron Office docs/sheets/slides, workbenches, prior conversations, workspace, journal)
+  const officeActivity = (home.recentActivities ?? []).find((a) =>
+    a.kind === "office_doc" || a.kind === "office_sheet" || a.kind === "office_slide",
+  );
+  if (tips.length < 4 && officeActivity) {
+    const quoted = /《([^》]+)》/.exec(officeActivity.title)?.[1] ?? officeActivity.title.slice(0, 16);
+    const shortName = quoted.length > 15 ? `${quoted.slice(0, 15)}…` : quoted;
+    if (officeActivity.kind === "office_doc") {
+      pushTip(`继续完善我刚编辑的在线文档《${shortName}》，审阅结构并补充行动要点`);
+    } else if (officeActivity.kind === "office_sheet") {
+      pushTip(`分析我最近更新的在线表格《${shortName}》，提炼关键指标与异常变化`);
+    } else {
+      pushTip(`围绕我刚编辑的在线演示《${shortName}》，润色各页核心观点与演讲备注`);
+    }
+  }
+
   const priorUserChats = (home.chatSessions ?? []).filter(
     (s) =>
       !s.automationId &&
@@ -181,6 +196,10 @@ export function buildPersonalizedHomeTips(home: HomeContext): string[] {
   const defaultBase = basenameOfPath(home.defaultWorkspace || "");
   if (tips.length < 4 && wsBase && wsBase !== "workspace" && wsBase !== defaultBase) {
     pushTip(`梳理当前工作目录「${wsBase}」中的文件结构与待处理事项`);
+  }
+
+  if (tips.length < 4 && (home.recentActivities ?? []).length >= 2) {
+    pushTip("结合我今天在 Heron 应用与工作区的操作记录，整理一份今日工作进展摘要");
   }
 
   const recentActs = (home.recentActivities ?? []).map((a) => `${a.kind} ${a.title}`).join(" ");

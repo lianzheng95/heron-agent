@@ -1,7 +1,14 @@
 import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
-import { activityKindLabel, journalFileForDate, listActivities, type ActivityEntry } from "./activity-journal.js";
+import {
+  activityKindLabel,
+  journalFileForDate,
+  listActivities,
+  summarizeActivitiesByKind,
+  type ActivityEntry,
+  type ActivityKindCount,
+} from "./activity-journal.js";
 
 /**
  * A digest is a *briefing*, not a full-text dump: it keeps the numbers, the few
@@ -121,6 +128,8 @@ export interface Digest {
   journalPath: string;
   items: DigestItem[];
   activities: ActivityEntry[];
+  allActivities?: ActivityEntry[];
+  activityBreakdown?: ActivityKindCount[];
   /** One dense data sentence: counts, rate, task count, bookmarks, footprint. */
   summaryLine: string;
   completionRate: number;
@@ -461,6 +470,7 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
 
   const allActivities = listActivities(store, { date, limit: 300 });
   const activities = allActivities.slice(0, 8);
+  const activityBreakdown = summarizeActivitiesByKind(allActivities);
   const journalPath = journalFileForDate(store, date);
 
   const highlightInputs: HighlightInput[] = items.map((item) => ({
@@ -566,6 +576,9 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
 
   if (activities.length) {
     lines.push(`## 个人工作足迹（共 ${allActivities.length} 条，显示 ${activities.length} 条）`, "");
+    if (activityBreakdown.length > 0) {
+      lines.push(`分类分布：${activityBreakdown.map((item) => `${item.label} ${item.count}`).join(" · ")}`, "");
+    }
     for (const activity of activities) {
       const tail = activity.summary ? ` — ${oneSentence(activity.summary, 60)}` : "";
       lines.push(
@@ -599,6 +612,8 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
     journalPath,
     items,
     activities,
+    allActivities: allActivities.slice(0, 80),
+    activityBreakdown,
     summaryLine,
     completionRate,
     comparison,

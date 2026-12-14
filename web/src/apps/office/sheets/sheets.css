@@ -423,8 +423,18 @@
   user-select: none;
 }
 
+.sh-formula-input-wrap {
+  flex: 1 1 auto;
+  height: 100%;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .sh-formula-input {
   flex: 1 1 auto;
+  width: 100%;
   height: 100%;
   min-width: 0;
   padding: 0 12px;
@@ -557,7 +567,7 @@
   overflow: hidden;
   z-index: 3;
   background: var(--surface-2);
-  border-right: 1px solid var(--line-strong);
+  border-right: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
 }
 
 .sh-col-resize {
@@ -631,7 +641,7 @@
   overflow: hidden;
   z-index: 3;
   background: var(--surface-2);
-  border-bottom: 1px solid var(--line-strong);
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
 }
 
 .sh-row-resize {
@@ -736,21 +746,21 @@
 .sh-frozen-top {
   top: 0;
   right: 0;
-  border-bottom: 1px solid var(--line-strong);
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
 }
 
 .sh-frozen-left {
   top: 0;
   bottom: 0;
-  border-right: 1px solid var(--line-strong);
+  border-right: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
   z-index: 7;
 }
 
 .sh-frozen-corner {
   top: 0;
   z-index: 9;
-  border-right: 1px solid var(--line-strong);
-  border-bottom: 1px solid var(--line-strong);
+  border-right: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
 }
 
 .sh-frozen-layer .sh-cell {
@@ -3795,4 +3805,258 @@
   .sh-comments-panel {
     display: none !important;
   }
+}
+
+/* ============================================== v1.0.5：飞书电子表格对标体验升级 */
+
+/* 公式函数自动补全菜单 + 实时参数签名卡片 */
+.sh-formula-suggest {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  z-index: 75;
+  width: min(440px, 90vw);
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.sh-inline-formula-suggest {
+  left: 0;
+  top: 0;
+}
+
+.sh-formula-suggest-item {
+  display: grid;
+  grid-template-columns: 108px auto 1fr;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sh-formula-suggest-item:hover,
+.sh-formula-suggest-item.active {
+  background: var(--accent-soft);
+}
+
+.sh-formula-fn-name {
+  font-family: var(--mono);
+  font-weight: 650;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+
+.sh-formula-fn-cat {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.sh-formula-fn-desc {
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sh-formula-hint {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  z-index: 74;
+  max-width: min(520px, 92vw);
+  padding: 7px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+.sh-inline-formula-hint {
+  left: 0;
+  top: 0;
+}
+
+.sh-formula-hint-sig {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.sh-formula-param {
+  color: var(--ink-2);
+}
+
+.sh-formula-param-active {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.sh-formula-hint-desc {
+  margin-top: 3px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+/* 公式编辑期间网格内引用的彩色虚线高亮框 */
+.sh-formula-ref-box {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  border: 2px dashed var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* 数据验证下拉选项的飞书彩色胶囊 */
+.sh-cell-text-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sh-cell-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 19px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 工作表底部标签色条、拖拽提示与色板菜单 */
+.sh-tab {
+  position: relative;
+}
+
+.sh-tab-color-bar {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 1px;
+  height: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.sh-tab-wrap.drag-over .sh-tab {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--surface-2);
+}
+
+.sh-tab-color-menu {
+  padding: 6px 10px 8px;
+}
+
+.sh-tab-color-title {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.sh-tab-color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sh-tab-color-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: transform 100ms ease;
+}
+
+.sh-tab-color-swatch:hover {
+  transform: scale(1.14);
+}
+
+.sh-tab-color-swatch.active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--ink);
+}
+
+.sh-tab-color-clear {
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* 状态栏多指标统计胶囊（点击复制） */
+.sh-status-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sh-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sh-status-pill:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}
+
+.sh-status-pill-label {
+  color: var(--ink-3);
+  font-family: var(--font);
+}
+
+.sh-status-pill-val {
+  font-weight: 600;
 }

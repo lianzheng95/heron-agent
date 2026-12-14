@@ -92,7 +92,112 @@ export interface InspectorProps {
   onSetLocked: (locked: boolean) => void;
   /** Batch 2：打开画布内表格编辑器（双击表格也有同样效果）。 */
   onEditTable: (elementId: string) => void;
+  /** v1.0.5：打开图片上传 / URL 弹窗（传入 elementId 表示替换该图片）。 */
+  onRequestImageModal?: (elementId: string) => void;
   onClose: () => void;
+}
+
+/**
+ * 把本地图片文件转为符合服务端 `MAX_IMAGE_SRC` 上限的 data URL；
+ * 大图自动用 Canvas 等比缩放到 ≤1600px JPEG，避免超出 2.2MB 字符上限。
+ */
+export async function readSlideImageFileAsDataUrl(file: File): Promise<string> {
+  const raw = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error("读取图片文件失败"));
+    reader.readAsDataURL(file);
+  });
+  if (!raw) throw new Error("图片内容为空");
+  if (raw.length <= 1_800_000 || file.type === "image/svg+xml" || file.type === "image/gif") {
+    return raw;
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxSide = 1600;
+      const ratio = Math.min(1, maxSide / Math.max(1, img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * ratio));
+      canvas.height = Math.max(1, Math.round(img.height * ratio));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(raw);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const compressed = canvas.toDataURL("image/jpeg", 0.86);
+      resolve(compressed.length <= 2_100_000 ? compressed : canvas.toDataURL("image/jpeg", 0.7));
+    };
+    img.onerror = () => resolve(raw);
+    img.src = raw;
+  });
+}
+
+function formatChartCsvText(chart: Extract<SlideElement, { type: "chart" }>): string {
+  const series = chart.data.series;
+  const rowCount = Math.max(
+    chart.data.labels.length,
+    ...series.map((item) => item.values.length),
+  );
+  if (!rowCount) return "";
+  const lines: string[] = [];
+  if (series.length > 1) {
+    lines.push(`# 标签,${series.map((item, idx) => item.name || `系列 ${idx + 1}`).join(",")}`);
+  }
+  for (let r = 0; r < rowCount; r += 1) {
+    const label = chart.data.labels[r] ?? `标签${r + 1}`;
+    const vals = (series.length ? series : [{ name: "系列 1", values: [] }]).map((item) => item.values[r] ?? 0);
+    lines.push(`${label},${vals.join(",")}`);
+  }
+  return lines.join("\n");
+}
+
+function parseChartCsvText(
+  raw: string,
+  existingSeries: Extract<SlideElement, { type: "chart" }>["data"]["series"],
+): Extract<SlideElement, { type: "chart" }>["data"] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) {
+    return {
+      labels: [],
+      series: existingSeries.length ? existingSeries.map((s) => ({ ...s, values: [] })) : [{ name: "系列 1", values: [] }],
+    };
+  }
+  let headerNames: string[] | null = null;
+  let dataLines = lines;
+  const firstCells = lines[0]!.split(",").map((cell) => cell.trim());
+  if (
+    lines[0]!.startsWith("#") ||
+    (lines.length > 1 && firstCells.length >= 2 && firstCells.slice(1).some((cell) => cell !== "" && !Number.isFinite(Number(cell))))
+  ) {
+    headerNames = firstCells.slice(1).map((name, idx) => name.replace(/^#\s*/, "") || existingSeries[idx]?.name || `系列 ${idx + 1}`);
+    dataLines = lines.slice(1);
+  }
+  const rows = dataLines.map((line) => line.split(",").map((cell) => cell.trim()));
+  const colCount = Math.max(
+    1,
+    headerNames?.length ?? 0,
+    ...rows.map((cells) => Math.max(1, cells.length - 1)),
+  );
+  const labels = rows.map((cells, idx) => cells[0] || `标签${idx + 1}`);
+  const series = Array.from({ length: Math.min(12, colCount) }, (_, sIdx) => {
+    const prev = existingSeries[sIdx];
+    const name = headerNames?.[sIdx] || prev?.name || `系列 ${sIdx + 1}`;
+    const values = rows.map((cells) => {
+      const n = Number(cells[sIdx + 1] ?? 0);
+      return Number.isFinite(n) ? n : 0;
+    });
+    return {
+      name,
+      values,
+      ...(prev?.color ? { color: prev.color } : {}),
+    };
+  });
+  return { labels, series };
 }
 
 function hexColor(value: string | undefined, fallback = "#2f7cf6"): string {
@@ -375,8 +480,11 @@ export function Inspector({
   onUngroup,
   onSetLocked,
   onEditTable,
+  onRequestImageModal,
   onClose,
 }: InspectorProps) {
+  const imageUploadRef = useRef<HTMLInputElement | null>(null);
+  const bgUploadRef = useRef<HTMLInputElement | null>(null);
   const theme = deck.theme;
   const single = selection.length === 1 ? selection[0] : null;
   const animation = single?.animation;
@@ -571,20 +679,101 @@ export function Inspector({
               value={textColorOf(single, theme)}
               onChange={(value) => onPatchElement(single.id, { paragraphs: withRunStyle(single, { color: value }) })}
             />
-            <div className="slides-btn-row" role="group" aria-label="文本样式">
-              <button type="button" className={`office-btn ghost ${single.paragraphs.some((p) => p.runs.some((r) => r.bold)) ? "active" : ""}`} title="加粗" aria-label="加粗" onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { bold: true }) })}><strong>B</strong></button>
-              <button type="button" className="office-btn ghost" title="斜体" aria-label="斜体" onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { italic: true }) })}><em>I</em></button>
-              <button type="button" className="office-btn ghost" title="下划线" aria-label="下划线" onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { underline: true }) })}><u>U</u></button>
-              <button type="button" className="office-btn ghost" title="清除格式" aria-label="清除格式" onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { bold: false, italic: false, underline: false, strike: false }) })}>清</button>
-            </div>
-            <div className="slides-btn-row" role="group" aria-label="文本对齐">
-              {(["left", "center", "right"] as const).map((align) => (
-                <button key={align} type="button" className="office-btn ghost" title={`文本${align === "left" ? "左对齐" : align === "center" ? "居中" : "右对齐"}`} aria-label={`文本${align}`} onClick={() => onPatchElement(single.id, { paragraphs: withParagraphStyle(single, { align }) })}>
-                  {align === "left" ? "⬅" : align === "center" ? "⬌" : "➡"}
-                </button>
-              ))}
-              <button type="button" className={`office-btn ghost ${single.paragraphs.some((p) => p.bullet) ? "active" : ""}`} title="项目符号" aria-label="项目符号" onClick={() => onPatchElement(single.id, { paragraphs: withParagraphStyle(single, { bullet: !single.paragraphs.some((p) => p.bullet) }) })}>•</button>
-            </div>
+            {(() => {
+              const allRuns = single.paragraphs.flatMap((p) => p.runs);
+              const isBold = allRuns.length > 0 && allRuns.every((r) => r.bold === true);
+              const isItalic = allRuns.length > 0 && allRuns.every((r) => r.italic === true);
+              const isUnderline = allRuns.length > 0 && allRuns.every((r) => r.underline === true);
+              const isStrike = allRuns.length > 0 && allRuns.every((r) => r.strike === true);
+              const activeAlign = single.paragraphs[0]?.align ?? "left";
+              return (
+                <>
+                  <div className="slides-btn-row" role="group" aria-label="文本样式">
+                    <button
+                      type="button"
+                      className={`office-btn ghost ${isBold ? "active" : ""}`}
+                      title="加粗（再次点击取消）"
+                      aria-label="加粗"
+                      aria-pressed={isBold}
+                      onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { bold: !isBold }) })}
+                    >
+                      <strong>B</strong>
+                    </button>
+                    <button
+                      type="button"
+                      className={`office-btn ghost ${isItalic ? "active" : ""}`}
+                      title="斜体（再次点击取消）"
+                      aria-label="斜体"
+                      aria-pressed={isItalic}
+                      onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { italic: !isItalic }) })}
+                    >
+                      <em>I</em>
+                    </button>
+                    <button
+                      type="button"
+                      className={`office-btn ghost ${isUnderline ? "active" : ""}`}
+                      title="下划线（再次点击取消）"
+                      aria-label="下划线"
+                      aria-pressed={isUnderline}
+                      onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { underline: !isUnderline }) })}
+                    >
+                      <u>U</u>
+                    </button>
+                    <button
+                      type="button"
+                      className={`office-btn ghost ${isStrike ? "active" : ""}`}
+                      title="删除线（再次点击取消）"
+                      aria-label="删除线"
+                      aria-pressed={isStrike}
+                      onClick={() => onPatchElement(single.id, { paragraphs: withRunStyle(single, { strike: !isStrike }) })}
+                    >
+                      <s>S</s>
+                    </button>
+                    <button
+                      type="button"
+                      className="office-btn ghost"
+                      title="清除格式"
+                      aria-label="清除格式"
+                      onClick={() =>
+                        onPatchElement(single.id, {
+                          paragraphs: withRunStyle(single, { bold: false, italic: false, underline: false, strike: false }),
+                        })
+                      }
+                    >
+                      清
+                    </button>
+                  </div>
+                  <div className="slides-btn-row" role="group" aria-label="文本对齐">
+                    {(["left", "center", "right"] as const).map((align) => (
+                      <button
+                        key={align}
+                        type="button"
+                        className={`office-btn ghost ${activeAlign === align ? "active" : ""}`}
+                        title={`文本${align === "left" ? "左对齐" : align === "center" ? "居中" : "右对齐"}`}
+                        aria-label={`文本${align}`}
+                        aria-pressed={activeAlign === align}
+                        onClick={() => onPatchElement(single.id, { paragraphs: withParagraphStyle(single, { align }) })}
+                      >
+                        {align === "left" ? "⬅" : align === "center" ? "⬌" : "➡"}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`office-btn ghost ${single.paragraphs.some((p) => p.bullet) ? "active" : ""}`}
+                      title="项目符号"
+                      aria-label="项目符号"
+                      onClick={() =>
+                        onPatchElement(single.id, {
+                          paragraphs: withParagraphStyle(single, { bullet: !single.paragraphs.some((p) => p.bullet) }),
+                        })
+                      }
+                    >
+                      •
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
             <ColorField label="文本框填充" value={single.style?.fill} onChange={(value) => onPatchElement(single.id, { style: { ...single.style, fill: value } })} />
             <label className="slides-field">
               <span className="slides-field-label">垂直对齐</span>
@@ -626,6 +815,69 @@ export function Inspector({
             <ColorField label="描边" value={single.stroke} onChange={(value) => onPatchElement(single.id, { stroke: value })} />
             <NumberField label="描边宽度" value={single.strokeWidth} min={0} max={40} onChange={(value) => onPatchElement(single.id, { strokeWidth: value })} />
             <NumberField label="圆角" value={single.radius} min={0} max={200} onChange={(value) => onPatchElement(single.id, { radius: value })} />
+            {single.shape !== "line" && (
+              <>
+                <label className="slides-field">
+                  <span className="slides-field-label">形状文字（也可双击画布形状直接输入）</span>
+                  <textarea
+                    className="office-input slides-textarea"
+                    data-testid="slide-shape-text"
+                    rows={2}
+                    placeholder="在形状内居中显示的文字…"
+                    aria-label="形状文字"
+                    value={single.text ?? ""}
+                    onChange={(event) => {
+                      const nextText = event.target.value;
+                      onPatchElement(single.id, { text: nextText ? nextText : undefined });
+                    }}
+                  />
+                </label>
+                <div className="slides-field-row">
+                  <NumberField
+                    label="字号"
+                    testId="slide-shape-font-size"
+                    value={single.fontSize ?? 18}
+                    min={8}
+                    max={120}
+                    onChange={(value) => onPatchElement(single.id, { fontSize: value })}
+                  />
+                </div>
+                <ColorField
+                  label="文字颜色"
+                  value={single.textColor ?? (single.fill ? "#ffffff" : theme.textColor)}
+                  onChange={(value) => onPatchElement(single.id, { textColor: value })}
+                />
+                <div className="slides-btn-row" role="group" aria-label="形状文字样式">
+                  <button
+                    type="button"
+                    className={`office-btn ghost ${single.bold ? "active" : ""}`}
+                    title="加粗"
+                    onClick={() => onPatchElement(single.id, { bold: !single.bold })}
+                  >
+                    <strong>B</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className={`office-btn ghost ${single.italic ? "active" : ""}`}
+                    title="斜体"
+                    onClick={() => onPatchElement(single.id, { italic: !single.italic })}
+                  >
+                    <em>I</em>
+                  </button>
+                  {(["left", "center", "right"] as const).map((align) => (
+                    <button
+                      key={align}
+                      type="button"
+                      className={`office-btn ghost ${(single.align ?? "center") === align ? "active" : ""}`}
+                      title={`形状文字${align === "left" ? "左对齐" : align === "center" ? "居中" : "右对齐"}`}
+                      onClick={() => onPatchElement(single.id, { align })}
+                    >
+                      {align === "left" ? "⬅" : align === "center" ? "⬌" : "➡"}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </Section>
         )}
 
@@ -642,12 +894,39 @@ export function Inspector({
               />
             </label>
             <div className="slides-btn-row">
+              <input
+                ref={imageUploadRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                style={{ display: "none" }}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.currentTarget.value = "";
+                  if (!file) return;
+                  void readSlideImageFileAsDataUrl(file).then((dataUrl) => {
+                    onPatchElement(single.id, { src: dataUrl });
+                  });
+                }}
+              />
+              <button
+                type="button"
+                className="office-btn ghost"
+                data-testid="slide-image-upload"
+                title="上传本地图片替换当前图片"
+                onClick={() => imageUploadRef.current?.click()}
+              >
+                📁 上传本地
+              </button>
               <button
                 type="button"
                 className="office-btn ghost"
                 data-testid="slide-image-replace"
-                title="替换图片（输入新的图片地址）"
+                title="替换图片（上传本地文件或输入图片地址）"
                 onClick={() => {
+                  if (onRequestImageModal) {
+                    onRequestImageModal(single.id);
+                    return;
+                  }
                   const url = window.prompt("输入新图片地址（http(s) URL 或 data:image/...;base64,...）", single.src || "https://");
                   if (url !== null && url.trim()) onPatchElement(single.id, { src: url.trim() });
                 }}
@@ -1018,21 +1297,43 @@ export function Inspector({
               />
             </label>
             <div className="slides-field">
-              <span className="slides-field-label">数据（每行“标签,数值”）</span>
+              <span className="slides-field-label">数据（每行“标签,系列1,系列2…”；首行可写“# 标签,系列名”）</span>
               <textarea
                 className="office-input slides-textarea"
-                rows={4}
+                data-testid="slide-chart-data"
+                rows={5}
                 aria-label="图表数据"
-                value={single.data.series[0]?.values.map((value, index) => `${single.data.labels[index] ?? `标签${index + 1}`},${value}`).join("\n") ?? ""}
+                value={formatChartCsvText(single)}
                 onChange={(event) => {
-                  const lines = event.target.value.split(/\r?\n/).filter((line) => line.trim());
-                  const labels = lines.map((line) => line.split(",")[0]?.trim() ?? "");
-                  const values = lines.map((line) => Number(line.split(",")[1] ?? 0) || 0);
                   onPatchElement(single.id, {
-                    data: { labels, series: [{ ...(single.data.series[0] ?? { name: "系列 1", values: [] }), values }] },
+                    data: parseChartCsvText(event.target.value, single.data.series),
                   });
                 }}
               />
+              <div className="slides-btn-row" style={{ marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="office-btn ghost"
+                  data-testid="slide-chart-add-series"
+                  disabled={single.data.series.length >= 12}
+                  title="为图表新增一个数据系列"
+                  onClick={() => {
+                    const labels = single.data.labels.length ? single.data.labels : ["Q1", "Q2", "Q3", "Q4"];
+                    const nextIdx = single.data.series.length + 1;
+                    onPatchElement(single.id, {
+                      data: {
+                        labels,
+                        series: [
+                          ...single.data.series,
+                          { name: `系列 ${nextIdx}`, values: labels.map((_, i) => (i + 1) * 15) },
+                        ],
+                      },
+                    });
+                  }}
+                >
+                  ＋ 新增系列
+                </button>
+              </div>
             </div>
           </Section>
         )}
@@ -1195,15 +1496,36 @@ export function Inspector({
             />
           )}
           {slide.background?.type === "image" && (
-            <label className="slides-field">
-              <span className="slides-field-label">背景图片地址</span>
-              <input
-                className="office-input slides-input"
-                value={slide.background.value}
-                aria-label="背景图片地址"
-                onChange={(event) => onPatchSlide({ background: { type: "image", value: event.target.value } })}
-              />
-            </label>
+            <>
+              <label className="slides-field">
+                <span className="slides-field-label">背景图片地址</span>
+                <input
+                  className="office-input slides-input"
+                  value={slide.background.value}
+                  aria-label="背景图片地址"
+                  onChange={(event) => onPatchSlide({ background: { type: "image", value: event.target.value } })}
+                />
+              </label>
+              <div className="slides-btn-row">
+                <input
+                  ref={bgUploadRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                  style={{ display: "none" }}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.currentTarget.value = "";
+                    if (!file) return;
+                    void readSlideImageFileAsDataUrl(file).then((dataUrl) => {
+                      onPatchSlide({ background: { type: "image", value: dataUrl } });
+                    });
+                  }}
+                />
+                <button type="button" className="office-btn ghost" onClick={() => bgUploadRef.current?.click()}>
+                  📁 上传背景图
+                </button>
+              </div>
+            </>
           )}
           <label className="slides-field">
             <span className="slides-field-label">切换效果</span>

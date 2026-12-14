@@ -1035,6 +1035,13 @@ export interface ShapeElement extends ElementBase {
   stroke?: string;
   strokeWidth: number;
   radius: number;
+  /** v1.0.5 对标飞书演示：形状内嵌文本（稀疏存储，缺省不写字段）。 */
+  text?: string;
+  textColor?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  align?: TextAlign;
 }
 
 export interface TableElement extends ElementBase {
@@ -1932,6 +1939,7 @@ function inferElementType(raw: Json): SlideElementType {
   const declared = pickEnum(raw.type, ELEMENT_TYPES, "" as SlideElementType);
   if (declared) return declared;
   if (Array.isArray(raw.children)) return "group";
+  if (raw.shape !== undefined && !Array.isArray(raw.paragraphs) && !Array.isArray(raw.runs)) return "shape";
   if (Array.isArray(raw.paragraphs) || typeof raw.text === "string" || Array.isArray(raw.runs)) return "text";
   if (raw.src !== undefined || raw.url !== undefined) return "image";
   if (raw.shape !== undefined) return "shape";
@@ -2223,6 +2231,21 @@ export function normalizeElement(value: unknown, index = 0, options: NormalizeEl
       if (fill) element.fill = fill;
       const stroke = cleanColor(raw.stroke);
       if (stroke) element.stroke = stroke;
+      if (element.shape !== "line") {
+        const text = rawText(raw.text, MAX_PARAGRAPH_TEXT);
+        if (text) element.text = text;
+        const textColor = cleanColor(raw.textColor);
+        if (textColor) element.textColor = textColor;
+        if (raw.fontSize !== undefined && raw.fontSize !== null) {
+          element.fontSize = numberValue(raw.fontSize, 18, 8, 120);
+        }
+        const bold = bool(raw.bold);
+        if (bold !== undefined) element.bold = bold;
+        const italic = bool(raw.italic);
+        if (italic !== undefined) element.italic = italic;
+        const align = pickEnum(raw.align, ["left", "center", "right"] as const, "" as TextAlign);
+        if (align) element.align = align;
+      }
       return element;
     }
     case "table": {
@@ -2592,6 +2615,7 @@ export function elementText(element: SlideElement): string {
     case "image":
       return "";
     case "shape":
+      return element.text ?? "";
     default:
       return "";
   }
@@ -2694,6 +2718,10 @@ function replaceElementText(element: SlideElement, needle: string, replacement: 
       series.name = result.value;
       count += result.count;
     }
+  } else if (element.type === "shape" && element.text) {
+    const result = replaceInString(element.text, needle, replacement);
+    element.text = result.value;
+    count += result.count;
   } else if (element.type === "group") {
     for (const child of element.children) count += replaceElementText(child, needle, replacement);
   }
@@ -2790,6 +2818,7 @@ export function transformElement(element: SlideElement, transform: ElementTransf
   } else if (next.type === "shape" && scaleText) {
     next.strokeWidth = round2(next.strokeWidth * scale);
     next.radius = round2(next.radius * scale);
+    if (next.fontSize !== undefined) next.fontSize = Math.max(8, Math.min(120, round2(next.fontSize * scale)));
   } else if (next.type === "table" && scaleText && next.style?.fontSize !== undefined) {
     next.style.fontSize = Math.max(6, Math.min(72, round2(next.style.fontSize * scale)));
   } else if (next.type === "group") {

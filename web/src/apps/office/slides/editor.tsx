@@ -43,6 +43,7 @@ import {
 import { AI_PAGE_COUNT_DEFAULT, aiResultFromResponse, buildSlideAiRequest, outlineSummaryText, outlineToSlideInputs, type SlidesAiResultState } from "./ai";
 import { SlidesAiPanel } from "./ai-panel";
 import { SlideCanvas } from "./canvas";
+import type { CanvasQuickAction } from "./canvas";
 import {
   commentBadgeText,
   elementCommentMarkers,
@@ -63,7 +64,7 @@ import {
   toggleSlidesHidden,
   visibleSlides,
 } from "./hidden";
-import { Inspector } from "./inspector";
+import { Inspector, readSlideImageFileAsDataUrl } from "./inspector";
 import type { AlignMode, DistributeAxis, LayerAction } from "./inspector";
 import { LayoutEditor } from "./layout-panel";
 import {
@@ -248,6 +249,7 @@ function scaleDeckToSize(deck: DeckContent, next: DeckSize): DeckContent {
     } else if (copy.type === "shape") {
       copy.strokeWidth = round(copy.strokeWidth * scale);
       copy.radius = round(copy.radius * scale);
+      if (copy.fontSize !== undefined) copy.fontSize = Math.max(8, Math.min(120, round(copy.fontSize * scale)));
     } else if (copy.type === "table" && copy.style?.fontSize !== undefined) {
       copy.style.fontSize = Math.max(6, Math.min(72, round(copy.style.fontSize * scale)));
     } else if (copy.type === "group") {
@@ -313,6 +315,8 @@ interface ThumbnailRailProps {
   onShowAllHidden: () => void;
   /** Batch 11：拖拽分节重排（sections 数组顺序）。 */
   onReorderSection: (fromSectionId: string, toSectionId: string) => void;
+  /** v1.0.5：缩略图右键上下文菜单。 */
+  onThumbContextMenu?: (payload: { clientX: number; clientY: number; slideId: string }) => void;
 }
 
 function ThumbnailRail({
@@ -333,6 +337,7 @@ function ThumbnailRail({
   onSetHidden,
   onShowAllHidden,
   onReorderSection,
+  onThumbContextMenu,
 }: ThumbnailRailProps) {
   const activeIndex = Math.max(0, deck.slides.findIndex((slide) => slide.id === activeSlideId));
   const thumbHeight = Math.round((THUMB_WIDTH * deck.size.height) / deck.size.width);
@@ -462,6 +467,13 @@ function ThumbnailRail({
             onReorderSlide(draggedId, sectionId, position === "before" ? anchor : anchor + 1);
           }}
           onClick={(event) => handleThumbClick(slide, index, event)}
+          onContextMenu={(event) => {
+            if (!onThumbContextMenu) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onSelect(slide.id);
+            onThumbContextMenu({ clientX: event.clientX, clientY: event.clientY, slideId: slide.id });
+          }}
         >
           <span className="slide-thumb-index">{index + 1}</span>
           <span className="slide-thumb-frame" style={{ width: THUMB_WIDTH, height: thumbHeight }}>
@@ -887,7 +899,17 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
   const [printTheme, setPrintTheme] = useState<PrintTheme>(PRINT_THEME_DEFAULT);
   /** Batch 16：快捷键总览弹层（? 打开；Esc 关闭并把焦点还给触发按钮）。 */
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [scale, setScale] = useState(0.6);
+  const [fitScale, setFitScale] = useState(0.6);
+  const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const scale = manualZoom ?? fitScale;
+  const [imageModal, setImageModal] = useState<{ open: boolean; targetElementId?: string; url: string; busy: boolean }>({
+    open: false,
+    url: "",
+    busy: false,
+  });
+  const [elementMenu, setElementMenu] = useState<{ x: number; y: number; elementId: string } | null>(null);
+  const [thumbMenu, setThumbMenu] = useState<{ x: number; y: number; slideId: string } | null>(null);
+  const imageModalFileRef = useRef<HTMLInputElement | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [clipboard, setClipboard] = useState<SlideElement[]>([]);
   const [sizeModeCustom, setSizeModeCustom] = useState(false);
@@ -1120,7 +1142,7 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     const measure = (): void => {
       const rect = node.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
-      setScale(
+      setFitScale(
         clamp(
           Math.min((rect.width - 56) / canvasSize.width, (rect.height - 48) / canvasSize.height),
           0.08,
@@ -1824,6 +1846,10 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
           delete nextPatch.link;
           delete element.link;
         }
+        if ("text" in patch && (patch.text === undefined || patch.text === "" || patch.text === null)) {
+          delete nextPatch.text;
+          delete (element as { text?: string }).text;
+        }
         // Batch 10：用户显式修改文字样式 → 解除占位符继承（不再跟随母版样式）。
         if (isExplicitStylePatch(nextPatch)) detachPlaceholder(element);
         const geometryChanged = ["x", "y", "w", "h"].some((key) => patch[key] !== undefined);
@@ -1857,7 +1883,12 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
             ...slide,
             elements: slide.elements.map((element) => {
               const update = updates.find((entry) => entry.id === element.id);
-              return update ? ({ ...element, ...update.patch } as SlideElement) : element;
+              if (!update) return element;
+              const merged = { ...element, ...update.patch } as SlideElement;
+              if ("text" in update.patch && !update.patch.text) {
+                delete (merged as { text?: string }).text;
+              }
+              return merged;
             }),
           };
         }),
@@ -1977,6 +2008,13 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     [transientPatches],
   );
 
+  const setShapeText = useCallback(
+    (elementId: string, text: string) => {
+      transientPatches([{ id: elementId, patch: { text: text ? text : undefined } }]);
+    },
+    [transientPatches],
+  );
+
   const beginInteraction = useCallback(() => {
     if (deckRef.current) pushHistory(deckRef.current);
   }, [pushHistory]);
@@ -2001,24 +2039,64 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     [pushHistory],
   );
 
+  const commitImageSrc = useCallback(
+    async (src: string, targetElementId?: string) => {
+      const cleaned = src.trim();
+      if (!cleaned) {
+        notify("请输入图片地址或选择本地图片", "error");
+        return;
+      }
+      if (!/^https?:\/\//i.test(cleaned) && !/^data:image\//i.test(cleaned)) {
+        notify("图片地址需以 http(s):// 或 data:image/ 开头", "error");
+        return;
+      }
+      if (targetElementId) {
+        patchElement(targetElementId, { src: cleaned });
+        setImageModal({ open: false, url: "", busy: false });
+        notify("已替换图片");
+        return;
+      }
+      if (!activeSlideRef.current) return;
+      const result = await serverMutation(() =>
+        addElements(id, activeSlideRef.current, [{ type: "image", src: cleaned }], revisionRef.current),
+      );
+      if (result?.elements?.[0]) setSelection([result.elements[0].id]);
+      setImageModal({ open: false, url: "", busy: false });
+    },
+    [id, notify, patchElement, serverMutation],
+  );
+
+  const insertImageFile = useCallback(
+    async (file: File, targetElementId?: string) => {
+      if (!file.type.startsWith("image/")) {
+        notify("请选择 PNG / JPG / WebP / GIF / SVG 图片文件", "error");
+        return;
+      }
+      setImageModal((prev) => (prev.open ? { ...prev, busy: true } : prev));
+      try {
+        const dataUrl = await readSlideImageFileAsDataUrl(file);
+        await commitImageSrc(dataUrl, targetElementId);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "读取图片失败", "error");
+        setImageModal((prev) => (prev.open ? { ...prev, busy: false } : prev));
+      }
+    },
+    [commitImageSrc, notify],
+  );
+
   const insertElement = useCallback(
     async (kind: string) => {
       if (!activeSlideRef.current) return;
       setShapePickerOpen(false);
-      let element = defaultElementFor(kind);
       if (kind === "image") {
-        const url = window.prompt("输入图片地址（http(s) URL 或 data:image/...;base64,...）", "https://");
-        if (url === null) return;
-        if (!url.trim()) {
-          notify("请输入图片地址", "error");
-          return;
-        }
-        element = { type: "image", src: url.trim() };
+        setImageModal({ open: true, url: "", busy: false });
+        return;
       }
+      const element = defaultElementFor(kind);
       const result = await serverMutation(() => addElements(id, activeSlideRef.current, [element], revisionRef.current));
       if (result?.elements?.[0]) setSelection([result.elements[0].id]);
     },
-    [id, notify, serverMutation],
+    [id, serverMutation],
   );
 
   const deleteSelection = useCallback(() => {
@@ -2590,6 +2668,59 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
     }
   }, [id, notify, selection, serverMutation]);
 
+  const handleCanvasQuickAction = useCallback(
+    (action: CanvasQuickAction) => {
+      if (action === "align-left") alignSelection("left");
+      else if (action === "align-center-h") alignSelection("center-h");
+      else if (action === "align-top") alignSelection("top");
+      else if (action === "distribute-h") distributeSelection("horizontal");
+      else if (action === "group") void groupSelection();
+      else if (action === "delete") deleteSelection();
+    },
+    [alignSelection, deleteSelection, distributeSelection, groupSelection],
+  );
+
+  useEffect(() => {
+    if (!elementMenu && !thumbMenu) return;
+    const dismiss = (): void => {
+      setElementMenu(null);
+      setThumbMenu(null);
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("scroll", dismiss, true);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("scroll", dismiss, true);
+    };
+  }, [elementMenu, thumbMenu]);
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent): void => {
+      if (presenting || loading) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        Boolean(target?.isContentEditable)
+      ) {
+        return;
+      }
+      const files = Array.from(event.clipboardData?.files ?? []);
+      const imgFile =
+        files.find((f) => f.type.startsWith("image/")) ??
+        Array.from(event.clipboardData?.items ?? [])
+          .find((item) => item.kind === "file" && item.type.startsWith("image/"))
+          ?.getAsFile() ??
+        null;
+      if (!imgFile) return;
+      event.preventDefault();
+      void insertImageFile(imgFile).then(() => notify("已从剪贴板粘贴图片"));
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [insertImageFile, loading, notify, presenting]);
+
   // ---------------------------------------------------------------- 快捷键
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2629,6 +2760,18 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
       if (isShortcutsOverlayKey(event)) {
         event.preventDefault();
         openShortcuts();
+        return;
+      }
+      if (mod && event.key === "0") {
+        event.preventDefault();
+        setManualZoom(null);
+        return;
+      }
+      if (event.key === "Escape" && (elementMenu || thumbMenu || imageModal.open)) {
+        event.preventDefault();
+        setElementMenu(null);
+        setThumbMenu(null);
+        setImageModal({ open: false, url: "", busy: false });
         return;
       }
       // Batch 13：L 切换选中元素的锁定 / 解锁。
@@ -3111,6 +3254,10 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
           onSetHidden={setSlidesHiddenAction}
           onShowAllHidden={showAllHiddenAction}
           onReorderSection={(fromSectionId, toSectionId) => void reorderSectionDragAction(fromSectionId, toSectionId)}
+          onThumbContextMenu={({ clientX, clientY, slideId }) => {
+            setElementMenu(null);
+            setThumbMenu({ x: clientX, y: clientY, slideId });
+          }}
         />
 
         <main className="slides-stage">
@@ -3147,7 +3294,31 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
             </span>
             {shapePickerOpen && <ShapePicker onPick={(kind) => void insertElement(kind)} onClose={() => setShapePickerOpen(false)} />}
           </div>
-          <div className="slides-stage-canvas" ref={stageRef}>
+          <div
+            className="slides-stage-canvas"
+            ref={stageRef}
+            onWheel={(event) => {
+              if (!(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              const step = event.deltaY < 0 ? 0.1 : -0.1;
+              setManualZoom((prev) => {
+                const base = prev ?? fitScale;
+                return Math.round(clamp(base + step, 0.25, 2) * 100) / 100;
+              });
+            }}
+            onDragOver={(event) => {
+              if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }
+            }}
+            onDrop={(event) => {
+              const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => f.type.startsWith("image/"));
+              if (!files.length) return;
+              event.preventDefault();
+              void insertImageFile(files[0]!).then(() => notify("已拖入图片"));
+            }}
+          >
             <SlideCanvas
               slide={activeSlide}
               theme={deck.theme}
@@ -3163,6 +3334,12 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
               onInteractionEnd={endCanvasInteraction}
               onEditText={beginEditText}
               onTextChange={setTextParagraphs}
+              onShapeTextChange={setShapeText}
+              onElementContextMenu={({ clientX, clientY, elementId }) => {
+                setThumbMenu(null);
+                setElementMenu({ x: clientX, y: clientY, elementId });
+              }}
+              onQuickAction={handleCanvasQuickAction}
               onEditTable={(elementId) => openTableEditor(elementId)}
               animationPreviewKey={animationPreview.key}
               animationPreviewSlideId={animationPreview.slideId}
@@ -3174,13 +3351,51 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
             <span className="office-hint">
               {selection.length > 0
                 ? `已选中 ${selection.length} 个元素（${selectedElements.map((element) => elementPlainText(element).slice(0, 12) || element.type).join("、")}）`
-                : "单击选中元素，双击编辑文本 / 表格；Shift 多选；方向键微调；Delete 删除；Ctrl+G 组合；L 锁定/解锁"}
+                : "单击选中，拖拽空白框选，双击编辑文本/形状/表格；Ctrl/Shift 多选；方向键微调；Ctrl+G 组合；L 锁定"}
             </span>
             {activeSlide.hidden ? (
               <span className="office-hint slides-hidden-active" data-testid="slides-hidden-active-hint" title="放映 / 打印 / HTML 导出会跳过这一页">
                 🚫 当前页已隐藏（放映 / 打印 / HTML 导出跳过）
               </span>
             ) : null}
+            <span className="slides-zoom-controls" data-testid="slides-zoom-controls" role="group" aria-label="画布缩放">
+              <button
+                type="button"
+                className="office-btn ghost icon"
+                data-testid="slides-zoom-out"
+                title="缩小画布（Ctrl + 滚轮向下）"
+                aria-label="缩小画布"
+                onClick={() =>
+                  setManualZoom((prev) => Math.round(clamp((prev ?? fitScale) - 0.1, 0.25, 2) * 100) / 100)
+                }
+              >
+                －
+              </button>
+              <span className="slides-zoom-label" data-testid="slides-zoom-label" title="当前画布缩放比例">
+                {Math.round(scale * 100)}%
+              </span>
+              <button
+                type="button"
+                className="office-btn ghost icon"
+                data-testid="slides-zoom-in"
+                title="放大画布（Ctrl + 滚轮向上）"
+                aria-label="放大画布"
+                onClick={() =>
+                  setManualZoom((prev) => Math.round(clamp((prev ?? fitScale) + 0.1, 0.25, 2) * 100) / 100)
+                }
+              >
+                ＋
+              </button>
+              <button
+                type="button"
+                className={`office-btn ghost ${manualZoom === null ? "active" : ""}`}
+                data-testid="slides-zoom-fit"
+                title="适应窗口（Ctrl+0）"
+                onClick={() => setManualZoom(null)}
+              >
+                适应
+              </button>
+            </span>
             <span className="office-hint">
               {deck.size.width}×{deck.size.height} · 版式：{layoutOptions.find((layout) => layout.id === activeSlide.layout)?.label ?? activeSlide.layout}
               {hiddenPages ? ` · ${hiddenPages} 页隐藏` : ""}
@@ -3205,6 +3420,15 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
             onUngroup={() => void ungroupSelection()}
             onSetLocked={setSelectionLocked}
             onEditTable={(elementId) => openTableEditor(elementId)}
+            onRequestImageModal={(targetId) => {
+              const currentImg = activeSlide.elements.find((el) => el.id === targetId && el.type === "image");
+              setImageModal({
+                open: true,
+                targetElementId: targetId,
+                url: currentImg && currentImg.type === "image" && /^https?:\/\//i.test(currentImg.src) ? currentImg.src : "",
+                busy: false,
+              });
+            }}
             onClose={() => setInspectorOpen(false)}
           />
         )}
@@ -3451,6 +3675,301 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
 
       {/* Batch 16：快捷键总览弹层（? 打开；Portal 渲染，Esc 关闭并把焦点还给触发按钮）。 */}
       {shortcutsOpen && <ShortcutOverlay onClose={closeShortcuts} />}
+
+      {/* v1.0.5：元素右键上下文菜单 */}
+      {elementMenu && (
+        <div
+          className="slides-context-menu"
+          data-testid="slides-element-menu"
+          role="menu"
+          style={{
+            left: Math.min(elementMenu.x, Math.max(8, window.innerWidth - 208)),
+            top: Math.min(elementMenu.y, Math.max(8, window.innerHeight - 310)),
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setClipboard(selectedElements.map((el) => JSON.parse(JSON.stringify(el)) as SlideElement));
+              setElementMenu(null);
+              notify("已复制元素");
+            }}
+          >
+            <span>复制</span>
+            <kbd>Ctrl+C</kbd>
+          </button>
+          {clipboard.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                insertClipboard();
+                setElementMenu(null);
+              }}
+            >
+              <span>粘贴</span>
+              <kbd>Ctrl+V</kbd>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              duplicateSelection();
+              setElementMenu(null);
+            }}
+          >
+            <span>创建副本</span>
+            <kbd>Ctrl+D</kbd>
+          </button>
+          <div className="slides-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              changeLayer("front");
+              setElementMenu(null);
+            }}
+          >
+            <span>置于顶层</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              changeLayer("back");
+              setElementMenu(null);
+            }}
+          >
+            <span>置于底层</span>
+          </button>
+          {selection.length >= 2 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void groupSelection();
+                setElementMenu(null);
+              }}
+            >
+              <span>组合所选元素</span>
+              <kbd>Ctrl+G</kbd>
+            </button>
+          )}
+          {selectedElements.length === 1 && selectedElements[0]?.type === "group" && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void ungroupSelection();
+                setElementMenu(null);
+              }}
+            >
+              <span>取消组合</span>
+              <kbd>Ctrl+Shift+G</kbd>
+            </button>
+          )}
+          <div className="slides-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              toggleSelectionLock();
+              setElementMenu(null);
+            }}
+          >
+            <span>{selectedElements.every((el) => el.locked === true) ? "解锁元素" : "锁定元素"}</span>
+            <kbd>L</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCommentsOpen(true);
+              void loadComments({ silent: true });
+              setElementMenu(null);
+            }}
+          >
+            <span>发表元素评论</span>
+          </button>
+          <div className="slides-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="is-danger"
+            onClick={() => {
+              deleteSelection();
+              setElementMenu(null);
+            }}
+          >
+            <span>删除</span>
+            <kbd>Del</kbd>
+          </button>
+        </div>
+      )}
+
+      {/* v1.0.5：缩略图右键上下文菜单 */}
+      {thumbMenu && (
+        <div
+          className="slides-context-menu"
+          data-testid="slides-thumb-menu"
+          role="menu"
+          style={{
+            left: Math.min(thumbMenu.x, Math.max(8, window.innerWidth - 208)),
+            top: Math.min(thumbMenu.y, Math.max(8, window.innerHeight - 250)),
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setThumbMenu(null);
+              void addSlideAction();
+            }}
+          >
+            <span>在下方新建幻灯片</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setThumbMenu(null);
+              void duplicateSlideAction();
+            }}
+          >
+            <span>复制此幻灯片</span>
+          </button>
+          {(() => {
+            const targetSlide = deck.slides.find((s) => s.id === thumbMenu.slideId);
+            const isHidden = targetSlide?.hidden === true;
+            return (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const sid = thumbMenu.slideId;
+                  setThumbMenu(null);
+                  setSlidesHiddenAction([sid], !isHidden);
+                }}
+              >
+                <span>{isHidden ? "取消隐藏幻灯片" : "隐藏此幻灯片"}</span>
+              </button>
+            );
+          })()}
+          <div className="slides-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={deck.slides.findIndex((s) => s.id === thumbMenu.slideId) <= 0}
+            onClick={() => {
+              setThumbMenu(null);
+              moveSlide(-1);
+            }}
+          >
+            <span>上移一页</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={deck.slides.findIndex((s) => s.id === thumbMenu.slideId) >= deck.slides.length - 1}
+            onClick={() => {
+              setThumbMenu(null);
+              moveSlide(1);
+            }}
+          >
+            <span>下移一页</span>
+          </button>
+          <div className="slides-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="is-danger"
+            disabled={deck.slides.length <= 1}
+            onClick={() => {
+              setThumbMenu(null);
+              void deleteSlideAction();
+            }}
+          >
+            <span>删除幻灯片</span>
+          </button>
+        </div>
+      )}
+
+      {/* v1.0.5：图片上传 / URL 插入弹窗（替代原生 window.prompt） */}
+      {imageModal.open && (
+        <div
+          className="office-modal-backdrop"
+          data-testid="slides-image-modal"
+          onClick={() => !imageModal.busy && setImageModal({ open: false, url: "", busy: false })}
+        >
+          <div className="office-modal" style={{ maxWidth: 440 }} onClick={(event) => event.stopPropagation()}>
+            <h3>{imageModal.targetElementId ? "替换图片" : "插入图片"}</h3>
+            <p className="office-hint" style={{ margin: "0 0 12px" }}>
+              支持上传本地图片（PNG / JPG / WebP / GIF / SVG）、直接拖拽或 Ctrl+V 粘贴截图到画布，也可输入网络图片 URL。
+            </p>
+            <input
+              ref={imageModalFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+              style={{ display: "none" }}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void insertImageFile(file, imageModal.targetElementId);
+              }}
+            />
+            <button
+              type="button"
+              className="slides-image-dropzone"
+              data-testid="slides-image-pick-file"
+              disabled={imageModal.busy}
+              onClick={() => imageModalFileRef.current?.click()}
+            >
+              <span style={{ fontSize: 22 }}>🖼️</span>
+              <strong>{imageModal.busy ? "正在处理图片…" : "点击选择本地图片上传"}</strong>
+              <span className="office-hint">大图将自动优化尺寸以保证 PPTX/HTML 流畅导出</span>
+            </button>
+            <label className="slides-field" style={{ marginTop: 12 }}>
+              <span className="slides-field-label">或输入图片 URL</span>
+              <input
+                className="office-input"
+                data-testid="slides-image-url-input"
+                placeholder="https://example.com/image.png"
+                value={imageModal.url}
+                onChange={(event) => setImageModal((prev) => ({ ...prev, url: event.target.value }))}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void commitImageSrc(imageModal.url, imageModal.targetElementId);
+                  }
+                }}
+              />
+            </label>
+            <div className="office-modal-actions" style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="office-btn ghost"
+                disabled={imageModal.busy}
+                onClick={() => setImageModal({ open: false, url: "", busy: false })}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="office-btn primary"
+                data-testid="slides-image-submit"
+                disabled={imageModal.busy || !imageModal.url.trim()}
+                onClick={() => void commitImageSrc(imageModal.url, imageModal.targetElementId)}
+              >
+                {imageModal.targetElementId ? "替换图片" : "插入图片"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

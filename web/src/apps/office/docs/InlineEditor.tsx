@@ -15,8 +15,18 @@ export type InlineFormat =
   | { kind: "bold" | "italic" | "underline" | "strike" | "code" | "highlight" }
   | { kind: "color"; value: string }
   | { kind: "bg"; value: string }
+  | { kind: "fontSize"; value: number | null }
   | { kind: "link"; value: string }
   | { kind: "clear" };
+
+/** 输入 `/` 时上报给编辑器的触发信息（支持行首及句中空白/中文标点后触发，对标飞书斜杠菜单）。 */
+export interface SlashTrigger {
+  query: string;
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+}
 
 /** 行内特殊元素（公式 / 提及 / 脚注 / 提醒）点击：由编辑器打开弹层、跳转或切换状态。 */
 export type InlineSpecial =
@@ -67,7 +77,9 @@ interface InlineEditorProps {
   onFocus?: (blockId: string) => void;
   onBlur?: () => void;
   onPasteText?: (text: string, offsets: { start: number; end: number }) => boolean;
-  onSlash?: (blockId: string, position: { x: number; y: number } | null) => void;
+  onPasteImage?: (file: File) => void;
+  onLinkShortcut?: () => void;
+  onSlash?: (blockId: string, trigger: SlashTrigger | null) => void;
   /** 点击行内公式 / 提及（打开编辑弹层或跳转文档）。 */
   onSpecialClick?: (special: InlineSpecial) => void;
   /** 输入 `@` 时上报提及触发；没有 @ 时上报 null（关闭菜单）。 */
@@ -270,6 +282,8 @@ export function InlineEditor(props: InlineEditorProps) {
     onFocus,
     onBlur,
     onPasteText,
+    onPasteImage,
+    onLinkShortcut,
     onSlash,
     onSpecialClick,
     onMention,
@@ -359,14 +373,37 @@ export function InlineEditor(props: InlineEditorProps) {
       wrapRange(range, () => anchor);
     } else if (mark.kind === "color" || mark.kind === "bg") {
       if (!hadSelection) return;
-      const selector = mark.kind === "color" ? "span[style]" : "span[style]";
-      const existing = findEnclosingMark(element, range.startContainer, selector);
-      if (existing && styleColor(existing, mark.kind)) {
-        unwrapElement(existing);
+      const cssProp = mark.kind === "color" ? "color" : "background-color";
+      const existing = findEnclosingMark(element, range.startContainer, "span[style]");
+      const currentVal = existing ? styleColor(existing, mark.kind) : undefined;
+      if (!mark.value || (existing && currentVal && currentVal.toLowerCase() === mark.value.toLowerCase())) {
+        if (existing) {
+          existing.style.removeProperty(cssProp);
+          if (!existing.getAttribute("style")?.trim()) unwrapElement(existing);
+        }
+      } else if (existing && existing.textContent === range.toString()) {
+        existing.style.setProperty(cssProp, mark.value);
       } else {
         wrapRange(range, () => {
           const span = document.createElement("span");
-          span.style.setProperty(mark.kind === "color" ? "color" : "background-color", mark.value);
+          span.style.setProperty(cssProp, mark.value);
+          return span;
+        });
+      }
+    } else if (mark.kind === "fontSize") {
+      if (!hadSelection) return;
+      const existing = findEnclosingMark(element, range.startContainer, "span[style]");
+      if (mark.value === null) {
+        if (existing) {
+          existing.style.removeProperty("font-size");
+          if (!existing.getAttribute("style")?.trim()) unwrapElement(existing);
+        }
+      } else if (existing && existing.textContent === range.toString()) {
+        existing.style.setProperty("font-size", `${mark.value}px`);
+      } else {
+        wrapRange(range, () => {
+          const span = document.createElement("span");
+          span.style.setProperty("font-size", `${mark.value}px`);
           return span;
         });
       }
@@ -469,15 +506,29 @@ export function InlineEditor(props: InlineEditorProps) {
     lastSerializedRef.current = spansToHtml(next, footnoteNumbers);
     onChangeRef.current(next);
     const text = next.map((span) => span.equation ?? span.text).join("");
-    // 斜杠菜单：段落以 “/” 开头时弹出。
-    if (onSlash && text.startsWith("/")) {
-      const box = rect();
-      onSlash(blockId, box ? { x: box.left, y: box.bottom + 6 } : null);
+    const offsets = getOffsets();
+    const cursor = Math.max(0, Math.min(offsets.end, text.length));
+    // 斜杠菜单：支持行首 `/` 以及句中空白/中文标点后的 `/查询词`（排除 URL 中的 `://` 或路径）。
+    if (onSlash) {
+      const slashIndex = text.lastIndexOf("/", cursor - 1);
+      const prevChar = slashIndex > 0 ? text[slashIndex - 1] ?? "" : "";
+      const validBoundary = slashIndex === 0 || /[\s，。；：！？、（【《“‘(]/.test(prevChar);
+      const slashQuery = slashIndex >= 0 ? text.slice(slashIndex + 1, cursor) : "";
+      if (slashIndex >= 0 && validBoundary && !/[\s/]/.test(slashQuery) && slashQuery.length <= 24) {
+        const box = rect();
+        onSlash(blockId, {
+          query: slashQuery,
+          start: slashIndex,
+          end: cursor,
+          x: box ? box.left : 240,
+          y: box ? box.bottom + 6 : 240,
+        });
+      } else {
+        onSlash(blockId, null);
+      }
     }
     // 提及菜单：光标前最近一个 @ 且中间没有空白时打开菜单（带查询词）。
     if (onMention) {
-      const offsets = getOffsets();
-      const cursor = Math.max(0, Math.min(offsets.end, text.length));
       const atIndex = text.lastIndexOf("@", cursor - 1);
       const query = atIndex >= 0 ? text.slice(atIndex + 1, cursor) : "";
       if (atIndex >= 0 && !/\s/.test(query) && cursor - atIndex <= 40) {
@@ -531,14 +582,27 @@ export function InlineEditor(props: InlineEditorProps) {
     const element = ref.current;
     if (!element) return;
     const meta = event.metaKey || event.ctrlKey;
-    if (meta && event.shiftKey && !event.altKey && event.key.toLowerCase() === "h") {
-      event.preventDefault();
-      format({ kind: "highlight" });
-      return;
+    if (meta && event.shiftKey && !event.altKey) {
+      const sk = event.key.toLowerCase();
+      if (sk === "h") {
+        event.preventDefault();
+        format({ kind: "highlight" });
+        return;
+      }
+      if (sk === "x") {
+        event.preventDefault();
+        format({ kind: "strike" });
+        return;
+      }
     }
     if (meta && !event.shiftKey && !event.altKey) {
       const key = event.key.toLowerCase();
-      // 注意：Ctrl/⌘+S 被外层捕获为「立即保存」，这里不再映射删除线，避免一个快捷键两种行为。
+      if (key === "k" && onLinkShortcut) {
+        event.preventDefault();
+        onLinkShortcut();
+        return;
+      }
+      // 注意：Ctrl/⌘+S 被外层捕获为「立即保存」，删除线使用 Ctrl/⌘+Shift+X，行内代码使用 Ctrl/⌘+E。
       const mark: InlineFormat | undefined =
         key === "b"
           ? { kind: "bold" }
@@ -546,7 +610,9 @@ export function InlineEditor(props: InlineEditorProps) {
             ? { kind: "italic" }
             : key === "u"
               ? { kind: "underline" }
-              : undefined;
+              : key === "e"
+                ? { kind: "code" }
+                : undefined;
       if (mark) {
         event.preventDefault();
         format(mark);
@@ -566,12 +632,56 @@ export function InlineEditor(props: InlineEditorProps) {
       event.preventDefault();
       return;
     }
+    // 1. 剪贴板图片直贴（截图 Ctrl+V → 自动上传插入图片块）
+    const files = Array.from(event.clipboardData?.files ?? []);
+    const imageFile = files.find((f) => /^image\/(png|jpe?g|webp|gif)$/i.test(f.type));
+    if (imageFile && onPasteImage) {
+      event.preventDefault();
+      onPasteImage(imageFile);
+      return;
+    }
     event.preventDefault();
     const text = event.clipboardData.getData("text/plain");
-    if (!text) return;
-    if (onPasteText && /\r?\n/.test(text)) {
+    const html = event.clipboardData.getData("text/html");
+    if (onPasteText && text && /\r?\n/.test(text)) {
       if (onPasteText(text, getOffsets())) return;
     }
+    // 2. 单段富文本 HTML 粘贴：通过 readSpansFromDom 安全洗白保留粗体/斜体/代码/颜色/链接
+    if (html && !/<(p|div|h[1-6]|ul|ol|li|table|pre|blockquote)\b/i.test(html)) {
+      try {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const parsed = readSpansFromDom(doc.body);
+        const element = ref.current;
+        const range = element ? selectionRange(element) : null;
+        if (parsed.length > 0 && element && range) {
+          range.deleteContents();
+          const holder = document.createElement("span");
+          holder.innerHTML = spansToHtml(parsed, footnoteNumbers);
+          const frag = document.createDocumentFragment();
+          let lastNode: Node | null = null;
+          while (holder.firstChild) {
+            lastNode = holder.firstChild;
+            frag.appendChild(holder.firstChild);
+          }
+          range.insertNode(frag);
+          if (lastNode) {
+            const after = document.createRange();
+            after.setStartAfter(lastNode);
+            after.collapse(true);
+            const sel = window.getSelection();
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(after);
+            }
+          }
+          emitChange();
+          return;
+        }
+      } catch {
+        // 回退纯文本粘贴
+      }
+    }
+    if (!text) return;
     insertPlainText(text);
   };
 

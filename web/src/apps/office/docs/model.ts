@@ -1742,6 +1742,7 @@ export function insertTextInSpans(spans: InlineSpan[], offset: number, text: str
         ...(styleSource.highlight ? { highlight: true } : {}),
         ...(styleSource.color ? { color: styleSource.color } : {}),
         ...(styleSource.bg ? { bg: styleSource.bg } : {}),
+        ...(styleSource.fontSize ? { fontSize: styleSource.fontSize } : {}),
         ...(styleSource.link ? { link: styleSource.link } : {}),
       }
     : { text };
@@ -1853,6 +1854,7 @@ function wrapMark(html: string, span: InlineSpan): string {
   const styles: string[] = [];
   if (span.color) styles.push(`color:${span.color}`);
   if (span.bg) styles.push(`background-color:${span.bg}`);
+  if (span.fontSize) styles.push(`font-size:${span.fontSize}px`);
   if (styles.length) result = `<span style="${styles.join(";")}">${result}</span>`;
   if (span.link) result = `<a href="${escapeHtml(span.link)}" data-link="1">${result}</a>`;
   return result;
@@ -1909,6 +1911,7 @@ interface DomMarks {
   highlight?: boolean;
   color?: string;
   bg?: string;
+  fontSize?: number;
   link?: string;
 }
 
@@ -1932,6 +1935,13 @@ function marksOfElement(element: Element, inherited: DomMarks): DomMarks {
     const bg =
       /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style)?.[1]?.trim() ?? undefined;
     if (bg) marks.bg = bg;
+    const fsMatch = /(?:^|;)\s*font-size\s*:\s*([0-9.]+)\s*(px|pt)?/i.exec(style);
+    if (fsMatch) {
+      const rawNum = Number(fsMatch[1]);
+      const unit = (fsMatch[2] ?? "px").toLowerCase();
+      const px = Math.round(unit === "pt" ? rawNum * (4 / 3) : rawNum);
+      if (Number.isFinite(px) && px >= 12 && px <= 32) marks.fontSize = px;
+    }
   }
   return marks;
 }
@@ -1974,6 +1984,7 @@ export function readSpansFromDom(root: HTMLElement): InlineSpan[] {
     if (marks.highlight) span.highlight = true;
     if (marks.color) span.color = marks.color;
     if (marks.bg) span.bg = marks.bg;
+    if (marks.fontSize) span.fontSize = marks.fontSize;
     if (marks.link) span.link = marks.link;
     const previous = spans[spans.length - 1];
     if (
@@ -1988,6 +1999,7 @@ export function readSpansFromDom(root: HTMLElement): InlineSpan[] {
       previous.highlight === span.highlight &&
       previous.color === span.color &&
       previous.bg === span.bg &&
+      previous.fontSize === span.fontSize &&
       previous.link === span.link
     ) {
       previous.text += span.text;

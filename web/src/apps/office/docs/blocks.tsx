@@ -6,9 +6,17 @@
  */
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
-import { InlineEditor, type FocusRequest, type InlineEditorHandle, type InlineSpecial, type MentionTrigger } from "./InlineEditor";
+import {
+  InlineEditor,
+  type FocusRequest,
+  type InlineEditorHandle,
+  type InlineSpecial,
+  type MentionTrigger,
+  type SlashTrigger,
+} from "./InlineEditor";
 import { renderEquationHtml } from "./katex";
 import { CODE_LANGUAGES, highlightToHtml, normalizeCodeLanguage, tokenizeCode } from "./highlight";
+import { MERMAID_TEMPLATES, renderMermaidSvg, type DiagramKind } from "./mermaid-svg";
 import {
   BLOCK_TYPE_LABEL,
   COLUMN_RATIO_PRESETS,
@@ -74,6 +82,7 @@ import {
 } from "./model";
 import type {
   BlockType,
+  CalloutTone,
   DocBlock,
   DocSubpageNode,
   DocTocEntry,
@@ -115,7 +124,10 @@ export interface BlockBridge {
   convertBlock: (blockId: string, type: BlockType, level?: number) => void;
   keyDown: (event: ReactKeyboardEvent<HTMLDivElement>, block: DocBlock, offsets: { start: number; end: number }) => boolean;
   pasteText: (block: DocBlock, text: string, offsets: { start: number; end: number }) => boolean;
-  slash: (blockId: string, position: { x: number; y: number } | null) => void;
+  pasteImage?: (blockId: string, file: File) => void;
+  openLinkDialog?: () => void;
+  notify?: (message: string, kind?: "ok" | "error") => void;
+  slash: (blockId: string, trigger: SlashTrigger | null) => void;
   openAddMenu: (blockId: string, anchor: HTMLElement) => void;
   openBlockMenu: (blockId: string, anchor: HTMLElement) => void;
   comment: (blockId: string) => void;
@@ -183,7 +195,38 @@ const CALLOUT_TONE: Record<string, string> = {
   red: "doc-callout-red",
   purple: "doc-callout-purple",
   gray: "doc-callout-gray",
+  cyan: "doc-callout-cyan",
+  teal: "doc-callout-teal",
+  lime: "doc-callout-lime",
+  orange: "doc-callout-orange",
+  pink: "doc-callout-pink",
+  indigo: "doc-callout-indigo",
+  brown: "doc-callout-brown",
+  slate: "doc-callout-slate",
 };
+
+const CALLOUT_TONE_SWATCHES: Array<{ tone: CalloutTone; label: string; bg: string }> = [
+  { tone: "blue", label: "飞书蓝", bg: "#e8f0ff" },
+  { tone: "cyan", label: "晴空青", bg: "#e6f7fb" },
+  { tone: "teal", label: "碧水绿", bg: "#e6f7f4" },
+  { tone: "green", label: "翠竹绿", bg: "#e7f6ec" },
+  { tone: "lime", label: "新芽绿", bg: "#f1f9e6" },
+  { tone: "yellow", label: "暖阳黄", bg: "#fdf5e3" },
+  { tone: "orange", label: "琥珀橙", bg: "#fff1e6" },
+  { tone: "red", label: "珊瑚红", bg: "#fdecec" },
+  { tone: "pink", label: "樱花粉", bg: "#fdeaf3" },
+  { tone: "purple", label: "丁香紫", bg: "#f2ecfd" },
+  { tone: "indigo", label: "靛青蓝", bg: "#eceefe" },
+  { tone: "brown", label: "摩卡棕", bg: "#f5eee8" },
+  { tone: "slate", label: "雾霭蓝灰", bg: "#edf1f5" },
+  { tone: "gray", label: "中性灰", bg: "#f2f4f6" },
+];
+
+const CALLOUT_EMOJIS = [
+  "💡", "📌", "⚠️", "✅", "🔥", "📝", "🎯", "🚀",
+  "💬", "📣", "🛠", "📊", "🧠", "⭐", "🔒", "📅",
+  "🧪", "🎉", "❓", "🧭", "🏆", "🔔", "🧩", "📎",
+];
 
 /** 表格单元格底色 / 文字颜色候选（与服务端颜色白名单兼容）。 */
 const TABLE_BG_COLORS = ["#fff3b0", "#dcefe2", "#e8f0ff", "#fbe3df", "#e8e0f4", "#f2f4f6"];
@@ -203,8 +246,12 @@ function numberedIndex(blocks: DocBlock[], index: number): number {
 
 function blockIndentStyle(block: DocBlock): CSSProperties | undefined {
   const indent = block.indent ?? 0;
-  if (!indent) return undefined;
-  return { marginLeft: indent * 26 };
+  const align = block.type !== "image" ? block.align : undefined;
+  if (!indent && !align) return undefined;
+  return {
+    ...(indent ? { marginLeft: indent * 26 } : {}),
+    ...(align ? { textAlign: align } : {}),
+  };
 }
 
 // ------------------------------------------------------------- 代码块（高亮）
@@ -234,7 +281,134 @@ const LANGUAGE_LABELS: Record<string, string> = {
   xml: "XML",
 };
 
+function DiagramBlockView({ block, bridge }: { block: DocBlock; bridge: BlockBridge }) {
+  const source = block.text ?? "";
+  const [mode, setMode] = useState<"preview" | "split" | "code">(() => (source.trim() ? "split" : "split"));
+  const [zoom, setZoom] = useState(100);
+  const [copied, setCopied] = useState(false);
+  const rendered = renderMermaidSvg(source);
+  const copy = async () => {
+    const ok = await copyPlainText(source);
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="doc-mermaid" data-testid="doc-mermaid" data-diagram-kind={rendered.kind}>
+      <div className="doc-mermaid-head">
+        <select
+          className="doc-code-lang"
+          data-testid="doc-code-language"
+          value="mermaid"
+          title="图表或代码语言"
+          aria-label="代码语言"
+          onChange={(event) => bridge.changeBlock(block.id, { language: event.target.value })}
+        >
+          <option value="mermaid">流程图 / Mermaid</option>
+          {CODE_LANGUAGES.map((code) => (
+            <option key={code} value={code}>
+              {LANGUAGE_LABELS[code] ?? code}
+            </option>
+          ))}
+        </select>
+        <div className="doc-mermaid-templates" role="group" aria-label="图表模板">
+          {(Object.keys(MERMAID_TEMPLATES) as DiagramKind[]).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              className={`doc-mini-btn ${rendered.kind === kind ? "active" : ""}`}
+              data-testid={`doc-mermaid-tpl-${kind}`}
+              title={`套用${MERMAID_TEMPLATES[kind].label}模板`}
+              onClick={() => bridge.changeBlock(block.id, { text: MERMAID_TEMPLATES[kind].code })}
+            >
+              {MERMAID_TEMPLATES[kind].label}
+            </button>
+          ))}
+        </div>
+        <span className="doc-code-head-spacer" aria-hidden />
+        <div className="doc-mermaid-modes" role="group" aria-label="视图模式">
+          {(
+            [
+              ["preview", "预览"],
+              ["split", "分栏"],
+              ["code", "源码"],
+            ] as const
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              className={`doc-mini-btn ${mode === m ? "active" : ""}`}
+              data-testid={`doc-mermaid-mode-${m}`}
+              onClick={() => setMode(m)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {mode !== "code" ? (
+          <div className="doc-mermaid-zoom">
+            <button
+              type="button"
+              className="doc-mini-btn"
+              title="缩小"
+              onClick={() => setZoom((z) => Math.max(50, z - 15))}
+            >
+              −
+            </button>
+            <button type="button" className="doc-mini-btn" title="重置缩放" onClick={() => setZoom(100)}>
+              {zoom}%
+            </button>
+            <button
+              type="button"
+              className="doc-mini-btn"
+              title="放大"
+              onClick={() => setZoom((z) => Math.min(200, z + 15))}
+            >
+              +
+            </button>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className="doc-mini-btn doc-code-copy"
+          data-testid="doc-code-copy"
+          title="复制 Mermaid 源码"
+          onClick={() => void copy()}
+        >
+          {copied ? "已复制" : "复制"}
+        </button>
+      </div>
+      <div className={`doc-mermaid-body mode-${mode}`}>
+        {mode !== "preview" ? (
+          <textarea
+            className="doc-mermaid-input"
+            data-testid="doc-mermaid-input"
+            value={source}
+            spellCheck={false}
+            aria-label="Mermaid 图表源码"
+            placeholder={"输入 Mermaid 语法，例如：\nflowchart LR\n  A[开始] --> B{判断}\n  B -->|通过| C[完成]"}
+            rows={Math.max(5, Math.min(16, source.split("\n").length + 1))}
+            onChange={(event) => bridge.changeBlock(block.id, { text: event.target.value })}
+          />
+        ) : null}
+        {mode !== "code" ? (
+          <div className="doc-mermaid-canvas" data-testid="doc-mermaid-svg">
+            <div
+              className="doc-mermaid-zoom-inner"
+              style={{ transform: zoom === 100 ? undefined : `scale(${zoom / 100})`, transformOrigin: "top center" }}
+              dangerouslySetInnerHTML={{ __html: rendered.svg }}
+            />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function CodeBlockView({ block, bridge }: { block: DocBlock; bridge: BlockBridge }) {
+  if ((block.language ?? "").trim().toLowerCase() === "mermaid") {
+    return <DiagramBlockView block={block} bridge={bridge} />;
+  }
   const [copied, setCopied] = useState(false);
   const preRef = useRef<HTMLPreElement | null>(null);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
@@ -263,7 +437,7 @@ function CodeBlockView({ block, bridge }: { block: DocBlock; bridge: BlockBridge
           className="doc-code-lang"
           data-testid="doc-code-language"
           value={language}
-          title="代码语言（支持 14 种语法高亮）"
+          title="代码语言（支持 14 种语法高亮及 Mermaid 图表）"
           aria-label="代码语言"
           onChange={(event) => bridge.changeBlock(block.id, { language: event.target.value })}
         >
@@ -272,6 +446,7 @@ function CodeBlockView({ block, bridge }: { block: DocBlock; bridge: BlockBridge
               {LANGUAGE_LABELS[code] ?? code}
             </option>
           ))}
+          <option value="mermaid">流程图 / Mermaid</option>
         </select>
         <span className="doc-code-head-hint">{tokens.filter((token) => token.type !== "plain").length ? "已高亮" : "纯文本"}</span>
         <span className="doc-code-head-spacer" aria-hidden />
@@ -1081,12 +1256,15 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
   const dropActive = bridge.dropTarget?.blockId === block.id;
   const selected = bridge.selectedBlockIds.has(block.id);
   const draggable = !bridge.readOnly;
+  // 高亮块图标与 14 色弹层
+  const [calloutPickerOpen, setCalloutPickerOpen] = useState(false);
   // 表格区域选择：点选一个单元格作为锚点，Shift+点击另一个扩展为矩形选区。
   const [cellAnchor, setCellAnchor] = useState<CellPos | null>(null);
   const [cellFocus, setCellFocus] = useState<CellPos | null>(null);
   // 列宽拖拽：拖动期间用本地宽度预览，pointerup 时才写回模型（避免每次 move 都保存）。
   const [dragWidths, setDragWidths] = useState<number[] | null>(null);
   const widthDragRef = useRef<{ startX: number; widths: number[]; col: number } | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
   const inlineProps = {
     blockId: block.id,
     readOnly: bridge.readOnly,
@@ -1097,7 +1275,9 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>, offsets: { start: number; end: number }) =>
       bridge.keyDown(event, block, offsets),
     onPasteText: (text: string, offsets: { start: number; end: number }) => bridge.pasteText(block, text, offsets),
-    onSlash: (blockId: string, position: { x: number; y: number } | null) => bridge.slash(blockId, position),
+    onPasteImage: bridge.pasteImage ? (file: File) => bridge.pasteImage!(block.id, file) : undefined,
+    onLinkShortcut: bridge.openLinkDialog,
+    onSlash: (blockId: string, trigger: SlashTrigger | null) => bridge.slash(blockId, trigger),
     onSpecialClick: (special: InlineSpecial) => {
       if (special.kind === "equation") {
         bridge.editInlineEquation(block.id, special.latex);
@@ -1243,17 +1423,53 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
             <button
               type="button"
               className="doc-callout-emoji"
-              title="切换高亮块配色"
-              aria-label="切换高亮块配色"
-              onClick={() => {
-                const tones = ["blue", "green", "yellow", "red", "purple", "gray"] as const;
-                const current = tones.indexOf(block.tone ?? "blue");
-                bridge.changeBlock(block.id, { tone: tones[(current + 1) % tones.length] });
-              }}
+              data-testid="doc-callout-emoji"
+              title="更换图标与高亮块配色（14 种飞书主题色）"
+              aria-label="更换图标与高亮块配色"
+              aria-expanded={calloutPickerOpen}
+              onClick={() => setCalloutPickerOpen((open) => !open)}
             >
               {block.emoji ?? "💡"}
             </button>
             <div className="doc-callout-body">{editable("高亮块内容")}</div>
+            {calloutPickerOpen ? (
+              <>
+                <div className="doc-callout-picker-backdrop" onClick={() => setCalloutPickerOpen(false)} />
+                <div className="doc-callout-picker" data-testid="doc-callout-picker" role="dialog" aria-label="高亮块图标与配色">
+                  <div className="doc-callout-picker-label">背景与边框配色</div>
+                  <div className="doc-callout-tone-grid">
+                    {CALLOUT_TONE_SWATCHES.map((item) => (
+                      <button
+                        key={item.tone}
+                        type="button"
+                        className={`doc-callout-tone-swatch ${(block.tone ?? "blue") === item.tone ? "active" : ""}`}
+                        data-testid={`doc-callout-tone-${item.tone}`}
+                        style={{ background: item.bg }}
+                        title={item.label}
+                        aria-label={item.label}
+                        onClick={() => bridge.changeBlock(block.id, { tone: item.tone })}
+                      />
+                    ))}
+                  </div>
+                  <div className="doc-callout-picker-label">常用图标</div>
+                  <div className="doc-callout-emoji-grid">
+                    {CALLOUT_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        className={`doc-callout-emoji-option ${(block.emoji ?? "💡") === em ? "active" : ""}`}
+                        onClick={() => {
+                          bridge.changeBlock(block.id, { emoji: em });
+                          setCalloutPickerOpen(false);
+                        }}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : null}
           </div>
         );
       case "code":
@@ -1311,6 +1527,41 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
           if (colCount <= 1) return;
           applyRows(rows.map((row) => row.slice(0, -1)));
         };
+        const insertRowAt = (targetIndex: number) => {
+          const next = rows.map((row) => [...row]);
+          const clamped = Math.max(0, Math.min(next.length, targetIndex));
+          next.splice(clamped, 0, Array.from({ length: colCount }, () => ""));
+          applyRows(next);
+        };
+        const deleteRowAt = (targetIndex: number) => {
+          if (rows.length <= 1) return;
+          applyRows(rows.filter((_, idx) => idx !== targetIndex).map((row) => [...row]));
+        };
+        const insertColAt = (targetIndex: number) => {
+          const clamped = Math.max(0, Math.min(colCount, targetIndex));
+          applyRows(
+            rows.map((row) => {
+              const copy = [...row];
+              copy.splice(clamped, 0, "");
+              return copy;
+            }),
+          );
+        };
+        const deleteColAt = (targetIndex: number) => {
+          if (colCount <= 1) return;
+          applyRows(rows.map((row) => row.filter((_, idx) => idx !== targetIndex)));
+        };
+        const focusTableCell = (r: number, c: number) => {
+          window.setTimeout(() => {
+            const label = `${columnIndexToLabel(c + 1)}${r + 1}`;
+            const field = tableWrapRef.current?.querySelector<HTMLElement>(`[data-cell="${label}"] textarea, [data-cell="${label}"] input`);
+            if (field) {
+              field.focus();
+              setCellAnchor({ row: r, col: c });
+              setCellFocus(null);
+            }
+          }, 0);
+        };
         const selectCell = (position: CellPos, extend: boolean) => {
           if (extend) setCellFocus(position);
           else {
@@ -1322,7 +1573,7 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
           if (!selection || !canMergeRect(selection)) return;
           const next = addTableCellMerge(block.merges, selection);
           if (next.length === (block.merges ?? []).length) {
-            window.alert("该区域与已有合并单元格重叠，请先拆分原合并。");
+            if (bridge.notify) bridge.notify("该区域与已有合并单元格重叠，请先拆分原合并", "error");
             return;
           }
           bridge.changeBlock(block.id, { merges: next });
@@ -1390,6 +1641,8 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
                 }
               : undefined;
             const Tag = isHeader ? "th" : "td";
+            const cellVal = row[colIndex] ?? "";
+            const lineCount = Math.max(1, cellVal.split("\n").length);
             cells.push(
               <Tag
                 key={colIndex}
@@ -1400,11 +1653,49 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
                 data-cell={`${columnIndexToLabel(colIndex + 1)}${rowIndex + 1}`}
                 onClick={(event) => selectCell({ row: rowIndex, col: colIndex }, event.shiftKey)}
               >
-                <input
-                  value={row[colIndex] ?? ""}
+                <textarea
+                  className="doc-table-cell-input"
+                  rows={lineCount}
+                  value={cellVal}
                   aria-label={`单元格 ${rowIndex + 1}-${colIndex + 1}`}
-                  style={cellStyle && style?.color ? { color: style.color } : undefined}
+                  style={cellStyle && style?.color ? { color: style.color, textAlign: style.align } : style?.align ? { textAlign: style.align } : undefined}
+                  onFocus={() => {
+                    if (!cellAnchor || cellAnchor.row !== rowIndex || cellAnchor.col !== colIndex) {
+                      setCellAnchor({ row: rowIndex, col: colIndex });
+                      setCellFocus(null);
+                    }
+                  }}
                   onChange={(event) => updateCell(rowIndex, colIndex, event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const delta = event.shiftKey ? -1 : 1;
+                      let nextC = colIndex + delta;
+                      let nextR = rowIndex;
+                      if (nextC >= colCount) {
+                        nextC = 0;
+                        nextR = rowIndex + 1;
+                      } else if (nextC < 0) {
+                        nextC = colCount - 1;
+                        nextR = rowIndex - 1;
+                      }
+                      if (nextR >= rows.length && delta > 0) {
+                        addRow();
+                        focusTableCell(rows.length, 0);
+                      } else if (nextR >= 0 && nextR < rows.length) {
+                        focusTableCell(nextR, nextC);
+                      }
+                    } else if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+                      event.preventDefault();
+                      if (rowIndex + 1 < rows.length) {
+                        focusTableCell(rowIndex + 1, colIndex);
+                      } else {
+                        addRow();
+                        focusTableCell(rows.length, colIndex);
+                      }
+                    }
+                  }}
                 />
               </Tag>,
             );
@@ -1413,7 +1704,7 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
         };
         const headerRowEnabled = block.header !== false;
         return (
-          <div className="doc-table-wrap" data-testid="doc-table">
+          <div className="doc-table-wrap" data-testid="doc-table" ref={tableWrapRef}>
             <div className="doc-table-resizers" data-testid="doc-table-resize">
               {widths.map((width, index) => (
                 <span key={index} className="doc-table-resizer-track" style={{ flex: `${width} 0 0` }}>
@@ -1432,35 +1723,114 @@ export function BlockRow({ block, index, blocks, depth, bridge, folded = false, 
                 </span>
               ))}
             </div>
-            <table className="doc-table" style={fixedWidths ? { tableLayout: "fixed", width: "100%" } : undefined}>
-              {fixedWidths ? (
-                <colgroup>
-                  {widths.map((width, index) => (
-                    <col key={index} style={{ width }} />
-                  ))}
-                </colgroup>
+            <div className="doc-table-grid-box">
+              <table className="doc-table" style={fixedWidths ? { tableLayout: "fixed", width: "100%" } : undefined}>
+                {fixedWidths ? (
+                  <colgroup>
+                    {widths.map((width, index) => (
+                      <col key={index} style={{ width }} />
+                    ))}
+                  </colgroup>
+                ) : null}
+                {headerRowEnabled ? <thead><tr>{renderCells(rows[0] ?? [], 0, true)}</tr></thead> : null}
+                <tbody>
+                  {(headerRowEnabled ? rows.slice(1) : rows).map((row, offset) => {
+                    const rowIndex = headerRowEnabled ? offset + 1 : offset;
+                    return <tr key={rowIndex}>{renderCells(row, rowIndex, false)}</tr>;
+                  })}
+                </tbody>
+              </table>
+              {!bridge.readOnly ? (
+                <button
+                  type="button"
+                  className="doc-table-edge-col"
+                  title="在右侧新增一列"
+                  aria-label="在右侧新增一列"
+                  onClick={addCol}
+                >
+                  +
+                </button>
               ) : null}
-              {headerRowEnabled ? <thead><tr>{renderCells(rows[0] ?? [], 0, true)}</tr></thead> : null}
-              <tbody>
-                {(headerRowEnabled ? rows.slice(1) : rows).map((row, offset) => {
-                  const rowIndex = headerRowEnabled ? offset + 1 : offset;
-                  return <tr key={rowIndex}>{renderCells(row, rowIndex, false)}</tr>;
-                })}
-              </tbody>
-            </table>
+            </div>
+            {!bridge.readOnly ? (
+              <button
+                type="button"
+                className="doc-table-edge-row"
+                title="在底部新增一行"
+                aria-label="在底部新增一行"
+                onClick={addRow}
+              >
+                + 添加一行
+              </button>
+            ) : null}
             <div className="doc-table-actions" data-testid="doc-table-toolbar">
               <button type="button" className="doc-mini-btn" onClick={addRow} title="增加一行">
                 + 行
               </button>
-              <button type="button" className="doc-mini-btn" onClick={removeRow} title="删除一行">
+              <button type="button" className="doc-mini-btn" onClick={removeRow} title="删除末尾行">
                 − 行
               </button>
               <button type="button" className="doc-mini-btn" onClick={addCol} title="增加一列">
                 + 列
               </button>
-              <button type="button" className="doc-mini-btn" onClick={removeCol} title="删除一列">
+              <button type="button" className="doc-mini-btn" onClick={removeCol} title="删除末尾列">
                 − 列
               </button>
+              {cellAnchor ? (
+                <>
+                  <span className="doc-table-divider" aria-hidden />
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    title="在当前行上方插入一行"
+                    onClick={() => insertRowAt(cellAnchor.row)}
+                  >
+                    ↑ 插行
+                  </button>
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    title="在当前行下方插入一行"
+                    onClick={() => insertRowAt(cellAnchor.row + 1)}
+                  >
+                    ↓ 插行
+                  </button>
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    disabled={rows.length <= 1}
+                    title="删除当前所在行"
+                    onClick={() => deleteRowAt(cellAnchor.row)}
+                  >
+                    删行
+                  </button>
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    title="在当前列左侧插入一列"
+                    onClick={() => insertColAt(cellAnchor.col)}
+                  >
+                    ← 插列
+                  </button>
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    title="在当前列右侧插入一列"
+                    onClick={() => insertColAt(cellAnchor.col + 1)}
+                  >
+                    → 插列
+                  </button>
+                  <button
+                    type="button"
+                    className="doc-mini-btn"
+                    disabled={colCount <= 1}
+                    title="删除当前所在列"
+                    onClick={() => deleteColAt(cellAnchor.col)}
+                  >
+                    删列
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 className={`doc-mini-btn ${headerRowEnabled ? "active" : ""}`}
@@ -2074,12 +2444,24 @@ function staticBlock(
           <div className="doc-callout-body" dangerouslySetInnerHTML={{ __html: spansToHtml(block.spans, footnoteNumbers) }} />
         </div>
       );
-    case "code":
+    case "code": {
+      if ((block.language ?? "").trim().toLowerCase() === "mermaid") {
+        const rendered = renderMermaidSvg(block.text ?? "");
+        return (
+          <div
+            className="doc-mermaid doc-mermaid-static"
+            data-testid="doc-mermaid"
+            data-diagram-kind={rendered.kind}
+            dangerouslySetInnerHTML={{ __html: rendered.svg }}
+          />
+        );
+      }
       return (
         <pre className="doc-static-code" data-language={normalizeCodeLanguage(block.language)}>
           <code dangerouslySetInnerHTML={{ __html: highlightToHtml(block.text ?? "", block.language) }} />
         </pre>
       );
+    }
     case "equation":
       return (
         <div className="doc-equation doc-equation-static" data-testid="doc-equation-block" data-latex={block.latex ?? ""}>
@@ -2316,7 +2698,11 @@ function StaticBlock({
   commentBridge?: StaticCommentBridge;
 }) {
   return (
-    <div className={`doc-static-block doc-block-${block.type}`} data-block-id={block.id}>
+    <div
+      className={`doc-static-block doc-block-${block.type}`}
+      data-block-id={block.id}
+      style={blockIndentStyle(block)}
+    >
       {staticBlock(block, toc, footnoteNumbers, commentBridge)}
     </div>
   );

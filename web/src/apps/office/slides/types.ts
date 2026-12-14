@@ -280,6 +280,13 @@ export interface ShapeElement extends ElementBase {
   stroke?: string;
   strokeWidth: number;
   radius: number;
+  /** v1.0.5 对标飞书演示：形状内嵌文本。 */
+  text?: string;
+  textColor?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  align?: TextAlign;
 }
 
 export interface TableElement extends ElementBase {

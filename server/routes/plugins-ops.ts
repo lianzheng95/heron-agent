@@ -11,6 +11,7 @@ import { answerOnboarding, ensureOnboarding, skipOnboarding, startOnboarding } f
 import { askOnboardingModel } from "../onboarding-llm.js";
 import { appendProfileEntry, type ProfileDimension } from "../memory.js";
 import { recordMemoryItem } from "../memory-rsi.js";
+import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { buildArxivSearchQuery } from "../gateway.js";
 import { assertPublicUrlSyntax } from "../net.js";
 import { log } from "../logger.js";
@@ -61,6 +62,23 @@ export function registerPluginOpsRoutes(
     if (!Object.keys(patch).length) return fail(res, 400, "bad_request", "没有可保存的字段");
     const view = runtime.updatePlugin(req.params.id, patch);
     if (!view) return fail(res, 404, "plugin_not_found", "没有这个插件");
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "插件中心",
+        title:
+          typeof patch.enabled === "boolean"
+            ? `${patch.enabled ? "启用" : "停用"}插件「${view.name}」`
+            : `更新插件配置「${view.name}」`,
+        summary: view.description?.slice(0, 140),
+        targetRef: `plugin:${view.id}`,
+        url: "#/plugins",
+        dedupeKey: `plugin_cfg:${view.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", pluginId: view.id, enabled: view.enabled },
+      }),
+    );
     res.json({ ok: true, plugin: view });
   });
 
@@ -419,6 +437,21 @@ export function registerPluginOpsRoutes(
       answerId: typeof req.body?.answerId === "string" ? req.body.answerId : undefined,
     });
     if (!result.ok) return fail(res, 400, "probe_not_found", result.error ?? "问题已过期");
+    if (action === "answer" && result.entry) {
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "memory",
+          source: "画像探针",
+          title: "回答渐进画像询问并完善偏好",
+          summary: result.entry.text.replace(/\s+/g, " ").slice(0, 140),
+          targetRef: "profile:probe",
+          url: "#/settings",
+          dedupeKey: `probe_answer:${questionId}`,
+          metadata: { actor: "user", questionId, dimension: result.entry.dimension },
+        }),
+      );
+    }
     res.json({ ok: true, profileProbe: result.profileProbe, entry: result.entry });
   });
 

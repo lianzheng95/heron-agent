@@ -692,6 +692,8 @@ export interface SheetTab {
   hidden?: boolean;
   /** Batch 16：打印设置（区域 / 重复标题 / 纸张方向 / 缩放 / 主题 / 网格线等）。 */
   printSetup?: PrintSetup;
+  /** v1.0.5：工作表底部标签颜色（#hex / rgb() / CSS 颜色名）。 */
+  tabColor?: string;
 }
 
 export interface WorkbookContent {
@@ -748,6 +750,13 @@ const CHART_TYPES: readonly ChartType[] = [
 
 const COLOR_PATTERN =
   /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(?:,\s*[\d.]+\s*)?\)|[a-zA-Z]{3,20})$/;
+
+/** 清洗工作表标签颜色（非法或空返回 undefined）。 */
+export function sanitizeTabColor(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed && COLOR_PATTERN.test(trimmed) ? trimmed : undefined;
+}
 
 const SHEET_NAME_BAD = /[\\/?*[\]:]/;
 
@@ -1363,6 +1372,8 @@ function normalizeSheet(raw: unknown, fallbackName: string, usedNames: Set<strin
   const protection = normalizeProtection(record.protection, sheet);
   if (protection) sheet.protection = protection;
   if (record.hidden === true) sheet.hidden = true;
+  const tabColor = sanitizeTabColor(record.tabColor);
+  if (tabColor) sheet.tabColor = tabColor;
   // Batch 16：打印设置（旧工作簿没有该字段时保持 undefined，读写完全向后兼容）。
   const printSetup = normalizePrintSetup(record.printSetup, sheet);
   if (printSetup) sheet.printSetup = printSetup;

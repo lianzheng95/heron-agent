@@ -68,8 +68,16 @@ function qs(params: Record<string, string | boolean | undefined>): string {
   return text ? `?${text}` : "";
 }
 
-export async function fetchDeckList(options: { trashed?: boolean; folderId?: string } = {}): Promise<DeckItemSummary[]> {
-  const body = await officeGet<{ ok: boolean; items: DeckItemSummary[] }>(`/slides${qs(options)}`);
+export async function fetchDeckList(
+  options: { trashed?: boolean; folderId?: string; starred?: boolean; q?: string } = {},
+): Promise<DeckItemSummary[]> {
+  const params: Record<string, string | boolean | undefined> = {
+    trashed: options.trashed,
+    folder: options.folderId,
+    starred: options.starred,
+    q: options.q,
+  };
+  const body = await officeGet<{ ok: boolean; items: DeckItemSummary[] }>(`/slides${qs(params)}`);
   return body.items ?? [];
 }
 

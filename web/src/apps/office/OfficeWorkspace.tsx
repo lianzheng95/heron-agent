@@ -320,7 +320,7 @@ export function OfficeWorkspace({ app, itemId, onNavigate }: OfficeWorkspaceProp
       >
         {liveMessage ? <span key={liveMessage.id}>{liveMessage.message}</span> : null}
       </div>
-      <header className="office-tabs">
+      <header className={`office-tabs${itemId && !trashOpen ? " is-editor-open" : ""}`}>
         <nav className="office-tab-list" role="tablist" aria-label="办公应用">
           {apps.map((entry) => {
             const isActive = entry.id === app && !trashOpen;

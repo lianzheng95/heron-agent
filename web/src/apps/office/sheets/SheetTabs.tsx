@@ -1,12 +1,15 @@
 /**
- * 在线表格 — 底部工作表标签栏 + 状态栏。
- *
- * 切换 / 新增 / 双击重命名 / 右键菜单（重命名、冻结、删除）；右侧状态栏显示
- * 保存状态与选中区域的求和 / 平均 / 计数。
+ * 在线表格 — 底部工作表标签栏 + 状态栏（支持标签主题色条、拖拽排序、多维实时统计胶囊一键复制）。
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SheetTab } from "./types";
 import { hiddenSheetList, visibleSheetList } from "./utils";
+
+export interface SheetStatusMetric {
+  label: string;
+  value: string;
+  raw?: string;
+}
 
 export interface SheetTabsProps {
   sheets: SheetTab[];
@@ -14,6 +17,8 @@ export interface SheetTabsProps {
   renamingId: string | null;
   renameDraft: string;
   statusText: string;
+  statusMetrics?: SheetStatusMetric[];
+  onCopyMetric?: (metric: SheetStatusMetric) => void;
   saveText: string;
   /** 服务端乐观并发 revision（显示在状态栏，方便排查冲突）。 */
   revision?: number;
@@ -26,10 +31,15 @@ export interface SheetTabsProps {
   onRenameCommit: (id: string) => void;
   onRenameCancel: () => void;
   onContextMenu: (id: string, x: number, y: number) => void;
+  /** v1.0.5：工作表拖拽调整顺序（targetIndex 为在全部 sheets 中的 0-based 目标索引）。 */
+  onReorder?: (sheetId: string, targetIndex: number) => void;
 }
 
 export function SheetTabs(props: SheetTabsProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+
   useEffect(() => {
     if (props.renamingId) {
       inputRef.current?.focus();
@@ -45,16 +55,54 @@ export function SheetTabs(props: SheetTabsProps) {
       <div className="sh-tabs" role="tablist" aria-label="工作表">
         {visibleSheets.map((sheet) => {
           const active = sheet.id === props.activeId;
+          const isDragOver = dragOverId === sheet.id && draggingId && draggingId !== sheet.id;
           return (
-            <div key={sheet.id} className="sh-tab-wrap">
+            <div
+              key={sheet.id}
+              className={`sh-tab-wrap ${isDragOver ? "drag-over" : ""}`}
+              draggable={Boolean(props.onReorder && props.renamingId !== sheet.id && visibleSheets.length > 1)}
+              onDragStart={(event) => {
+                setDraggingId(sheet.id);
+                event.dataTransfer.effectAllowed = "move";
+                try {
+                  event.dataTransfer.setData("text/plain", sheet.id);
+                } catch {
+                  // ignore
+                }
+              }}
+              onDragOver={(event) => {
+                if (!draggingId || draggingId === sheet.id) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                if (dragOverId !== sheet.id) setDragOverId(sheet.id);
+              }}
+              onDragLeave={() => {
+                if (dragOverId === sheet.id) setDragOverId(null);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                const sourceId = draggingId;
+                setDraggingId(null);
+                setDragOverId(null);
+                if (!sourceId || sourceId === sheet.id || !props.onReorder) return;
+                const targetIndex = props.sheets.findIndex((entry) => entry.id === sheet.id);
+                if (targetIndex >= 0) props.onReorder(sourceId, targetIndex);
+              }}
+              onDragEnd={() => {
+                setDraggingId(null);
+                setDragOverId(null);
+              }}
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={active}
-                className={`sh-tab ${active ? "active" : ""}`}
+                className={`sh-tab ${active ? "active" : ""} ${sheet.tabColor ? "has-color" : ""}`}
                 data-testid="sheet-tab"
                 data-sheet-id={sheet.id}
-                title={`${sheet.name}（双击重命名，右键更多）`}
+                data-tab-color={sheet.tabColor}
+                style={sheet.tabColor ? ({ "--sh-tab-color": sheet.tabColor } as React.CSSProperties) : undefined}
+                title={`${sheet.name}（双击重命名，拖拽排序，右键标签颜色与更多）`}
                 onClick={() => props.onSwitch(sheet.id)}
                 onDoubleClick={() => props.onRenameStart(sheet.id)}
                 onContextMenu={(event) => {
@@ -62,6 +110,7 @@ export function SheetTabs(props: SheetTabsProps) {
                   props.onContextMenu(sheet.id, event.clientX, event.clientY);
                 }}
               >
+                {sheet.tabColor && <span className="sh-tab-color-bar" style={{ background: sheet.tabColor }} aria-hidden />}
                 {props.renamingId === sheet.id ? (
                   <input
                     ref={inputRef}
@@ -121,9 +170,26 @@ export function SheetTabs(props: SheetTabsProps) {
         >
           rev {props.revision ?? 1}
         </span>
-        <span className="sh-status-stats" title="选中区域的统计">
-          {props.statusText}
-        </span>
+        {props.statusMetrics && props.statusMetrics.length > 0 ? (
+          <div className="sh-status-stats sh-status-pills" data-testid="sheets-status-metrics" title="点击任意统计项可复制数值">
+            {props.statusMetrics.map((metric) => (
+              <button
+                key={metric.label}
+                type="button"
+                className="sh-status-pill"
+                title={`点击复制${metric.label}：${metric.raw ?? metric.value}`}
+                onClick={() => props.onCopyMetric?.(metric)}
+              >
+                <span className="sh-status-pill-label">{metric.label}</span>
+                <strong className="sh-status-pill-val">{metric.value}</strong>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="sh-status-stats" title="选中区域的统计">
+            {props.statusText}
+          </span>
+        )}
       </div>
     </div>
   );

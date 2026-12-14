@@ -64,6 +64,7 @@ import {
   type TocConfig,
 } from "./model.js";
 import { blocksToMarkdown } from "./markdown.js";
+import { renderMermaidSvg } from "./mermaid-svg.js";
 import { UPLOAD_URL_PREFIX, readUploadedImageDataUrl, uploadNameFromUrl } from "./uploads.js";
 
 const nodeRequire = createRequire(import.meta.url);
@@ -328,6 +329,7 @@ function spanStyle(span: InlineSpan): string {
   const styles: string[] = [];
   if (span.color) styles.push(`color:${span.color}`);
   if (span.bg) styles.push(`background:${span.bg}`);
+  if (span.fontSize) styles.push(`font-size:${span.fontSize}px`);
   return styles.join(";");
 }
 
@@ -414,6 +416,14 @@ const CALLOUT_COLORS: Record<string, string> = {
   red: "#fdecec",
   purple: "#f2ecfd",
   gray: "#f2f4f6",
+  cyan: "#e6f7fb",
+  teal: "#e6f7f4",
+  lime: "#f1f9e6",
+  orange: "#fff1e6",
+  pink: "#fdeaf3",
+  indigo: "#eceefe",
+  brown: "#f5eee8",
+  slate: "#edf1f5",
 };
 
 /** HTML 导出上下文：heading id ↔ 目录 anchor 映射 + 目录条目 + 脚注编号 + 子页面树。 */
@@ -560,8 +570,13 @@ function blockToHtml(
       return `<blockquote${style}>${spansToHtml(block.spans, context.footnotes).replace(/\n/g, "<br>")}</blockquote>`;
     case "callout":
       return `<div class="callout" style="background:${CALLOUT_COLORS[block.tone ?? "blue"] ?? CALLOUT_COLORS.blue}"${indent > 0 ? ` data-indent="${indent}"` : ""}><span class="callout-emoji">${escapeHtml(block.emoji ?? "💡")}</span><div>${spansToHtml(block.spans, context.footnotes)}</div></div>`;
-    case "code":
+    case "code": {
+      if ((block.language ?? "").trim().toLowerCase() === "mermaid") {
+        const rendered = renderMermaidSvg(block.text ?? "");
+        return `<figure class="mermaid-diagram" data-language="mermaid">${rendered.svg}</figure>`;
+      }
       return `<pre class="code" data-language="${escapeHtml(block.language ?? "text")}"><code>${highlightToHtmlInline(block.text ?? "", block.language)}</code></pre>`;
+    }
     case "divider":
       return "<hr>";
     case "equation":
@@ -807,6 +822,8 @@ blockquote { margin: 12px 0; padding: 4px 16px; border-left: 3px solid #d0d3d6; 
 .mention { display: inline-block; padding: 0 6px; border-radius: 999px; background: #e8f0ff; color: #245bdb; text-decoration: none; font-size: 0.95em; line-height: 1.7; }
 .mention-user { background: #eef1f5; color: #4e5560; }
 .code { margin: 14px 0; padding: 14px 16px; border-radius: 8px; background: #f5f6f7; border: 1px solid #e4e7eb; overflow-x: auto; font-size: 13px; line-height: 1.6; font-family: "SFMono-Regular", Consolas, monospace; }
+.mermaid-diagram { margin: 16px 0; padding: 16px; border-radius: 10px; background: #fafbfc; border: 1px solid #e4e7eb; text-align: center; overflow-x: auto; }
+.mermaid-diagram svg { max-width: 100%; height: auto; }
 code { font-family: "SFMono-Regular", Consolas, monospace; background: #f2f3f5; border-radius: 4px; padding: 1px 5px; font-size: 0.92em; }
 pre code { background: none; padding: 0; }
 ${codeHighlightCss()}
@@ -1060,6 +1077,7 @@ function runsFromSpans(spans: InlineSpan[] | undefined, footnotes?: FootnoteNumb
           ...(span.code
             ? { font: "Consolas", shading: { type: ShadingType.CLEAR, fill: "F2F2F2", color: "auto" } }
             : {}),
+          ...(span.fontSize ? { size: Math.max(16, Math.round(span.fontSize * 1.5)) } : {}),
           ...(color ? { color } : {}),
         }),
     );
@@ -1260,18 +1278,23 @@ function blockToDocx(block: DocBlock, context: DocxContext): Array<Paragraph | T
         }),
       ];
     case "callout": {
-      const fill =
-        block.tone === "green"
-          ? "E7F6EC"
-          : block.tone === "yellow"
-            ? "FDF5E3"
-            : block.tone === "red"
-              ? "FDECEC"
-              : block.tone === "purple"
-                ? "F2ECFD"
-                : block.tone === "gray"
-                  ? "F2F4F6"
-                  : "E8F0FF";
+      const CALLOUT_DOCX_FILLS: Record<string, string> = {
+        blue: "E8F0FF",
+        green: "E7F6EC",
+        yellow: "FDF5E3",
+        red: "FDECEC",
+        purple: "F2ECFD",
+        gray: "F2F4F6",
+        cyan: "E6F7FB",
+        teal: "E6F7F4",
+        lime: "F1F9E6",
+        orange: "FFF1E6",
+        pink: "FDEAF3",
+        indigo: "ECEEFE",
+        brown: "F5EEE8",
+        slate: "EDF1F5",
+      };
+      const fill = CALLOUT_DOCX_FILLS[block.tone ?? "blue"] ?? "E8F0FF";
       return [
         new Paragraph({
           ...base,

@@ -5,6 +5,7 @@ import type { Store } from "../store.js";
 import { findArtifactKind, findScenario, normalizeSkillIds } from "../workbench/catalog.js";
 import { buildWorkbenchInstruction } from "../workbench/prompt.js";
 import { WorkbenchService } from "../workbench/service.js";
+import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { recordMemoryItem } from "../memory-rsi.js";
 import { validateWorkspaceDir } from "../workspace.js";
 import type { WorkbenchArtifactKind } from "../workbench/types.js";
@@ -61,6 +62,20 @@ export function registerWorkbenchRoutes(
         skillIds: Array.isArray(skillIds) ? skillIds.map(String) : undefined,
         workspaceDir,
       });
+      const scenarioInfo = findScenario(scenarioId);
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: scenarioInfo ? `工作台 · ${scenarioInfo.name}` : "专业工作台",
+          title: `新建工作台「${workbench.name}」`,
+          summary: instructions ? `工作要求：${instructions.replace(/\s+/g, " ").slice(0, 140)}` : `创建了「${scenarioInfo?.name ?? scenarioId}」专业工作台。`,
+          targetRef: `workbench:${workbench.id}`,
+          url: `#/workbench/${encodeURIComponent(workbench.id)}`,
+          dedupeKey: `wb_create:${workbench.id}`,
+          metadata: { actor: "user", workbenchId: workbench.id, scenarioId },
+        }),
+      );
       res.status(201).json({ ok: true, workbench });
     } catch (error) {
       fail(res, 400, "workbench_create_failed", error instanceof Error ? error.message : String(error));
@@ -150,6 +165,19 @@ export function registerWorkbenchRoutes(
         provenanceTags: ["workbench", workbench.id, scenario.id],
       });
       const run = workbenches.createRun(workbench.id, { prompt, skillIds, taskId: task.id });
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: `工作台 · ${scenario.name}`,
+          title: `在工作台「${workbench.name}」发起交付任务`,
+          summary: prompt.replace(/\s+/g, " ").slice(0, 180),
+          targetRef: `workbench_run:${run.id}`,
+          url: `#/workbench/${encodeURIComponent(workbench.id)}`,
+          dedupeKey: `wb_run:${run.id}`,
+          metadata: { actor: "user", workbenchId: workbench.id, runId: run.id, scenarioId: scenario.id },
+        }),
+      );
       runtime.wake();
       res.status(201).json({ ok: true, run, task });
     } catch (error) {
@@ -185,6 +213,36 @@ export function registerWorkbenchRoutes(
         kind,
         title: clean(req.body?.title, 120) || undefined,
       });
+      const wb = workbenches.get(req.params.id);
+      try {
+        recordMemoryItem(store, {
+          content: `用户在工作台「${wb?.name ?? req.params.id}」将运行结果保存为交付产物《${artifact.name}》（格式：${artifact.kind}）`,
+          dimension: "output",
+          layer: "episodic",
+          sourceKind: "artifact_saved",
+          originChatSessionId: wb?.chatSessionId,
+          taskId: task.id,
+          entityKeys: [`workbench:${req.params.id}:${artifact.id}`],
+          provenanceTags: ["workbench", req.params.id, `artifact:${artifact.kind}`],
+          salience: 0.8,
+          confidence: 0.82,
+        });
+      } catch {
+        // non-fatal
+      }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: wb ? `工作台 · ${wb.name}` : "专业工作台",
+          title: `保存工作台交付产物《${artifact.name}》`,
+          summary: `格式：${artifact.kind.toUpperCase()} · 来自工作台任务产出`,
+          targetRef: `workbench_artifact:${artifact.id}`,
+          url: `#/workbench/${encodeURIComponent(req.params.id)}`,
+          dedupeKey: `wb_artifact:${artifact.id}`,
+          metadata: { actor: "user", workbenchId: req.params.id, artifactId: artifact.id, kind: artifact.kind },
+        }),
+      );
       res.status(201).json({ ok: true, artifact });
     } catch (error) {
       fail(res, 400, "artifact_failed", error instanceof Error ? error.message : String(error));
@@ -227,6 +285,19 @@ export function registerWorkbenchRoutes(
       } catch {
         // non-fatal implicit feedback
       }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: `工作台 · ${workbench.name}`,
+          title: `沉淀工作台产物《${artifact.name}》`,
+          summary: `在「${scenario?.name ?? workbench.name}」工作台生成并保存 ${artifact.kind.toUpperCase()} 交付物。`,
+          targetRef: `workbench_artifact:${artifact.id}`,
+          url: `#/workbench/${encodeURIComponent(workbench.id)}`,
+          dedupeKey: `wb_artifact:${artifact.id}`,
+          metadata: { actor: "user", workbenchId: workbench.id, artifactId: artifact.id, kind: artifact.kind },
+        }),
+      );
       res.status(201).json({ ok: true, artifact });
     } catch (error) {
       fail(res, 400, "artifact_failed", error instanceof Error ? error.message : String(error));

@@ -20,10 +20,12 @@ import {
   trashDeck,
 } from "./api";
 import {
+  OfficeFolderSidebar,
   OfficeHomeEmpty,
   OfficeHomeFrame,
   OfficeHomeSection,
   OfficeHomeTable,
+  buildFolderTree,
 } from "../home/OfficeHomeFrame";
 import type { OfficeHomeProps } from "../surface";
 import type { OfficeFolder } from "../types";
@@ -31,11 +33,13 @@ import { CONFLICT_NOTICE, isRevisionConflict } from "./revision";
 import { groupTemplates, templateGroupTitle } from "./template-catalog";
 import type { DeckImportStats, DeckItemSummary, TemplateCategory, TemplateSummary } from "./types";
 
-type View = "all" | "starred" | "trash";
+type View = "all" | "starred" | "recent" | "trash";
+type SortMode = "updated" | "title";
 
 const VIEW_LABELS: Record<View, string> = {
-  all: "全部",
-  starred: "收藏",
+  all: "全部演示",
+  starred: "我的收藏",
+  recent: "最近",
   trash: "回收站",
 };
 
@@ -185,6 +189,7 @@ interface MoveModalProps {
 
 function MoveModal({ folders, currentFolderId, onCancel, onSubmit }: MoveModalProps) {
   const [value, setValue] = useState(currentFolderId ?? "");
+  const folderNodes = useMemo(() => buildFolderTree(folders).flat, [folders]);
   return (
     <div className="office-modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}>
       <div className="office-modal" role="dialog" aria-modal="true" aria-label="移动到文件夹">
@@ -197,8 +202,8 @@ function MoveModal({ folders, currentFolderId, onCancel, onSubmit }: MoveModalPr
             <label htmlFor="slides-move-select">目标文件夹</label>
             <select id="slides-move-select" className="office-select" value={value} onChange={(event) => setValue(event.target.value)}>
               <option value="">云空间根目录</option>
-              {folders.map((folder) => (
-                <option key={folder.id} value={folder.id}>{folder.name}</option>
+              {folderNodes.map((node) => (
+                <option key={node.folder.id} value={node.folder.id}>{node.pathLabel}</option>
               ))}
             </select>
           </div>
@@ -220,8 +225,10 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [view, setView] = useState<View>("all");
-  const [folderFilter, setFolderFilter] = useState("");
+  const [sort, setSort] = useState<SortMode>("updated");
+  const [folderFilter, setFolderFilter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<DeckItemSummary | null>(null);
   const [moveTarget, setMoveTarget] = useState<DeckItemSummary | null>(null);
@@ -233,11 +240,19 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   const [importedDeck, setImportedDeck] = useState<{ id: string; title: string } | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setAppliedSearch(search.trim()), 220);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [list, folderList] = await Promise.all([
-        fetchDeckList({ trashed: view === "trash" }),
+        fetchDeckList({
+          trashed: view === "trash",
+          q: appliedSearch || undefined,
+        }),
         listOfficeFolders().catch(() => [] as OfficeFolder[]),
       ]);
       setItems(list);
@@ -247,7 +262,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     } finally {
       setLoading(false);
     }
-  }, [notify, view]);
+  }, [appliedSearch, notify, view]);
 
   useEffect(() => {
     void load();
@@ -280,16 +295,16 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   }, []);
 
   const visibleItems = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
-    return items
+    const filtered = items
       .filter((item) => (view === "starred" ? item.starred : true))
-      .filter((item) => (folderFilter ? item.folderId === folderFilter : true))
-      .filter((item) => {
-        if (!keyword) return true;
-        const meta = item.meta ?? {};
-        return [item.title, item.preview ?? "", String(meta.theme ?? "")].some((text) => text.toLowerCase().includes(keyword));
-      });
-  }, [folderFilter, items, search, view]);
+      .filter((item) => (folderFilter && view !== "trash" ? item.folderId === folderFilter : true));
+    if (sort === "title") {
+      filtered.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+    } else {
+      filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+    return view === "recent" ? filtered.slice(0, 20) : filtered;
+  }, [folderFilter, items, sort, view]);
 
   const counts = useMemo(
     () => ({
@@ -302,7 +317,11 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   const submitCreate = async (title: string, template?: string) => {
     setCreating(true);
     try {
-      const created = await createDeck({ title: title || undefined, template });
+      const created = await createDeck({
+        title: title || undefined,
+        template,
+        ...(folderFilter && view !== "trash" ? { folderId: folderFilter } : {}),
+      });
       notify("演示已创建");
       setCreateOpen(false);
       if (created.id) onOpen(created.id);
@@ -400,7 +419,9 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
     setImportWarnings(null);
     setImportStats(null);
     try {
-      const result = await importPptxFile(file);
+      const result = await importPptxFile(file, {
+        ...(folderFilter && view !== "trash" ? { folderId: folderFilter } : {}),
+      });
       const pages = result.deck?.slides?.length ?? Number(result.item?.meta?.slides ?? 0);
       const restored = importStatsSummary(result.stats);
       notify(`已导入「${result.item?.title ?? file.name}」${pages ? `，共 ${pages} 页` : ""}${restored ? `（${restored}）` : ""}`);
@@ -432,6 +453,7 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
   return (
     <>
       <OfficeHomeFrame
+        testId="slides-home"
         title="演示"
         meta={loading ? "加载中…" : `${view === "trash" ? items.length : counts.all} 份`}
         toolbar={
@@ -451,11 +473,21 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
             <input
               className="office-search"
               type="search"
-              placeholder="搜索演示标题或内容"
+              placeholder="搜索演示标题或幻灯片正文…"
               aria-label="搜索演示"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
+            <select
+              className="office-select"
+              value={sort}
+              onChange={(event) => setSort(event.target.value as SortMode)}
+              aria-label="排序方式"
+              title="排序方式"
+            >
+              <option value="updated">最近更新</option>
+              <option value="title">标题排序</option>
+            </select>
             <button
               type="button"
               className="office-btn"
@@ -481,16 +513,17 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
           {
             id: "new",
             icon: "🖼️",
-            label: "新建演示",
-            hint: "从模板开始写",
+            label: "新建空白演示",
+            hint: "一键进入幻灯片画布",
             testId: "slides-card-new",
-            onClick: () => setCreateOpen(true),
+            disabled: creating,
+            onClick: () => void submitCreate("未命名演示", undefined),
           },
           {
             id: "template",
             icon: "🧩",
-            label: "模板库",
-            hint: templates.length ? `${templates.length} 套版式` : "版式模板",
+            label: "从模板新建",
+            hint: templates.length ? `${templates.length} 套主题模板` : "版式模板",
             testId: "slides-card-template",
             onClick: () => setCreateOpen(true),
           },
@@ -516,36 +549,15 @@ export function OfficeHome({ onOpen, notify }: OfficeHomeProps) {
           },
         ]}
         sidebar={
-          <div className="oh-side-group">
-            <div className="oh-side-head">
-              <span>我的文件夹</span>
-            </div>
-            <button
-              type="button"
-              className={`oh-side-item ${folderFilter === "" ? "active" : ""}`}
-              onClick={() => setFolderFilter("")}
-            >
-              <span className="oh-side-ico" aria-hidden>
-                🗂️
-              </span>
-              <span className="oh-side-name">全部文件夹</span>
-            </button>
-            {folders.map((folder) => (
-              <button
-                key={folder.id}
-                type="button"
-                className={`oh-side-item ${folderFilter === folder.id ? "active" : ""}`}
-                onClick={() => setFolderFilter(folder.id)}
-                title={folder.name}
-              >
-                <span className="oh-side-ico" aria-hidden>
-                  📁
-                </span>
-                <span className="oh-side-name">{folder.name}</span>
-              </button>
-            ))}
-            {folders.length === 0 ? <div className="oh-side-empty">还没有文件夹</div> : null}
-          </div>
+          <OfficeFolderSidebar
+            folders={folders}
+            activeFolderId={folderFilter}
+            allLabel="全部演示"
+            onSelectFolder={setFolderFilter}
+            onFoldersChange={setFolders}
+            onAfterDelete={() => void load()}
+            notify={notify}
+          />
         }
       >
         {importing && (

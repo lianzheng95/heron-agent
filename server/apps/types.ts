@@ -18,6 +18,7 @@
  */
 import type express from "express";
 import type { Store } from "../store.js";
+import type { ActivityEntry } from "../activity-journal.js";
 import type { PluginManifest } from "../plugins/types.js";
 import type { OfficeDb } from "./db.js";
 
@@ -66,6 +67,7 @@ export interface OfficeRouteContext {
   store: Store;
   db: OfficeDb;
   fail: (res: express.Response, status: number, code: string, error: string) => void;
+  onActivity?: (entry: ActivityEntry, meta: { created: boolean; updated?: boolean }) => void;
 }
 
 export interface OfficeApp {

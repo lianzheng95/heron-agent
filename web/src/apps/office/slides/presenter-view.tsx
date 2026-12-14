@@ -473,7 +473,11 @@ export function AudienceApp({ deck, title, sessionId, startIndex, onExitRequest 
         ref={scaleRef}
         style={{ width: deck.size.width * scale, height: deck.size.height * scale, overflow: "hidden" }}
       >
-        <div style={{ width: deck.size.width, height: deck.size.height, transform: `scale(${scale})`, transformOrigin: "top left" }}>
+        <div
+          key={slide.id}
+          className={`slides-transition-wrap slide-trans-${slide.transition}`}
+          style={{ width: deck.size.width, height: deck.size.height, transform: `scale(${scale})`, transformOrigin: "top left" }}
+        >
           <SlideSurface
             slide={slide}
             theme={deck.theme}
@@ -1041,6 +1045,13 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
    * 弹层渲染在 Portal 里，放映快捷键的 window capture 监听要给它让路。
    */
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** v1.0.5：放映网格概览（G 键或 HUD 按钮）与画笔批注（W 键开关，C 键清空）。 */
+  const [gridOpen, setGridOpen] = useState(false);
+  const [penActive, setPenActive] = useState(false);
+  const [penColor, setPenColor] = useState("#ef4444");
+  const [penStrokes, setPenStrokes] = useState<Record<string, Array<{ color: string; points: Array<{ x: number; y: number }> }>>>({});
+  const activePenStrokeRef = useRef<Array<{ x: number; y: number }> | null>(null);
+  const [hostFullscreen, setHostFullscreen] = useState(() => Boolean(typeof document !== "undefined" && document.fullscreenElement));
   /** HUD 容器（焦点陷阱 / 进入放映时的初始焦点）。 */
   const hudRef = useRef<HTMLDivElement | null>(null);
   /** 打开快捷键弹层前的焦点元素（关闭后还原）。 */
@@ -1118,6 +1129,34 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
   useEffect(() => {
     focusHudFirst();
   }, [focusHudFirst]);
+
+  // v1.0.5：普通放映进入时尽力请求原生全屏，并同步 fullscreenchange 状态。
+  useEffect(() => {
+    const onFsChange = (): void => setHostFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    if (!presenterMode && !document.fullscreenElement) {
+      try {
+        void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      } catch {
+        // ignore if blocked by browser gesture policy
+      }
+    }
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+    };
+  }, [presenterMode]);
+
+  const toggleHostFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch(() => undefined);
+      } else {
+        void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     const onResize = () => setSize({ width: window.innerWidth, height: window.innerHeight });
@@ -1346,6 +1385,8 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
     // Esc / 退出按钮：清理黑屏、激光轨迹、放映计时与自动放映状态，避免泄漏到下一次放映。
     setControls(createPresentationControls());
     setLaserTrail([]);
+    setPenActive(false);
+    setGridOpen(false);
     setPresentTimer(createPresentationTimer());
     setAutoPlay((state) => ({
       ...state,
@@ -1354,6 +1395,13 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
       elapsedMs: 0,
       finished: false,
     }));
+    if (typeof document !== "undefined" && document.fullscreenElement) {
+      try {
+        void document.exitFullscreen?.().catch(() => undefined);
+      } catch {
+        // ignore
+      }
+    }
     closePresenter({ closeWindow: true });
     onExit();
   }, [closePresenter, onExit]);
@@ -1579,8 +1627,34 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
         }
         return;
       }
+      if (gridOpen) {
+        if (event.key === "Escape" || event.key.toLowerCase() === "g") {
+          event.preventDefault();
+          event.stopPropagation();
+          setGridOpen(false);
+        }
+        return;
+      }
       const action = resolvePresentationKey(event);
       if (action === "none") {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+          const lower = event.key.length === 1 ? event.key.toLowerCase() : "";
+          if (lower === "g") {
+            event.preventDefault();
+            setGridOpen((prev) => !prev);
+            return;
+          }
+          if (lower === "w") {
+            event.preventDefault();
+            setPenActive((prev) => !prev);
+            return;
+          }
+          if (lower === "c" && slide) {
+            event.preventDefault();
+            setPenStrokes((prev) => ({ ...prev, [slide.id]: [] }));
+            return;
+          }
+        }
         // Batch 16：焦点陷阱——Tab 永远在 HUD 控件内循环（焦点不在 HUD 时先拉回来）。
         // 演讲者控制台内部保留原生 Tab 顺序（控制台控件较多，不能被 HUD 陷阱吞掉）。
         if (event.key === "Tab" && hudRef.current) {
@@ -1656,7 +1730,7 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [advance, closePresenter, closeShortcuts, exitPresentation, goBack, moveAudienceScreen, openPresenter, openShortcuts, pauseAuto, presenterOpen, shortcutsOpen, toggleAudienceFullscreen, toggleAutoPlayEnabled, total]);
+  }, [advance, closePresenter, closeShortcuts, exitPresentation, goBack, gridOpen, moveAudienceScreen, openPresenter, openShortcuts, pauseAuto, presenterOpen, shortcutsOpen, slide, toggleAudienceFullscreen, toggleAutoPlayEnabled, total]);
 
   // ---------------------------------------------------------------- 渲染
   const canvasWidth = deck.size.width;
@@ -1683,7 +1757,7 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
    * URL 链接 `window.open` 新窗口；stopPropagation 保证不影响既有翻页/控制逻辑。
    */
   const onStageLinkClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    if (controls.blackScreen) return;
+    if (controls.blackScreen || penActive) return;
     const frame = slideFrameRef.current;
     if (!frame) return;
     const rect = frame.getBoundingClientRect();
@@ -1691,7 +1765,11 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
     const x = ((event.clientX - rect.left) / rect.width) * canvasWidth;
     const y = ((event.clientY - rect.top) / rect.height) * canvasHeight;
     const link = hitTestElementLink(slide, x, y);
-    if (!link) return;
+    if (!link) {
+      pauseAuto();
+      advance();
+      return;
+    }
     event.stopPropagation();
     event.preventDefault();
     if (link.kind === "url") {
@@ -1734,14 +1812,19 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
       )}
     </>
   );
+  const currentPenStrokes = penStrokes[slide.id] ?? [];
   const slideStage = (
     <div
-      className="slides-presenter-scale"
+      className={`slides-presenter-scale ${penActive ? "is-pen-active" : ""}`}
       ref={slideFrameRef}
       style={{ width: canvasWidth * scale, height: canvasHeight * scale }}
       onClick={onStageLinkClick}
     >
-      <div style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${scale})`, transformOrigin: "top left" }}>
+      <div
+        key={slide.id}
+        className={`slides-transition-wrap slide-trans-${slide.transition}`}
+        style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${scale})`, transformOrigin: "top left" }}
+      >
         <SlideSurface
           slide={slide}
           theme={deck.theme}
@@ -1752,6 +1835,71 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
           showPageNumber={slideShowsNumbers}
         />
       </div>
+      {(currentPenStrokes.length > 0 || penActive) && (
+        <svg
+          className="slides-pen-layer"
+          data-testid="slides-present-pen-layer"
+          viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            zIndex: 10035,
+            pointerEvents: penActive ? "auto" : "none",
+            cursor: penActive ? "crosshair" : "default",
+          }}
+          onPointerDown={(event) => {
+            if (!penActive || event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            const pt = {
+              x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * canvasWidth,
+              y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * canvasHeight,
+            };
+            activePenStrokeRef.current = [pt];
+            setPenStrokes((prev) => ({
+              ...prev,
+              [slide.id]: [...(prev[slide.id] ?? []), { color: penColor, points: [pt] }],
+            }));
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (!penActive || !activePenStrokeRef.current) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const pt = {
+              x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * canvasWidth,
+              y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * canvasHeight,
+            };
+            activePenStrokeRef.current.push(pt);
+            const snapshot = [...activePenStrokeRef.current];
+            setPenStrokes((prev) => {
+              const list = [...(prev[slide.id] ?? [])];
+              if (list.length) list[list.length - 1] = { color: penColor, points: snapshot };
+              return { ...prev, [slide.id]: list };
+            });
+          }}
+          onPointerUp={() => {
+            activePenStrokeRef.current = null;
+          }}
+          onPointerCancel={() => {
+            activePenStrokeRef.current = null;
+          }}
+        >
+          {currentPenStrokes.map((stroke, idx) => (
+            <polyline
+              key={idx}
+              fill="none"
+              stroke={stroke.color}
+              strokeWidth={3.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={stroke.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
+            />
+          ))}
+        </svg>
+      )}
       {presentationOverlay}
     </div>
   );
@@ -1800,6 +1948,63 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
       >
         激光笔
       </button>
+      <button
+        type="button"
+        className={`office-btn ghost ${penActive ? "active" : ""}`}
+        data-testid="slides-present-pen-toggle"
+        title="画笔批注（W 开关，C 清除本页笔迹）"
+        aria-label="切换画笔批注"
+        aria-pressed={penActive}
+        onClick={() => setPenActive((prev) => !prev)}
+      >
+        ✒ 画笔
+      </button>
+      {penActive && (
+        <span className="slides-present-pen-tools">
+          {["#ef4444", "#3b82f6", "#facc15"].map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={`slides-pen-swatch ${penColor === c ? "active" : ""}`}
+              style={{ background: c }}
+              title={`画笔颜色 ${c}`}
+              onClick={() => setPenColor(c)}
+            />
+          ))}
+          <button
+            type="button"
+            className="office-btn ghost"
+            title="清空本页笔迹（C）"
+            onClick={() => setPenStrokes((prev) => ({ ...prev, [slide.id]: [] }))}
+          >
+            清笔迹
+          </button>
+        </span>
+      )}
+      <button
+        type="button"
+        className={`office-btn ghost ${gridOpen ? "active" : ""}`}
+        data-testid="slides-present-grid-toggle"
+        title="幻灯片网格概览（G）"
+        aria-label="打开幻灯片网格概览"
+        aria-pressed={gridOpen}
+        onClick={() => setGridOpen((prev) => !prev)}
+      >
+        ☷ 概览
+      </button>
+      {!presenterOpen && (
+        <button
+          type="button"
+          className={`office-btn ghost ${hostFullscreen ? "active" : ""}`}
+          data-testid="slides-present-fullscreen"
+          title="切换浏览器全屏"
+          aria-label="切换全屏"
+          aria-pressed={hostFullscreen}
+          onClick={toggleHostFullscreen}
+        >
+          {hostFullscreen ? "退出全屏" : "⛶ 全屏"}
+        </button>
+      )}
       <button
         type="button"
         className={`office-btn ghost ${controls.timerVisible ? "active" : ""}`}
@@ -2062,6 +2267,58 @@ export function Presenter({ deck, startIndex, onExit, title = "在线演示", pr
         </aside>
       )}
       <p className="slides-presenter-hint">{PRESENTATION_SHORTCUT_HINT}</p>
+      {gridOpen && (
+        <div
+          className="slides-present-grid-backdrop"
+          data-testid="slides-present-grid"
+          role="dialog"
+          aria-modal="true"
+          aria-label="幻灯片网格概览"
+          onClick={() => setGridOpen(false)}
+        >
+          <div className="slides-present-grid-modal" onClick={(event) => event.stopPropagation()}>
+            <header className="slides-present-grid-head">
+              <strong>幻灯片概览（共 {total} 页 · 按 G 或 Esc 关闭）</strong>
+              <button type="button" className="office-btn ghost" onClick={() => setGridOpen(false)}>
+                关闭
+              </button>
+            </header>
+            <div className="slides-present-grid-items">
+              {deck.slides.map((entry, entryIdx) => {
+                const thumbW = 216;
+                const thumbScale = thumbW / Math.max(1, canvasWidth);
+                const thumbH = Math.round(canvasHeight * thumbScale);
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={`slides-present-grid-card ${entryIdx === index ? "active" : ""}`}
+                    onClick={() => {
+                      pauseAuto();
+                      setIndex(entryIdx);
+                      setGridOpen(false);
+                    }}
+                  >
+                    <div className="slides-present-grid-thumb" style={{ width: thumbW, height: thumbH }}>
+                      <div
+                        style={{
+                          width: canvasWidth,
+                          height: canvasHeight,
+                          transform: `scale(${thumbScale})`,
+                          transformOrigin: "top left",
+                        }}
+                      >
+                        <SlideSurface slide={entry} theme={deck.theme} width={canvasWidth} height={canvasHeight} />
+                      </div>
+                    </div>
+                    <span className="slides-present-grid-index">第 {entryIdx + 1} 页</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
       {shortcutsOpen && <ShortcutOverlay onClose={closeShortcuts} />}
     </div>
   );

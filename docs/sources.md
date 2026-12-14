@@ -7,11 +7,11 @@
 
 Heron 的每一个能力都是一个**插件**：一个来源、一个通道、一组工具，或一个常驻循环。插件在左侧「插件」页开关和配置，热插拔、不需要重启；**每个 worker 只拿到自己那条任务所属插件的工具和提示词片段**，不会看到其它插件的系统指令。
 
-## 1. 统计（当前共 59 个插件、56 种来源类型、218 个插件工具）
+## 1. 统计（当前共 59 个插件、56 种来源类型、219 个插件工具）
 
 | # | 插件 | 分类 | 默认 | 提供的来源类型 | 工具 | 说明 |
 |---|---|---|---|---|---|---|
-| 1 | 核心能力 `core` | core（锁定） | 开 | — | `remember` `notify_user` `read_file` `list_files` | 长期记忆、即时通知、授权目录内文本读取；不可关闭 |
+| 1 | 核心能力 `core` | core（锁定） | 开 | — | `remember` `notify_user` `read_file` `list_files` `list_activities` | 长期记忆、即时通知、授权目录内文本读取、用户内部应用与工作区操作足迹检索；不可关闭 |
 | 2 | arXiv `arxiv` | source | 开 | `arxiv` | `arxiv_search` | 按分类/关键词轮询新论文 |
 | 3 | RSS / Atom `rss` | source | 开 | `rss` | — | 任意公开 feed；读正文用 `web_fetch` |
 | 4 | 日历（ICS）`calendar` | source | 开 | `calendar` | `calendar_upcoming` `calendar_search` | ICS 订阅；问答「接下来有什么安排」 |

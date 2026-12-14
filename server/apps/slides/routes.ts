@@ -106,7 +106,8 @@ export function registerSlidesRoutes(router: express.Router, { db, store, fail }
       const trashed = parseForce(req.query.trashed);
       const starred = parseForce(req.query.starred);
       const folderId = cleanText(req.query.folder, 80) || undefined;
-      const items = listDecks(db, { trashed, starred, folderId });
+      const query = cleanText(req.query.q, 200) || undefined;
+      const items = listDecks(db, { trashed, starred, folderId, query });
       res.json({ ok: true, items, trashed });
     });
   });

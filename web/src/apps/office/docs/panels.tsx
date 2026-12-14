@@ -724,6 +724,8 @@ interface CommentsPanelProps {
   docId: string;
   content: DocContent;
   selectionBlockId: string | null;
+  /** 划词评论带入的精确选中文本（优先于整块摘要作为评论引用）。 */
+  selectionQuoteText?: string | null;
   notify: OfficeNotify;
   onClose: () => void;
   onCommentsChanged: (comments: DocComment[]) => void;
@@ -745,6 +747,7 @@ export function CommentsPanel({
   docId,
   content,
   selectionBlockId,
+  selectionQuoteText,
   notify,
   onClose,
   onCommentsChanged,
@@ -812,8 +815,13 @@ export function CommentsPanel({
   }, [highlightId, comments.length]);
 
   const anchorText = useMemo(
-    () => (selectionBlockId ? blockExcerpt(content, selectionBlockId) : undefined),
-    [content, selectionBlockId],
+    () =>
+      (selectionQuoteText && selectionQuoteText.trim()
+        ? selectionQuoteText.trim().slice(0, 160)
+        : selectionBlockId
+          ? blockExcerpt(content, selectionBlockId)
+          : undefined),
+    [content, selectionBlockId, selectionQuoteText],
   );
 
   const visible = comments.filter((thread) =>
@@ -1233,6 +1241,27 @@ interface OutlinePanelProps {
 export function OutlinePanel({ content, onLocate, onClose }: OutlinePanelProps) {
   const outline = useMemo(() => extractOutline(content), [content]);
   const [activeId, setActiveId] = useState<string | null>(outline[0]?.blockId ?? null);
+  const [maxLevel, setMaxLevel] = useState<6 | 2 | 3>(6);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+
+  const filteredOutline = useMemo(() => {
+    const levelFiltered = outline.filter((entry) => entry.level <= maxLevel);
+    const visible: Array<(typeof outline)[number] & { hasChildren: boolean; collapsed: boolean }> = [];
+    let skipUntilLevel: number | null = null;
+    for (let i = 0; i < levelFiltered.length; i += 1) {
+      const entry = levelFiltered[i];
+      if (skipUntilLevel !== null) {
+        if (entry.level > skipUntilLevel) continue;
+        skipUntilLevel = null;
+      }
+      const next = levelFiltered[i + 1];
+      const hasChildren = Boolean(next && next.level > entry.level);
+      const collapsed = hasChildren && collapsedIds.has(entry.blockId);
+      visible.push({ ...entry, hasChildren, collapsed });
+      if (collapsed) skipUntilLevel = entry.level;
+    }
+    return visible;
+  }, [collapsedIds, maxLevel, outline]);
 
   useEffect(() => {
     const container = document.querySelector<HTMLElement>(".doc-editor .doc-canvas");
@@ -1264,21 +1293,61 @@ export function OutlinePanel({ content, onLocate, onClose }: OutlinePanelProps) 
     };
   }, [outline, content]);
 
+  const toggleCollapse = (blockId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(blockId)) next.delete(blockId);
+      else next.add(blockId);
+      return next;
+    });
+  };
+
   return (
     <PanelChrome title="大纲" count={outline.length} onClose={onClose}>
       <div className="doc-outline" data-testid="docs-outline">
+        {outline.length > 0 ? (
+          <div className="doc-panel-filter doc-outline-filter" data-testid="docs-outline-levels">
+            {(
+              [
+                [6, "全部"],
+                [2, "H1-H2"],
+                [3, "H1-H3"],
+              ] as const
+            ).map(([lv, label]) => (
+              <button
+                key={lv}
+                type="button"
+                className={`office-chip ${maxLevel === lv ? "active" : ""}`}
+                onClick={() => setMaxLevel(lv)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {outline.length === 0 ? (
           <div className="doc-panel-empty">
             还没有标题。把段落转换为标题（H1-H6）后，这里会自动生成大纲，方便长文档导航。
           </div>
         ) : (
           <ol className="doc-outline-list">
-            {outline.map((entry) => (
-              <li key={entry.blockId}>
+            {filteredOutline.map((entry) => (
+              <li key={entry.blockId} className="doc-outline-row" style={{ paddingLeft: 6 + (entry.level - 1) * 14 }}>
+                {entry.hasChildren ? (
+                  <button
+                    type="button"
+                    className="doc-outline-caret"
+                    aria-label={entry.collapsed ? "展开子章节" : "折叠子章节"}
+                    onClick={() => toggleCollapse(entry.blockId)}
+                  >
+                    {entry.collapsed ? "▸" : "▾"}
+                  </button>
+                ) : (
+                  <span className="doc-outline-caret-spacer" aria-hidden />
+                )}
                 <button
                   type="button"
                   className={`doc-outline-item level-${entry.level} ${activeId === entry.blockId ? "active" : ""}`}
-                  style={{ paddingLeft: 8 + (entry.level - 1) * 14 }}
                   title={entry.text || "（空标题）"}
                   onClick={() => {
                     setActiveId(entry.blockId);

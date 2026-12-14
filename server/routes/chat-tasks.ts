@@ -3,6 +3,7 @@ import { nowIso, uid, type Store } from "../store.js";
 import type { Runtime } from "../runtime.js";
 import type { AppSettings, ChatEntityRef, ScheduleFrequency, Task } from "../types.js";
 import { appendHistoryJournal } from "../memory.js";
+import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { assertPublicUrlSyntax } from "../net.js";
 import { parseTimeOfDay } from "../schedules.js";
 import { validateWorkspaceDir } from "../workspace.js";
@@ -133,6 +134,19 @@ export function registerChatTaskRoutes(
       } catch {
         // non-fatal
       }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "手动任务",
+          title: `派发一次性任务「${task.title}」`,
+          summary: instruction.replace(/\s+/g, " ").slice(0, 160),
+          targetRef: `task:${task.id}`,
+          url: "#/tasks",
+          dedupeKey: `manual_task:${task.id}`,
+          metadata: { actor: "user", taskId: task.id },
+        }),
+      );
       runtime.wake();
       res.json({ ok: true, task });
     } catch (error) {
@@ -180,6 +194,19 @@ export function registerChatTaskRoutes(
       } catch {
         // non-fatal
       }
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "定时任务",
+          title: `创建定时任务「${schedule.name || schedule.instruction.slice(0, 40)}」`,
+          summary: `执行时间：${schedule.timeOfDay}（${schedule.frequency}）`,
+          targetRef: `schedule:${schedule.id}`,
+          url: `#/automation/${encodeURIComponent(schedule.id)}`,
+          dedupeKey: `auto_create:${schedule.id}`,
+          metadata: { actor: "user", kind: "schedule", id: schedule.id },
+        }),
+      );
       res.json({ ok: true, schedule });
     } catch (error) {
       fail(res, 400, "schedule_failed", error instanceof Error ? error.message : String(error));
@@ -371,6 +398,21 @@ export function registerChatTaskRoutes(
     const value = req.body?.bookmarked !== false;
     const updated = store.setChatMessageBookmarked(req.params.id, value);
     if (!updated) return fail(res, 404, "message_not_found", "对话消息不存在");
+    if (value) {
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "bookmark",
+          source: "对话收藏",
+          title: `收藏对话重点：${updated.text.replace(/\s+/g, " ").slice(0, 48)}`,
+          summary: updated.text.replace(/\s+/g, " ").slice(0, 160),
+          targetRef: `chat_msg:${updated.id}`,
+          url: "#/saved",
+          dedupeKey: `chat_bookmark:${updated.id}`,
+          metadata: { actor: "user", sessionId: updated.sessionId, messageId: updated.id },
+        }),
+      );
+    }
     runtime.events.emit("chat_updated", { sessionId: updated.sessionId, messageId: updated.id });
     res.json({ ok: true, message: updated });
   });

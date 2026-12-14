@@ -37,7 +37,9 @@ import type {
   OfficeSearchHit,
 } from "./types.js";
 import type { PluginManifest } from "../plugins/types.js";
+import type { ActivityEntry } from "../activity-journal.js";
 import type { Store } from "../store.js";
+import { attachOfficeActivityMiddleware } from "./activity.js";
 import type { SearchOfficeHit } from "../search.js";
 import { intValue, cleanText, objectBody } from "./util.js";
 
@@ -139,6 +141,7 @@ function digestItems(
 export interface OfficeRoutesOptions {
   store: Store;
   fail: (res: express.Response, status: number, code: string, error: string) => void;
+  onActivity?: (entry: ActivityEntry, meta: { created: boolean; updated?: boolean }) => void;
 }
 
 /**
@@ -146,11 +149,14 @@ export interface OfficeRoutesOptions {
  * so every route inherits the existing identity resolution (`x-user`) and error
  * shape (`{ ok:false, code, error }`).
  */
-export function registerOfficeRoutes(router: express.Router, { store, fail }: OfficeRoutesOptions): void {
+export function registerOfficeRoutes(router: express.Router, { store, fail, onActivity }: OfficeRoutesOptions): void {
   // Lazy: mounting the routes must not open <user>/.heron/office.db until the
   // first office request (see lazyOfficeDb for the Windows file-handle reason).
   const db = lazyOfficeDb(store);
-  const context: OfficeRouteContext = { store, db, fail };
+  const context: OfficeRouteContext = { store, db, fail, onActivity };
+
+  // User UI activity perception across Docs, Sheets, Slides, Drive Folders & Trash.
+  attachOfficeActivityMiddleware(router, { store, db, onActivity });
 
   // ------------------------------------------------------------- shared: drive
   router.get("/api/office/folders", (_req, res) => {

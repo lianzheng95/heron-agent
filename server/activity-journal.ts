@@ -8,13 +8,27 @@ import type { FeishuService } from "./feishu-service.js";
 import type { Store } from "./store.js";
 
 export type ActivityKind =
+  | "office_doc"
+  | "office_sheet"
+  | "office_slide"
+  | "workbench"
+  | "automation"
+  | "bookmark"
+  | "memory"
+  | "plugin"
   | "feishu_doc"
   | "feishu_chat"
   | "workspace_fs"
   | "git_commit"
   | "task_done"
-  | "workbench"
-  | "chat_note";
+  | "chat_note"
+  | "manual_note";
+
+export interface ActivityKindCount {
+  kind: ActivityKind;
+  label: string;
+  count: number;
+}
 
 export interface ActivityEntry {
   id: string;
@@ -42,14 +56,32 @@ interface ActivityRow {
 }
 
 const KIND_LABELS: Record<ActivityKind, string> = {
+  office_doc: "在线文档",
+  office_sheet: "在线表格",
+  office_slide: "在线演示",
+  workbench: "工作台交付",
+  automation: "任务与盯盘",
+  bookmark: "重点收藏",
+  memory: "画像与记忆",
+  plugin: "插件与技能",
   feishu_doc: "飞书文档更新",
   feishu_chat: "飞书消息动态",
   workspace_fs: "工作区文件改动",
   git_commit: "代码提交记录",
   task_done: "后台任务产出",
-  workbench: "工作台交付",
   chat_note: "对话纪要",
+  manual_note: "工作随记",
 };
+
+export function summarizeActivitiesByKind(entries: ActivityEntry[]): ActivityKindCount[] {
+  const counts = new Map<ActivityKind, number>();
+  for (const entry of entries) {
+    counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([kind, count]) => ({ kind, label: activityKindLabel(kind), count }))
+    .sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
+}
 
 export function activityKindLabel(kind: string): string {
   return KIND_LABELS[kind as ActivityKind] ?? kind;
@@ -81,6 +113,17 @@ export function journalFileForDate(store: Store, date: string): string {
   return path.join(store.dir, "journal", `${date}.md`);
 }
 
+function formatJournalMarkdownLine(entry: ActivityEntry): string {
+  const time = new Date(entry.occurredAt).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const summaryPart = entry.summary ? ` — ${entry.summary.replace(/\s+/g, " ").slice(0, 180)}` : "";
+  const linkPart = entry.url ? ` ([查看](${entry.url}))` : "";
+  return `- \`${time}\` **[${activityKindLabel(entry.kind)} · ${entry.source}]** ${entry.title}${summaryPart}${linkPart}\n`;
+}
+
 function appendJournalMarkdown(store: Store, entry: ActivityEntry): void {
   try {
     const day = localDay(entry.occurredAt);
@@ -88,45 +131,158 @@ function appendJournalMarkdown(store: Store, entry: ActivityEntry): void {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${day}.md`);
     const isNew = !fs.existsSync(file);
-    const time = new Date(entry.occurredAt).toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
     const header = isNew ? `# Heron 个人工作足迹 · ${day}\n\n` : "";
-    const summaryPart = entry.summary ? ` — ${entry.summary.replace(/\s+/g, " ").slice(0, 160)}` : "";
-    const linkPart = entry.url ? ` ([查看](${entry.url}))` : "";
-    const line = `- \`${time}\` **[${activityKindLabel(entry.kind)} · ${entry.source}]** ${entry.title}${summaryPart}${linkPart}\n`;
-    fs.appendFileSync(file, `${header}${line}`, "utf8");
+    fs.appendFileSync(file, `${header}${formatJournalMarkdownLine(entry)}`, "utf8");
   } catch {
     // Disk mirror is best-effort; SQLite remains authoritative.
   }
 }
 
 /**
- * Record one user activity entry durably in SQLite (`activity_logs`) AND append
- * to the local daily Markdown journal (`data/users/<user>/journal/YYYY-MM-DD.md`).
- * Deduplicates silently via `dedupeKey` so repeated scans never create duplicates.
+ * Rewrite `<user>/journal/YYYY-MM-DD.md` from SQLite when a rolling edit session
+ * updates an existing activity row in-place, keeping the Markdown mirror clean
+ * instead of accumulating stale intermediate autosave lines.
  */
-export function recordActivity(
-  store: Store,
-  input: {
-    kind: ActivityKind;
-    source: string;
-    title: string;
+export function syncJournalMarkdownForDate(store: Store, day: string): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  try {
+    const entries = listActivities(store, { date: day, limit: 300 }).slice().reverse();
+    const dir = path.join(store.dir, "journal");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${day}.md`);
+    if (!entries.length) return;
+    const lines = entries.map(formatJournalMarkdownLine).join("");
+    fs.writeFileSync(file, `# Heron 个人工作足迹 · ${day}\n\n${lines}`, "utf8");
+  } catch {
+    // Disk mirror is best-effort; SQLite remains authoritative.
+  }
+}
+
+export interface RecordActivityInput {
+  kind: ActivityKind;
+  source: string;
+  title: string;
+  summary?: string;
+  targetRef?: string;
+  url?: string;
+  dedupeKey: string;
+  occurredAt?: string;
+  metadata?: Record<string, unknown>;
+  /**
+   * Optional rolling idle window (e.g. 30 minutes for Office autosaves).
+   * When set and an entry with the same `(kind, targetRef, coalesceGroup)` was
+   * recorded within `coalesceWindowMs` on the same local calendar day, that row
+   * is updated in-place instead of inserting spam duplicates.
+   */
+  coalesceWindowMs?: number;
+  coalesceGroup?: string;
+  mergeSession?: (prev: ActivityEntry) => {
+    title?: string;
     summary?: string;
-    targetRef?: string;
     url?: string;
-    dedupeKey: string;
-    occurredAt?: string;
     metadata?: Record<string, unknown>;
-  },
-): { created: boolean; entry?: ActivityEntry } {
+  };
+}
+
+export interface RecordActivityResult {
+  created: boolean;
+  updated?: boolean;
+  entry?: ActivityEntry;
+}
+
+/**
+ * Record one user activity entry durably in SQLite (`activity_logs`) AND append/sync
+ * the local daily Markdown journal (`<user>/journal/YYYY-MM-DD.md`).
+ * Deduplicates silently via `dedupeKey`, or coalesces in-place within `coalesceWindowMs`.
+ */
+export function recordActivity(store: Store, input: RecordActivityInput): RecordActivityResult {
   const cleanTitle = input.title.replace(/\s+/g, " ").trim().slice(0, 160);
   if (!cleanTitle) return { created: false };
   const occurredAt = input.occurredAt || nowIso();
-  const id = uid("act");
+  const occurredMs = Date.parse(occurredAt);
+  const safeMs = Number.isFinite(occurredMs) ? occurredMs : Date.now();
+  const day = localDay(occurredAt);
+
   try {
+    if (input.coalesceWindowMs && input.coalesceWindowMs > 0 && input.targetRef) {
+      const [y, m, d] = day.split("-").map(Number);
+      const startOfDayMs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+      const cutoffIso = new Date(Math.max(startOfDayMs, safeMs - input.coalesceWindowMs)).toISOString();
+      const group = input.coalesceGroup ?? "edit";
+      const candidates = store.db.all<ActivityRow>(
+        `SELECT * FROM activity_logs
+          WHERE kind = ? AND target_ref = ? AND occurred_at >= ?
+          ORDER BY occurred_at DESC LIMIT 5`,
+        input.kind,
+        input.targetRef.slice(0, 260),
+        cutoffIso,
+      );
+      const existingRow = candidates.find((row) => {
+        if (localDay(row.occurred_at) !== day) return false;
+        const parsed = fromRow(row);
+        const rowGroup = typeof parsed.metadata?.coalesceGroup === "string" ? parsed.metadata.coalesceGroup : "edit";
+        return rowGroup === group;
+      });
+
+      if (existingRow) {
+        const prev = fromRow(existingRow);
+        const prevCount = typeof prev.metadata?.editCount === "number" ? prev.metadata.editCount : 1;
+        const startedAt = typeof prev.metadata?.startedAt === "string" ? prev.metadata.startedAt : prev.occurredAt;
+        const custom = input.mergeSession?.(prev);
+        const nextTitle = (custom?.title ?? cleanTitle).replace(/\s+/g, " ").trim().slice(0, 160) || prev.title;
+        const rawSummary = custom?.summary ?? input.summary ?? prev.summary;
+        const nextSummary = rawSummary ? rawSummary.trim().slice(0, 500) : undefined;
+        const nextUrl = (custom?.url ?? input.url ?? prev.url)?.slice(0, 500);
+        const nextMeta: Record<string, unknown> = {
+          ...(prev.metadata ?? {}),
+          ...(input.metadata ?? {}),
+          ...(custom?.metadata ?? {}),
+          coalesceGroup: group,
+          startedAt,
+          editCount: prevCount + 1,
+        };
+        store.db.run(
+          `UPDATE activity_logs
+              SET source = ?, title = ?, summary = ?, url = ?, occurred_at = ?, metadata_json = ?
+            WHERE id = ?`,
+          input.source.slice(0, 60),
+          nextTitle,
+          nextSummary ?? null,
+          nextUrl ?? null,
+          occurredAt > prev.occurredAt ? occurredAt : prev.occurredAt,
+          JSON.stringify(nextMeta),
+          prev.id,
+        );
+        const updatedEntry: ActivityEntry = {
+          id: prev.id,
+          kind: input.kind,
+          source: input.source.slice(0, 60),
+          title: nextTitle,
+          summary: nextSummary,
+          targetRef: prev.targetRef,
+          url: nextUrl,
+          occurredAt: occurredAt > prev.occurredAt ? occurredAt : prev.occurredAt,
+          metadata: nextMeta,
+        };
+        syncJournalMarkdownForDate(store, day);
+        return { created: false, updated: true, entry: updatedEntry };
+      }
+    }
+
+    const id = uid("act");
+    const effectiveDedupeKey =
+      input.coalesceWindowMs && input.coalesceWindowMs > 0
+        ? `${input.dedupeKey}:${occurredAt}:${id}`
+        : input.dedupeKey;
+    const initialMeta =
+      input.coalesceWindowMs && input.coalesceWindowMs > 0
+        ? {
+            ...(input.metadata ?? {}),
+            coalesceGroup: input.coalesceGroup ?? "edit",
+            startedAt: occurredAt,
+            editCount: 1,
+          }
+        : input.metadata;
     const res = store.db.run(
       `INSERT OR IGNORE INTO activity_logs
         (id, kind, source, title, summary, target_ref, url, dedupe_key, occurred_at, metadata_json)
@@ -138,9 +294,9 @@ export function recordActivity(
       input.summary ? input.summary.trim().slice(0, 500) : null,
       input.targetRef ? input.targetRef.slice(0, 260) : null,
       input.url ? input.url.slice(0, 500) : null,
-      input.dedupeKey.slice(0, 260),
+      effectiveDedupeKey.slice(0, 260),
       occurredAt,
-      input.metadata ? JSON.stringify(input.metadata) : null,
+      initialMeta ? JSON.stringify(initialMeta) : null,
     );
     if (res.changes === 0) return { created: false };
     const entry: ActivityEntry = {
@@ -152,7 +308,7 @@ export function recordActivity(
       targetRef: input.targetRef,
       url: input.url,
       occurredAt,
-      metadata: input.metadata,
+      metadata: initialMeta,
     };
     appendJournalMarkdown(store, entry);
     return { created: true, entry };
@@ -162,13 +318,32 @@ export function recordActivity(
   }
 }
 
+export function emitActivityEvent(
+  emitter: { emit: (type: "activity_updated", data?: Record<string, unknown>) => void } | undefined,
+  result: RecordActivityResult,
+): void {
+  if (!emitter || !result.entry || (!result.created && !result.updated)) return;
+  const entry = result.entry;
+  emitter.emit("activity_updated", {
+    id: entry.id,
+    kind: entry.kind,
+    source: entry.source,
+    title: entry.title,
+    url: entry.url,
+    occurredAt: entry.occurredAt,
+    coalesced: Boolean(result.updated && !result.created),
+  });
+}
+
 export function listActivities(
   store: Store,
   options: {
     date?: string;
+    days?: number;
     startIso?: string;
     endIso?: string;
     kind?: ActivityKind;
+    kinds?: ActivityKind[];
     limit?: number;
   } = {},
 ): ActivityEntry[] {
@@ -181,6 +356,12 @@ export function listActivities(
     const end = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
     clauses.push("occurred_at >= ? AND occurred_at < ?");
     params.push(start.toISOString(), end.toISOString());
+  } else if (typeof options.days === "number" && Number.isFinite(options.days) && options.days > 0) {
+    const clampedDays = Math.max(1, Math.min(90, Math.round(options.days)));
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (clampedDays - 1), 0, 0, 0, 0);
+    clauses.push("occurred_at >= ?");
+    params.push(start.toISOString());
   } else {
     if (options.startIso) {
       clauses.push("occurred_at >= ?");
@@ -191,7 +372,10 @@ export function listActivities(
       params.push(options.endIso);
     }
   }
-  if (options.kind) {
+  if (options.kinds && options.kinds.length > 0) {
+    clauses.push(`kind IN (${options.kinds.map(() => "?").join(", ")})`);
+    params.push(...options.kinds);
+  } else if (options.kind) {
     clauses.push("kind = ?");
     params.push(options.kind);
   }

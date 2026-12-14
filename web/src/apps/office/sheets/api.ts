@@ -447,6 +447,8 @@ export interface SheetTabPatch {
   tableRanges?: SheetTableRange[] | null;
   /** Batch 16：打印设置（null 清除；缺省字段保持服务端已存值不变）。 */
   printSetup?: PrintSetup | null;
+  /** v1.0.5：工作表标签颜色（null/"" 清除）。 */
+  tabColor?: string | null;
 }
 
 export async function patchSheetTab(
@@ -1185,4 +1187,17 @@ export async function createSheetChart(
 export async function createFolderInDrive(name: string): Promise<{ id: string; name: string }> {
   const body = await officePost<{ ok: boolean; folder: { id: string; name: string } }>("/folders", { name });
   return body.folder;
+}
+
+export async function importSheetFile(input: {
+  csv?: string;
+  xlsxBase64?: string;
+  title?: string;
+  sheetName?: string;
+  folderId?: string;
+}): Promise<{ id: string; item: SheetItemSummary; revision: number; sheets: number; warnings?: string[] }> {
+  return officePost<{ id: string; item: SheetItemSummary; revision: number; sheets: number; warnings?: string[] }>(
+    `${base}/import`,
+    input,
+  );
 }

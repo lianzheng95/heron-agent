@@ -525,6 +525,8 @@ export interface SheetTab {
   hidden?: boolean;
   /** Batch 16：打印设置（打印面板与分页预览使用）。 */
   printSetup?: PrintSetup;
+  /** v1.0.5：工作表底部标签颜色。 */
+  tabColor?: string;
 }
 
 export interface WorkbookContent {
@@ -904,6 +906,8 @@ export interface Selection {
   anchor: { row: number; col: number };
   focus: { row: number; col: number };
 }
+
+export type MoveAfterCommit = "down" | "up" | "right" | "left" | "none";
 
 export interface EditingCell {
   row: number;

@@ -68,6 +68,7 @@ export function transformGroupChildren(children: SlideElement[], origin: Transfo
     } else if (next.type === "shape") {
       next.strokeWidth = round(next.strokeWidth * scale);
       next.radius = round(next.radius * scale);
+      if (next.fontSize !== undefined) next.fontSize = Math.max(8, Math.min(120, round(next.fontSize * scale)));
     } else if (next.type === "table" && next.style?.fontSize !== undefined) {
       next.style.fontSize = Math.max(6, Math.min(72, round(next.style.fontSize * scale)));
     } else if (next.type === "group") {
@@ -160,6 +161,32 @@ function ShapeElementView({ element, theme }: { element: ShapeElement; theme: De
     return <div style={style} />;
   }
   const fill = element.fill ?? theme.surface;
+  const align = element.align ?? "center";
+  const textOverlay = element.text ? (
+    <div
+      className="slide-shape-text"
+      style={{
+        position: "absolute",
+        inset: 0,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center",
+        padding: "8px 12px",
+        boxSizing: "border-box",
+        textAlign: align,
+        color: element.textColor ?? (element.fill ? "#ffffff" : theme.textColor),
+        fontSize: element.fontSize ?? 18,
+        fontWeight: element.bold ? 700 : 400,
+        fontStyle: element.italic ? "italic" : "normal",
+        lineHeight: 1.35,
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+        pointerEvents: "none",
+      }}
+    >
+      {element.text}
+    </div>
+  ) : null;
   if (spec.paths) {
     // 曲线 / 复合形状：内联 SVG path（100×100 拉伸到元素框），描边用非缩放描边。
     return (
@@ -177,14 +204,33 @@ function ShapeElementView({ element, theme }: { element: ShapeElement; theme: De
             />
           ))}
         </svg>
+        {textOverlay}
+      </div>
+    );
+  }
+  if (textOverlay && spec.clipPath) {
+    return (
+      <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden" }}>
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: fill,
+            clipPath: spec.clipPath,
+            ...(element.stroke ? { border: `${Math.max(0, element.strokeWidth)}px solid ${element.stroke}` } : {}),
+          }}
+        />
+        {textOverlay}
       </div>
     );
   }
   style.background = fill;
+  style.position = "relative";
+  if (textOverlay) style.overflow = "hidden";
   if (spec.clipPath) style.clipPath = spec.clipPath;
   if (spec.borderRadius) style.borderRadius = spec.borderRadius;
   if (element.stroke) style.border = `${Math.max(0, element.strokeWidth)}px solid ${element.stroke}`;
-  return <div style={style} />;
+  return <div style={style}>{textOverlay}</div>;
 }
 
 /**
@@ -633,7 +679,7 @@ export function paragraphsToHtml(paragraphs: TextParagraph[], theme: DeckTheme):
         `padding-left:${(paragraph.level ?? 0) * 24}px`,
         `margin-bottom:${paragraph.spaceAfter ?? 6}px`,
       ];
-      const bullet = paragraph.bullet ? `<span style="margin-right:8px;color:${theme.accent}">•</span>` : "";
+      const bullet = paragraph.bullet ? `<span data-slide-bullet="1" contenteditable="false" style="margin-right:8px;color:${theme.accent}">•</span>` : "";
       const runs = paragraph.runs
         .map((run) => `<span style="${runInlineStyle(run, theme)}">${escapeHtml(run.text)}</span>`)
         .join("");
@@ -693,12 +739,78 @@ export function remapRuns(oldRuns: TextRun[], text: string): TextRun[] {
   return runs;
 }
 
-/** 从 contentEditable 的 DOM 读回段落（保留原来的段落级排版与行内样式）。 */
+function readRunsFromDomNode(node: Node, inherited: CharStyle, out: TextRun[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = (node.textContent ?? "").replace(/\r?\n/g, " ");
+    if (!text) return;
+    const prev = out[out.length - 1];
+    if (prev && styleKey(prev) === styleKey(inherited) && prev.link === inherited.link) {
+      prev.text += text;
+    } else {
+      const run: TextRun = { text, ...inherited };
+      out.push(run);
+    }
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const el = node as HTMLElement;
+  if (el.dataset.slideBullet === "1") return;
+  const tag = el.tagName.toLowerCase();
+  if (tag === "br") return;
+  const next: CharStyle = { ...inherited };
+  if (tag === "b" || tag === "strong") next.bold = true;
+  if (tag === "i" || tag === "em") next.italic = true;
+  if (tag === "u") next.underline = true;
+  if (tag === "s" || tag === "strike" || tag === "del") next.strike = true;
+  if (tag === "a" && el.getAttribute("href")) next.link = el.getAttribute("href") ?? undefined;
+  if (tag === "font" && el.getAttribute("color")) next.color = el.getAttribute("color") ?? undefined;
+  const inline = el.style;
+  if (inline) {
+    if (inline.fontWeight === "bold" || Number(inline.fontWeight) >= 600) next.bold = true;
+    else if (inline.fontWeight === "normal" || inline.fontWeight === "400") delete next.bold;
+    if (inline.fontStyle === "italic") next.italic = true;
+    else if (inline.fontStyle === "normal") delete next.italic;
+    const deco = `${inline.textDecoration || ""} ${inline.textDecorationLine || ""}`;
+    if (deco.includes("underline")) next.underline = true;
+    if (deco.includes("line-through")) next.strike = true;
+    if (inline.color) next.color = inline.color;
+    if (inline.fontSize) {
+      const parsed = parseFloat(inline.fontSize);
+      if (Number.isFinite(parsed) && parsed >= 6 && parsed <= 200) next.size = Math.round(parsed);
+    }
+    if (inline.fontFamily) next.font = inline.fontFamily;
+  }
+  for (const child of Array.from(el.childNodes)) {
+    readRunsFromDomNode(child, next, out);
+  }
+}
+
+/** 从 contentEditable 的 DOM 读回段落（保留段落级排版与行内富文本样式）。 */
 export function readEditedParagraphs(root: HTMLElement, oldParagraphs: TextParagraph[]): TextParagraph[] {
   const blocks = Array.from(root.querySelectorAll<HTMLElement>("[data-slide-paragraph]"));
-  const texts = blocks.length
-    ? blocks.map((block) => block.innerText.replace(/\r?\n/g, " "))
-    : root.innerText.split(/\r?\n/);
+  if (blocks.length) {
+    return blocks.map((block, index) => {
+      const old = oldParagraphs[Math.min(index, oldParagraphs.length - 1)];
+      const firstRun = old?.runs?.[0];
+      const baseStyle: CharStyle = {};
+      if (firstRun?.size) baseStyle.size = firstRun.size;
+      if (firstRun?.color) baseStyle.color = firstRun.color;
+      if (firstRun?.font) baseStyle.font = firstRun.font;
+      const runs: TextRun[] = [];
+      for (const child of Array.from(block.childNodes)) {
+        readRunsFromDomNode(child, baseStyle, runs);
+      }
+      return {
+        runs,
+        ...(old?.align ? { align: old.align } : {}),
+        ...(old?.bullet ? { bullet: true } : {}),
+        ...(old?.level ? { level: old.level } : {}),
+        ...(old?.spaceAfter !== undefined ? { spaceAfter: old.spaceAfter } : {}),
+        ...(old?.lineHeight !== undefined ? { lineHeight: old.lineHeight } : {}),
+      };
+    });
+  }
+  const texts = root.innerText.split(/\r?\n/);
   return texts.map((text, index) => {
     const old = oldParagraphs[Math.min(index, oldParagraphs.length - 1)];
     const paragraph: TextParagraph = {
@@ -723,7 +835,7 @@ export function elementPlainText(element: SlideElement): string {
   }
   if (element.type === "table") return element.rows.map((row) => row.join(" ")).join(" ");
   if (element.type === "chart") return element.title ?? "";
-  if (element.type === "shape") return element.shape;
+  if (element.type === "shape") return element.text?.trim() || element.shape;
   if (element.type === "group") {
     return element.children.map(elementPlainText).filter(Boolean).join(" ").trim();
   }

@@ -416,6 +416,20 @@ function addShapeElement(
       ? { color: pptxColor(element.stroke), width: Math.max(0.5, element.strokeWidth || 1) }
       : { color: pptxColor(element.stroke, "FFFFFF"), transparency: 100 };
   }
+  if (element.text && element.shape !== "line") {
+    page.addText(element.text, {
+      ...options,
+      shape: pageShape(element),
+      color: pptxColor(element.textColor, fill ? "FFFFFF" : pptxColor(theme.textColor)),
+      fontSize: element.fontSize ?? 18,
+      fontFace: fontName(theme.fontFamily),
+      align: element.align ?? "center",
+      valign: "middle",
+      ...(element.bold ? { bold: true } : {}),
+      ...(element.italic ? { italic: true } : {}),
+    });
+    return;
+  }
   page.addShape(pageShape(element), options);
 }
 
@@ -1272,22 +1286,38 @@ export function shapeBorderRadius(kind: ShapeKind, radius: number): string | und
   return undefined;
 }
 
+function htmlShapeTextMarkup(element: ShapeElement, theme: DeckContent["theme"]): string {
+  if (!element.text || element.shape === "line") return "";
+  const defaultColor = element.fill ? "#ffffff" : theme.textColor;
+  const color = styleValue(element.textColor ?? defaultColor);
+  const size = element.fontSize ?? 18;
+  const align = element.align ?? "center";
+  const weight = element.bold ? "font-weight:700;" : "";
+  const italic = element.italic ? "font-style:italic;" : "";
+  const inner = escapeHtml(element.text).replace(/\r?\n/g, "<br/>");
+  return `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:${align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center"};padding:8px 12px;box-sizing:border-box;text-align:${align};color:${color};font-size:${size}px;font-family:${styleValue(theme.fontFamily)};${weight}${italic}line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none">${inner}</div>`;
+}
+
 function htmlShapeMarkup(element: ShapeElement, base: string, classAttr: string, dataAttrs: string, theme: DeckContent["theme"]): string {
   const fill = element.shape === "line" ? element.stroke ?? theme.textColor : element.fill ?? theme.surface;
   const border =
     element.stroke && element.shape !== "line"
       ? `border:${Math.max(1, element.strokeWidth)}px solid ${styleValue(element.stroke)};`
       : "";
+  const textOverlay = htmlShapeTextMarkup(element, theme);
   const svgPaths = SHAPE_SVG_PATHS[element.shape];
   if (svgPaths) {
     const paths = svgPaths
       .map((path) => `<path d="${path.d}"${path.fillRule ? ` fill-rule="${path.fillRule}"` : ""} fill="${styleValue(fill)}"${element.stroke ? ` stroke="${styleValue(element.stroke)}" stroke-width="${Math.max(1, element.strokeWidth)}" vector-effect="non-scaling-stroke"` : ""}/>`)
       .join("");
-    return `<div${classAttr}${dataAttrs} style="${base}overflow:hidden"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;display:block">${paths}</svg></div>`;
+    return `<div${classAttr}${dataAttrs} style="${base}overflow:hidden"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;display:block">${paths}</svg>${textOverlay}</div>`;
   }
   const clip = SHAPE_CLIP_PATHS[element.shape];
   const radius = shapeBorderRadius(element.shape, element.radius);
-  return `<div${classAttr}${dataAttrs} style="${base}background:${styleValue(fill)};${clip ? `clip-path:${clip};` : ""}${radius ? `border-radius:${radius};` : ""}${border}"></div>`;
+  if (textOverlay && clip) {
+    return `<div${classAttr}${dataAttrs} style="${base}overflow:hidden"><div style="position:absolute;inset:0;background:${styleValue(fill)};clip-path:${clip};${border}"></div>${textOverlay}</div>`;
+  }
+  return `<div${classAttr}${dataAttrs} style="${base}background:${styleValue(fill)};${clip ? `clip-path:${clip};` : ""}${radius ? `border-radius:${radius};` : ""}${border}${textOverlay ? "overflow:hidden;" : ""}">${textOverlay}</div>`;
 }
 
 function htmlElement(
