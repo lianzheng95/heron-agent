@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.6-0f766e?style=flat-square" alt="v1.0.6" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.7-0f766e?style=flat-square" alt="v1.0.7" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**当前版本 v1.0.6**（v1.0.0 是第一个正式发布版本）。
+**当前版本 v1.0.7**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -46,7 +46,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 - **多模型路由、按节点绑定与 Fork**：按服务商配置 API Key 即可解锁该服务商旗下全部模型；支持区分配置**默认编排模型**与**默认执行模型**，并在会话内按会话/消息节点独立切换模型；任意消息位置可 Fork 成新分支并继承该节点模型。
 - **全链路溯源**：对话 → 任务 → 收件箱 → 处理结果 → 日报/周报 → 收藏，全程带来源标签，界面一键回溯。
 
-### 信息源与工具（60 个插件 · 228 个工具）
+### 信息源与工具（60 个插件 · 230 个工具）
 
 | 分类 | 覆盖 |
 |---|---|
@@ -54,7 +54,7 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 | 知识与效率 | Obsidian、Notion、语雀、Todoist、滴答清单、Linear、Readwise、Raindrop、CalDAV |
 | 研发与运维 | GitHub、GitLab、npm/PyPI 漏洞、站点与证书巡检、Sentry、Jira、Hacker News、V2EX |
 | 金融、学术与生活 | **A 股实时行情与多因子量化盯盘**（免 Key 双源报价/前复权 K 线、技术因子评分与买卖价/仓位提醒，严禁代客下单）、汇率与加密行情、arXiv、Hugging Face、PubMed、YouTube、Reddit、播客、RSS、高德、天气、账单、健康 |
-| 抢购与招聘常驻 | **淘宝/京东旗舰店抢购盯货与自动加购提醒**（有货自动加购并推送系统通知，严禁自动结算付款）、**BOSS 直聘/脉脉简历前置交互与五维岗位匹配**（支持上传 PDF/Word/Markdown 简历）、12306、机票酒店、美团、大众点评 |
+| 抢购与招聘常驻 | **淘宝/京东旗舰店常驻抢购盯加货与自动加购提醒**（本机一键扫码连接登录态、免联盟密钥搜单品、30 秒高频蹲守无货加货，放货瞬间自动加购并推送系统通知，严禁自动结算付款）、**BOSS 直聘/脉脉简历前置交互与五维岗位匹配**（支持上传 PDF/Word/Markdown 简历）、12306、机票酒店、美团、大众点评 |
 
 插件可在界面内一键启停与连接测试，也可按 [插件文档](docs/plugins.md) 自己写。
 
@@ -178,6 +178,7 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.7 发布说明](docs/releases/v1.0.7.md) | 常驻抢购任务深度升级：本机浏览器一键扫码连接平台、免联盟 Key 搜单品自动绑链、30 秒无货持续盯加货与放货秒加购提醒 |
 | [v1.0.6 发布说明](docs/releases/v1.0.6.md) | 四大常驻旗舰场景（A股量化盯盘、旗舰店自动加购抢购、BOSS/脉脉简历匹配、无飞书本地文件与 PPT 类 git diff 感知）与默认推荐 Tips |
 | [v1.0.5 发布说明](docs/releases/v1.0.5.md) | 办公套件全面对标飞书升级（文档/表格/演示）与内部应用操作全链路感知、简报深链闭环 |
 | [v1.0.4 发布说明](docs/releases/v1.0.4.md) | 48px 标题栏与框架重做、新人引导、任务与会话重排、单列用户配置与双层模型路由 |
@@ -185,9 +186,9 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 | [v1.0.2 发布说明](docs/releases/v1.0.2.md) | 图标、更新提速、侧栏与视觉、模型修正 |
 | [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |
-| [更新日志](docs/CHANGELOG.md) | 1.0.6 ～ 1.0.0 与历史版本变更 |
+| [更新日志](docs/CHANGELOG.md) | 1.0.7 ～ 1.0.0 与历史版本变更 |
 | [架构设计](docs/architecture.md) | 控制面 / 任务面、数据流 |
-| [插件与信息源](docs/sources.md) | 60 个插件、228 个工具清单 |
+| [插件与信息源](docs/sources.md) | 60 个插件、230 个工具清单 |
 | [插件开发](docs/plugins.md) | 自定义插件 SDK |
 | [工作台](docs/workbench.md) | 34 个场景、技能与产物 |
 | [办公套件](docs/office-suite/ARCHITECTURE.md) | 文档 / 表格 / 演示架构与 API |

@@ -3,7 +3,10 @@ import {
   addPluginSource,
   deleteSource,
   getPlugins,
+  getShoppingSessions,
   listSources,
+  loginShoppingSession,
+  logoutShoppingSession,
   pollSource,
   reloadDynamicPlugins,
   revealWebhookEndpoint,
@@ -17,6 +20,9 @@ import type {
   PluginSourceView,
   PluginToolRisk,
   PluginView,
+  ShoppingPlatform,
+  ShoppingSessionStatus,
+  ShoppingSessionsMap,
   Source,
 } from "./types";
 
@@ -290,18 +296,22 @@ function PluginFieldInput({
 function PluginCard({
   plugin,
   sources,
+  shoppingSession,
+  onShoppingSessionsChanged,
   onChanged,
   reload,
   refresh,
 }: {
   plugin: PluginView;
   sources: Source[];
+  shoppingSession?: ShoppingSessionStatus;
+  onShoppingSessionsChanged: (sessions: ShoppingSessionsMap) => void;
   onChanged: (plugin: PluginView) => void;
   reload: () => Promise<void>;
   refresh: () => void;
 }) {
   const [draft, setDraft] = useState<FieldDraft>(() => draftFor(plugin));
-  const [busy, setBusy] = useState<"" | "save" | "toggle" | "test" | "tool" | "source">("");
+  const [busy, setBusy] = useState<"" | "save" | "toggle" | "test" | "tool" | "source" | "login">("");
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState("");
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -440,6 +450,32 @@ function PluginCard({
     setCopied(ok);
   };
 
+  const shoppingPlatform: ShoppingPlatform | null =
+    plugin.id === "jd" || plugin.id === "taobao" ? plugin.id : null;
+  const shoppingPlatformLabel = shoppingPlatform === "jd" ? "京东" : "淘宝 / 天猫";
+
+  const handleShoppingLogin = () => {
+    if (!shoppingPlatform) return;
+    void run("login", async () => {
+      const res = await loginShoppingSession(shoppingPlatform, 120_000);
+      onShoppingSessionsChanged(res.sessions);
+      flash(res.connected, res.message);
+      await reload();
+      refresh();
+    });
+  };
+
+  const handleShoppingLogout = () => {
+    if (!shoppingPlatform) return;
+    void run("login", async () => {
+      const nextSessions = await logoutShoppingSession(shoppingPlatform);
+      onShoppingSessionsChanged(nextSessions);
+      flash(true, `已清除本机${shoppingPlatformLabel}抢购浏览器登录态。`);
+      await reload();
+      refresh();
+    });
+  };
+
   return (
     <article className="plugin-card" aria-label={plugin.name}>
       <header className="plugin-card-head">
@@ -480,6 +516,53 @@ function PluginCard({
         <p className="plugin-missing">还缺：{plugin.missingFields.join("、")}</p>
       )}
       {runtime && <p className="plugin-runtime">{runtime}</p>}
+
+      {shoppingPlatform && (
+        <div className="shopping-session-box" data-testid={`shopping-session-card-${shoppingPlatform}`}>
+          <div className="shopping-session-head">
+            <strong>本机浏览器抢购会话（{shoppingPlatformLabel}）</strong>
+            <span
+              className={`shopping-badge ${shoppingSession?.connected ? "ok" : "warn"}`}
+              data-testid={`shopping-session-badge-${shoppingPlatform}`}
+            >
+              {shoppingSession?.connected
+                ? `已连接${shoppingSession.accountHint ? ` · ${shoppingSession.accountHint}` : ""}`
+                : "未扫码登录"}
+            </span>
+          </div>
+          <p className="shopping-session-hint">
+            {shoppingSession?.connected
+              ? "已持久保存在本机隔离目录：无需填写下方联盟 AppKey/Secret，即可直接免 Key 搜索单品、每 30 秒持续紧盯无货加货并在有货瞬间自动安全加入购物车。"
+              : "抢购盯加货与免 Key 搜单品无需申请联盟开发者密钥：点击下方按钮弹出本机浏览器，用手机 App 扫码一次即可持久保持连接（Cookie 仅存本机，绝不上传）。"}
+          </p>
+          <div className="shopping-session-actions">
+            <button
+              type="button"
+              className="primary-btn small"
+              data-testid={`shopping-login-btn-${shoppingPlatform}`}
+              disabled={busy !== ""}
+              onClick={handleShoppingLogin}
+            >
+              {busy === "login"
+                ? "⏳ 请在弹出的浏览器窗口扫码…"
+                : shoppingSession?.connected
+                  ? `🔄 重新扫码刷新${shoppingPlatform === "jd" ? "京东" : "淘宝/天猫"}登录态`
+                  : `🔑 弹出浏览器扫码登录${shoppingPlatform === "jd" ? "京东" : "淘宝/天猫"}`}
+            </button>
+            {shoppingSession?.connected && Boolean(shoppingSession.profileDir) && (
+              <button
+                type="button"
+                className="ghost-btn small"
+                data-testid={`shopping-logout-btn-${shoppingPlatform}`}
+                disabled={busy !== ""}
+                onClick={handleShoppingLogout}
+              >
+                退出本机登录态
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {plugin.fields.length > 0 && (
         <div className="plugin-fields">
@@ -552,7 +635,16 @@ function PluginCard({
         <div className="plugin-source-instances">
           {pluginSources.map((src) => {
             const isEditing = editingSource?.id === src.id;
-            const currentTarget = src.config.url || src.config.query || src.config.path || "";
+            const currentTarget = String(
+              src.config.productUrl ||
+                src.config.url ||
+                src.config.query ||
+                src.config.keyword ||
+                src.config.path ||
+                "",
+            );
+            const isRushShopping =
+              (src.type === "jd" || src.type === "taobao") && (src.config.mode ?? "rush") === "rush";
             return isEditing ? (
               <div key={src.id} className="plugin-source-edit-row">
                 <input
@@ -563,7 +655,7 @@ function PluginCard({
                 <input
                   value={editingSource.target}
                   onChange={(e) => setEditingSource({ ...editingSource, target: e.target.value })}
-                  placeholder="URL / 检索词 / 路径"
+                  placeholder={src.type === "jd" || src.type === "taobao" ? "商品单品 URL 或检索词" : "URL / 检索词 / 路径"}
                 />
                 <button
                   type="button"
@@ -572,9 +664,16 @@ function PluginCard({
                   onClick={() =>
                     void run("source", async () => {
                       const patchBody: Record<string, unknown> = { name: editingSource.name.trim() };
-                      if (src.config.url !== undefined) patchBody.url = editingSource.target.trim();
-                      else if (src.config.query !== undefined) patchBody.query = editingSource.target.trim();
-                      else if (src.config.path !== undefined) patchBody.path = editingSource.target.trim();
+                      const trimmedTarget = editingSource.target.trim();
+                      if (src.type === "jd" || src.type === "taobao") {
+                        if (/^https?:\/\//i.test(trimmedTarget) || src.config.productUrl !== undefined) {
+                          patchBody.productUrl = trimmedTarget;
+                        } else if (trimmedTarget) {
+                          patchBody.keyword = trimmedTarget;
+                        }
+                      } else if (src.config.url !== undefined) patchBody.url = trimmedTarget;
+                      else if (src.config.query !== undefined) patchBody.query = trimmedTarget;
+                      else if (src.config.path !== undefined) patchBody.path = trimmedTarget;
                       await updateSource(src.id, patchBody);
                       setEditingSource(null);
                       await reload();
@@ -595,6 +694,12 @@ function PluginCard({
                 <div className="plugin-source-instance-copy">
                   <strong>{src.name}</strong>
                   {currentTarget && <small>{currentTarget}</small>}
+                  {isRushShopping && (
+                    <small>
+                      ⚡ 每 {Number(src.config.pollSeconds) || 30}s 盯加货 · 已巡检 {Number(src.config.rushCheckCount) || 0} 次
+                      {src.config.lastRushDetail ? ` · ${String(src.config.lastRushDetail)}` : ""}
+                    </small>
+                  )}
                   {src.lastError && <small className="danger-text">异常：{src.lastError}</small>}
                 </div>
                 <div className="plugin-source-instance-ops">
@@ -782,6 +887,7 @@ function groupPlugins(plugins: PluginView[]): Array<{ category: PluginCategory; 
 export function PluginsView({ refresh }: { refresh: () => void }) {
   const [plugins, setPlugins] = useState<PluginView[] | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
+  const [shoppingSessions, setShoppingSessions] = useState<ShoppingSessionsMap | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -791,12 +897,14 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [next, nextSources] = await Promise.all([
+      const [next, nextSources, nextSessions] = await Promise.all([
         getPlugins(),
         listSources().catch(() => [] as Source[]),
+        getShoppingSessions().catch(() => null),
       ]);
       setPlugins(next);
       setSources(nextSources);
+      if (nextSessions) setShoppingSessions(nextSessions);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -935,6 +1043,14 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
                 key={plugin.id}
                 plugin={plugin}
                 sources={sources}
+                shoppingSession={
+                  plugin.id === "jd"
+                    ? shoppingSessions?.jd
+                    : plugin.id === "taobao"
+                      ? shoppingSessions?.taobao
+                      : undefined
+                }
+                onShoppingSessionsChanged={setShoppingSessions}
                 onChanged={update}
                 reload={load}
                 refresh={refresh}

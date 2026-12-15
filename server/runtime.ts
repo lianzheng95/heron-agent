@@ -597,7 +597,25 @@ export class Runtime {
         try {
           const items = await this.plugins.fetchSource(source);
           this.store.recordSourcePoll(source.id, { at: new Date().toISOString() });
-          if (items.length) ingestItems(this.store, source, items, new Date());
+          if (items.length) {
+            const ingested = ingestItems(this.store, source, items, new Date());
+            if (ingested.accepted > 0) {
+              for (const item of items) {
+                if (/^(?:jd|taobao)-rush:hit:/.test(item.externalId)) {
+                  this.events.emit("notification", {
+                    id: `rush_${Date.now()}_${source.id}`,
+                    title: item.title,
+                    body: (item.abstract ?? "检测到放货并已加入购物车，请立即打开购物车确认付款！").slice(0, 220),
+                    url: item.url,
+                    createdAt: new Date().toISOString(),
+                  });
+                }
+              }
+            }
+          }
+          if (source.type === "jd" || source.type === "taobao") {
+            this.events.emit("bootstrap_dirty", { reason: "source_polled", sourceId: source.id });
+          }
           markTimerFired(this.store, timer, new Date());
         } catch (error) {
           const failures = this.store.nextSourcePollFailureCount(source.id) + 1;
@@ -620,6 +638,17 @@ export class Runtime {
     const result = ingestItems(this.store, source, items, new Date());
     if (result.accepted > 0) {
       this.events.emit("inbox_updated", { sourceId, ...result });
+      for (const item of items) {
+        if (/^(?:jd|taobao)-rush:hit:/.test(item.externalId)) {
+          this.events.emit("notification", {
+            id: `rush_${Date.now()}_${source.id}`,
+            title: item.title,
+            body: (item.abstract ?? "检测到放货并已加入购物车，请立即打开购物车确认付款！").slice(0, 220),
+            url: item.url,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
     }
     this.wake([sourceId]);
     return result;
@@ -640,6 +669,20 @@ export class Runtime {
         : { created: 0, buffered: 0, skipped: 0, accepted: 0 };
       if (ingested.accepted > 0) {
         this.events.emit("inbox_updated", { sourceId, ...ingested });
+        for (const item of items) {
+          if (/^(?:jd|taobao)-rush:hit:/.test(item.externalId)) {
+            this.events.emit("notification", {
+              id: `rush_${Date.now()}_${source.id}`,
+              title: item.title,
+              body: (item.abstract ?? "检测到放货并已加入购物车，请立即打开购物车确认付款！").slice(0, 220),
+              url: item.url,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        }
+      }
+      if (source.type === "jd" || source.type === "taobao") {
+        this.events.emit("bootstrap_dirty", { reason: "source_polled", sourceId: source.id });
       }
       this.wake([source.id]);
       return { fetched: items.length, newEvents: ingested.accepted };

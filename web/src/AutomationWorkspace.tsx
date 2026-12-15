@@ -6,10 +6,14 @@ import {
   downloadFile,
   getAutomationHistory,
   getPlugins,
+  getShoppingSessions,
+  loginShoppingSession,
+  pollSource,
   restoreAutomationHistory,
   retryTask,
   setBookmark,
   updateAutomation,
+  updateSource,
 } from "./api";
 import { InboxWorkspace } from "./InboxWorkspace";
 import {
@@ -30,6 +34,8 @@ import type {
   Schedule,
   ScheduleFrequency,
   Session,
+  ShoppingPlatform,
+  ShoppingSessionsMap,
   Source,
   Task,
   TaskConfigSnapshot,
@@ -38,7 +44,7 @@ import type {
   VolumePolicy,
 } from "./types";
 import { WorkspacePickerBar } from "./WorkspacePickerBar";
-import { ProvenanceChips, sessionGroups } from "./WorkspaceViews";
+import { ProvenanceChips, safeExternalUrl, sessionGroups } from "./WorkspaceViews";
 
 const HISTORY_SOURCE_LABEL: Record<string, string> = {
   manual: "手动保存",
@@ -91,6 +97,25 @@ function formatDeliveryChannelReadonly(output?: MonitorOutput): string {
   }
   const label = channelLabel(ch);
   return output?.target ? `通过 ${label} 通知（会话 ID：${output.target}）` : `通过 ${label} 通知`;
+}
+
+function rushStockBadge(state?: string): { label: string; tone: "ok" | "warn" | "neutral" } {
+  switch (state) {
+    case "in_stock":
+      return { label: "🎉 已检测到现货 · 触发自动加购", tone: "ok" };
+    case "out_of_stock":
+      return { label: "📦 当前无货/售罄 · 静默高频盯加货中", tone: "neutral" };
+    case "pre_sale":
+      return { label: "⏰ 预约/待开抢 · 持续盯放货中", tone: "neutral" };
+    case "login_required":
+      return { label: "🔒 待扫码连接平台登录态", tone: "warn" };
+    case "rate_limited":
+      return { label: "🛡️ 平台频控拦截 · 待扫码验证或下轮重试", tone: "warn" };
+    case "unknown":
+      return { label: "🔍 已连通 · 持续复核库存中", tone: "neutral" };
+    default:
+      return { label: "⏳ 等待首轮加货巡检", tone: "neutral" };
+  }
 }
 
 export type AutomationTab = "results" | "inbox" | "settings";
@@ -174,6 +199,42 @@ export function AutomationWorkspace({
   const [history, setHistory] = useState<IntentHistoryEntry[]>([]);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<PluginView[]>([]);
+  const rushSources = useMemo(
+    () =>
+      monitor
+        ? sources.filter(
+            (source) =>
+              monitor.sourceIds.includes(source.id) &&
+              (source.type === "jd" || source.type === "taobao") &&
+              (source.config.mode ?? "rush") === "rush",
+          )
+        : [],
+    [sources, monitor],
+  );
+  const rushSignature = useMemo(
+    () =>
+      rushSources
+        .map((s) => `${s.id}:${s.config.rushCheckCount ?? 0}:${s.config.rushSessionConnected ?? ""}`)
+        .join("|"),
+    [rushSources],
+  );
+  const [shoppingSessions, setShoppingSessions] = useState<ShoppingSessionsMap | null>(null);
+  const [rushBusy, setRushBusy] = useState<string>("");
+  const [editingRushSourceId, setEditingRushSourceId] = useState<string | null>(null);
+  const [rushUrlDraft, setRushUrlDraft] = useState<string>("");
+
+  useEffect(() => {
+    if (!rushSources.length) return;
+    let cancelled = false;
+    void getShoppingSessions()
+      .then((s) => {
+        if (!cancelled) setShoppingSessions(s);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [rushSources.length, rushSignature]);
 
   useEffect(() => {
     setTab(initialTab === "inbox" && !isMonitor ? "results" : initialTab);
@@ -543,6 +604,196 @@ export function AutomationWorkspace({
       </header>
 
       {notice && <div className={`banner ${notice.error ? "error" : ""}`}>{notice.text}</div>}
+
+      {tab !== "settings" && rushSources.length > 0 && (
+        <section className="shopping-session-box" data-testid="monitor-rush-panel">
+          <div className="shopping-session-head">
+            <strong>⚡ 常驻抢购 · 平台连接与实时盯加货状态</strong>
+            <span className="shopping-badge neutral">无货静默蹲守 · 放货自动加购提醒（严禁自动支付）</span>
+          </div>
+          <div className="monitor-rush-panel">
+            {rushSources.map((src) => {
+              const platform = src.type as ShoppingPlatform;
+              const platformLabel = platform === "jd" ? "京东" : "淘宝 / 天猫";
+              const session = platform === "jd" ? shoppingSessions?.jd : shoppingSessions?.taobao;
+              const isConnected = Boolean(session?.connected || src.config.rushSessionConnected);
+              const stockBadge = rushStockBadge(
+                typeof src.config.lastRushStockState === "string"
+                  ? src.config.lastRushStockState
+                  : !isConnected
+                    ? "login_required"
+                    : undefined,
+              );
+              const safeProductHref =
+                typeof src.config.productUrl === "string" && src.config.productUrl.trim()
+                  ? safeExternalUrl(src.config.productUrl.trim())
+                  : undefined;
+              const targetFallback =
+                [src.config.shopName, src.config.keyword].filter(Boolean).join(" · ") || src.name;
+              return (
+                <div key={src.id} className="monitor-rush-card" data-testid={`monitor-rush-card-${platform}`}>
+                  <div className="monitor-rush-card-head">
+                    <div className="monitor-rush-badges">
+                      <strong>{platformLabel} · {src.name}</strong>
+                      <span
+                        className={`shopping-badge ${isConnected ? "ok" : "warn"}`}
+                        data-testid={`monitor-rush-conn-${platform}`}
+                      >
+                        {isConnected
+                          ? `已连接登录态${session?.accountHint ? ` (${session.accountHint})` : ""}`
+                          : "未扫码连接"}
+                      </span>
+                      <span
+                        className={`shopping-badge ${stockBadge.tone}`}
+                        data-testid={`monitor-rush-stock-${platform}`}
+                      >
+                        {stockBadge.label}
+                      </span>
+                    </div>
+                    <div className="shopping-session-actions">
+                      <button
+                        type="button"
+                        className={isConnected ? "ghost-btn small" : "primary-btn small"}
+                        data-testid={`monitor-rush-login-btn-${platform}`}
+                        disabled={rushBusy !== ""}
+                        onClick={() => {
+                          if (rushBusy) return;
+                          setRushBusy(`login:${platform}`);
+                          void loginShoppingSession(platform, 120_000)
+                            .then(async (res) => {
+                              setShoppingSessions(res.sessions);
+                              flash(res.message, !res.connected);
+                              await onChanged();
+                            })
+                            .catch((err: unknown) => {
+                              flash(err instanceof Error ? err.message : "扫码连接失败", true);
+                            })
+                            .finally(() => setRushBusy(""));
+                        }}
+                      >
+                        {rushBusy === `login:${platform}`
+                          ? "⏳ 请在弹出窗口扫码…"
+                          : isConnected
+                            ? "🔄 重新扫码"
+                            : `🔑 扫码登录${platform === "jd" ? "京东" : "淘宝"}`}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-btn small"
+                        data-testid={`monitor-rush-bind-btn-${platform}`}
+                        disabled={rushBusy !== ""}
+                        onClick={() => {
+                          if (editingRushSourceId === src.id) {
+                            setEditingRushSourceId(null);
+                          } else {
+                            setEditingRushSourceId(src.id);
+                            setRushUrlDraft(typeof src.config.productUrl === "string" ? src.config.productUrl : "");
+                          }
+                        }}
+                      >
+                        {editingRushSourceId === src.id ? "取消" : safeProductHref ? "修改单品链接" : "🔗 粘贴单品链接"}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn small"
+                        data-testid={`monitor-rush-poll-btn-${platform}`}
+                        disabled={rushBusy !== ""}
+                        onClick={() => {
+                          if (rushBusy) return;
+                          setRushBusy(`poll:${src.id}`);
+                          void pollSource(src.id)
+                            .then(async (r) => {
+                              flash(
+                                r.newEvents
+                                  ? `🎉 检测到「${src.name}」加货/状态命中，已触发加购提醒！`
+                                  : `已完成「${src.name}」实时加货巡检（无货期间保持静默不刷屏）。`,
+                              );
+                              await onChanged();
+                            })
+                            .catch((err: unknown) => {
+                              flash(err instanceof Error ? err.message : "巡检失败", true);
+                            })
+                            .finally(() => setRushBusy(""));
+                        }}
+                      >
+                        {rushBusy === `poll:${src.id}` ? "巡检中…" : "🔄 立即查加货"}
+                      </button>
+                    </div>
+                  </div>
+                  {editingRushSourceId === src.id && (
+                    <div className="plugin-source-edit-row" data-testid={`monitor-rush-url-editor-${platform}`}>
+                      <input
+                        value={rushUrlDraft}
+                        onChange={(e) => setRushUrlDraft(e.target.value)}
+                        placeholder={
+                          platform === "jd"
+                            ? "粘贴京东单品页或手机京东分享链接（如 https://item.jd.com/10170210531182.html）"
+                            : "粘贴淘宝/天猫单品链接（如 https://detail.tmall.com/item.htm?id=...）"
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="primary-btn small"
+                        data-testid={`monitor-rush-url-save-${platform}`}
+                        disabled={rushBusy !== "" || !rushUrlDraft.trim()}
+                        onClick={() => {
+                          const raw = rushUrlDraft.trim();
+                          if (!raw) return;
+                          setRushBusy(`bind:${src.id}`);
+                          void updateSource(src.id, { productUrl: raw, resetSeen: true })
+                            .then(async () => {
+                              setEditingRushSourceId(null);
+                              await pollSource(src.id).catch(() => undefined);
+                              flash(`已锁定「${src.name}」单品链接并启动每 30 秒加货巡检。`);
+                              await onChanged();
+                            })
+                            .catch((err: unknown) => {
+                              flash(err instanceof Error ? err.message : "单品链接保存失败", true);
+                            })
+                            .finally(() => setRushBusy(""));
+                        }}
+                      >
+                        保存并立即查库存
+                      </button>
+                    </div>
+                  )}
+                  <p className="monitor-rush-meta">
+                    {safeProductHref ? (
+                      <>
+                        已锁定单品：
+                        <a href={safeProductHref} target="_blank" rel="noreferrer">
+                          {typeof src.config.lastRushTitle === "string" && src.config.lastRushTitle.trim()
+                            ? src.config.lastRushTitle
+                            : safeProductHref}
+                        </a>
+                        {typeof src.config.lastRushPrice === "number" && src.config.lastRushPrice > 0
+                          ? `（¥${src.config.lastRushPrice}）`
+                          : ""}
+                      </>
+                    ) : (
+                      <>目标商品：{targetFallback}（扫码连接后首轮巡检免 Key 自动搜索并锁定单品链接）</>
+                    )}
+                  </p>
+                  <p className="monitor-rush-meta">
+                    每 {Number(src.config.pollSeconds) || 30} 秒自动查加货 · 已累计巡检{" "}
+                    <strong>{Number(src.config.rushCheckCount) || 0}</strong> 次
+                    {typeof src.config.lastRushCheckAt === "string" && src.config.lastRushCheckAt
+                      ? ` · 最近检查 ${new Date(src.config.lastRushCheckAt).toLocaleTimeString("zh-CN", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}`
+                      : ""}
+                    {typeof src.config.lastRushDetail === "string" && src.config.lastRushDetail
+                      ? ` · ${src.config.lastRushDetail}`
+                      : ""}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {tab !== "settings" && isMonitor && (
         <div className="result-status-bar auto-subtabs" role="tablist">

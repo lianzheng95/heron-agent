@@ -96,6 +96,7 @@ export function Sidebar({
   onNewAutomation,
   onNewChat,
   onOpenOps,
+  onOpenPlugins,
   onOpenEvolution,
   onOpenSettings,
   onOpenUsers,
@@ -208,7 +209,7 @@ export function Sidebar({
   }, [tasks]);
 
   const totalSaved = savedCount || tasks.filter((t) => t.bookmarked).length;
-  const userMenuViews: WorkspaceView[] = ["settings", "users", "evolution", "ops"];
+  const userMenuViews: WorkspaceView[] = ["settings", "plugins", "users", "evolution", "ops"];
 
   const menuAction = (fn: () => void) => () => {
     setUserMenuOpen(false);
@@ -513,6 +514,12 @@ export function Sidebar({
               <IconUser size={15} />
               <span>用户配置</span>
             </button>
+            {onOpenPlugins && (
+              <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenPlugins)}>
+                <IconWatch size={15} />
+                <span>插件与平台连接</span>
+              </button>
+            )}
             <button type="button" role="menuitem" className="rail-user-menu-item" onClick={menuAction(onOpenUsers)}>
               <IconSwitch size={15} />
               <span>切换用户</span>

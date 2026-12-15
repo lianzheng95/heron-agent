@@ -1375,6 +1375,7 @@ export function App() {
           onNewAutomation={() => setCreatorOpen(true)}
           onOpenEvolution={() => setView("evolution")}
           onOpenOps={() => openOps("overview")}
+          onOpenPlugins={() => setView("plugins")}
           onOpenSettings={() => setView("settings")}
           onOpenUsers={() => setView("users")}
         />

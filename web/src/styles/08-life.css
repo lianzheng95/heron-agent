@@ -452,3 +452,122 @@
     flex-direction: column;
   }
 }
+
+/* v1.0.6+ Flash-Sale Platform Connection & Continuous Restock Watch UI */
+.shopping-session-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
+}
+
+.shopping-session-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shopping-session-head strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.shopping-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.shopping-badge.ok {
+  background: color-mix(in srgb, #1f8f5f 15%, var(--surface));
+  color: #1a7a50;
+  border: 1px solid color-mix(in srgb, #1f8f5f 32%, var(--line));
+}
+
+.shopping-badge.warn {
+  background: color-mix(in srgb, #c97a16 15%, var(--surface));
+  color: #a45f09;
+  border: 1px solid color-mix(in srgb, #c97a16 32%, var(--line));
+}
+
+.shopping-badge.neutral {
+  background: var(--surface);
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+}
+
+.shopping-session-hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.shopping-session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.monitor-rush-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.monitor-rush-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+}
+
+.monitor-rush-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.monitor-rush-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.monitor-rush-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.monitor-rush-meta a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.monitor-rush-note {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-4);
+  line-height: 1.45;
+}

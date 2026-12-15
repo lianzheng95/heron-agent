@@ -3,10 +3,33 @@
 本项目所有值得记录的变更都写在这里。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/)。
 
-**当前版本 v1.0.6**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
+**当前版本 v1.0.7**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
 在 1.x 内不做破坏性变更；破坏性变更只会出现在新的主版本中。
 
 This file is the single authoritative release list.
+
+## 1.0.7 — 2026-12-15
+
+围绕常驻抢购任务（如「在悦荔官方旗舰店抢购一瓶荔枝冰酒」）真实落地体验完成专项深度升级，重点打通**电商平台本机一键扫码持久连接**、**免联盟密钥旗舰店单品检索与自动绑链**，以及**无货商品 30 秒持续高频盯加货 → 补货瞬间安全自动加购并弹窗提醒**闭环（内置插件工具总数由 `228` 增至 **`230`**）。
+
+### 1. 本机浏览器一键扫码持久连接平台（解决「无法连接平台」阻碍）
+
+- **每平台隔离持久化会话与可见窗口扫码**：重构 `server/plugins/builtin/life/shopping-rush.ts`，为京东（`jd`）与淘宝/天猫（`taobao`）建立本机隔离浏览器配置目录（`<user>/.heron/shopping-browser/<platform>`，带异步互斥锁防止后台轮询与交互冲突，并兼容淘宝登录页支付宝 SSO 扫码）；新增 `openShoppingPlatformLogin`，一键弹出本机 Chrome/Edge 官方登录页供手机 App 扫码一次，检测到登录 Cookie 与账号昵称后自动落盘、唤醒抢购源首轮巡检并关闭窗口，Cookie 全程仅存本机。
+- **Agent 工具、任务页与侧栏菜单三处直达入口**：
+  - 新增 `jd_browser_login`、`taobao_browser_login` 工具及 `GET / POST / DELETE /api/shopping/sessions` 会话管理接口，支持在对话中直接唤起扫码登录窗口。
+  - 在常驻抢购任务详情页（`AutomationWorkspace`）新增**「⚡ 常驻抢购 · 平台连接与实时盯加货状态」**面板，直接提供「🔑 扫码登录京东 / 淘宝」「🔗 粘贴单品链接」与「🔄 立即查加货」操作。
+  - 在左侧底部用户菜单补齐**「插件与平台连接」**直达入口，并在京东、淘宝插件卡片内直观展示本机登录态与一键扫码按钮。
+
+### 2. 免联盟 Key 搜单品、分享链接自动清洗与单品自动绑定
+
+- **免企业联盟密钥检索旗舰店单品**：升级 `jd_search` / `taobao_search` 与编排规程，无需申请京东联盟或淘宝客 `AppKey/AppSecret`，扫码连接后直接在已登录会话内检索目标店铺与商品，按官方旗舰店匹配度排序提取单品 URL、SKU/Item ID、价格与库存提示。
+- **手机分享链接自动清洗与持久化绑链**：新增 `sanitizeShoppingProductUrl` 自动剥离手机 App 分享链接中的追踪参数（如 `?extension_id=...&jd_pop=...`）；`update_source` 工具、`PATCH /api/sources/:id`、任务页单品链接编辑器与后台抢购轮询均支持将清洗后的 `productUrl` 与 `skuId / itemId` 自动持久化绑定至监控源。
+
+### 3. 30 秒高频盯无货加货、防频控误报与放货秒加购提醒
+
+- **30 秒高频无货蹲守与零刷屏巡检心跳**：`taobao` 与 `jd` 的 `mode: "rush"` 默认轮询间隔提速至 **30 秒**（支持 `15–600 秒`配置）；商品处于 `out_of_stock`（无货/已售罄/下柜/仅到货通知）或 `pre_sale`（预约/待开抢）期间保持静默不派发冗余任务，同时实时持久化更新 `rushCheckCount`（已累计巡检次数）、`lastRushStockState` 与最近巡检时间。
+- **消除频控与门户重定向误报**：精准区分 `login_required` 与 `rate_limited`（兼容天猫单品标题 `- 天猫Tmall.com` 后缀），彻底消除未登录命中京东 `PC频控页` 或门户首页标题导致的“加购通道就绪”误报。
+- **补货瞬间自动选规格安全加购 + `< 1 秒` 弹窗通知**：检测到无货转有货上架时，在已登录会话内自动选定可用商品规格、安全点击「加入购物车」并校验成功回执，在 `< 1 秒` 内向桌面托盘与前端推送高优付款提醒（支持 10 分钟分桶捕捉同日多波次补货）；四重收银台/结算物理熔断确保**严格止步于加入购物车后提醒本人付款，绝不自动提交订单或扣款**。
 
 ## 1.0.6 — 2026-12-15
 
@@ -20,7 +43,7 @@ This file is the single authoritative release list.
 
 ### 2. 旗舰店常驻抢购盯货与安全自动加购提醒（`shopping-rush` + `taobao / jd`）
 
-- **常驻高频巡检与有货自动加购**：新增 `server/plugins/builtin/life/shopping-rush.ts`，为 `taobao` 与 `jd` 插件扩展 `mode: "rush"`（60 秒高频调度）以及 `taobao_rush_cart` / `jd_rush_cart` 工具，支持以「在悦荔官方旗舰店抢购一瓶荔枝冰酒」等自然语言任务常驻巡检库存与价格变化；检测到有货时支持通过本机持久化登录态浏览器安全点击「加入购物车」（或京东一键加购网关链接），随即向前端与系统托盘推送高优提醒。
+- **常驻高频巡检与有货自动加购**：新增 `server/plugins/builtin/life/shopping-rush.ts`，为 `taobao` 与 `jd` 插件扩展 `mode: "rush"` 以及 `taobao_rush_cart` / `jd_rush_cart` 工具，支持以「在悦荔官方旗舰店抢购一瓶荔枝冰酒」等自然语言任务常驻巡检库存与价格变化；检测到有货时支持通过本机持久化登录态浏览器安全点击「加入购物车」（或京东一键加购网关链接），随即向前端与系统托盘推送高优提醒。
 - **严禁代结算/代支付四重物理熔断**：内置结算/收银台 URL 拦截器（`assertNotCheckoutOrPaymentUrl`）、购买/支付按钮正则黑名单（`FORBIDDEN_PAYMENT_BUTTON_RE`）与 Playwright 网络路由硬阻断（拦截 `buy.taobao.com`、`buy.tmall.com`、`alipay.com`、`pay.jd.com`、`/checkout`、`/cashier`、`/submit_order`），遇到登录失效或平台滑块验证立即暂停并通知用户手动处理，**严格止步于加入购物车后提醒用户付款**。
 
 ### 3. 招聘软件（BOSS 直聘 / 脉脉）简历前置交互与五维岗位匹配

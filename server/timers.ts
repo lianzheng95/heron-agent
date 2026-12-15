@@ -26,12 +26,12 @@ const SLOW_SOURCE_INTERVALS: Partial<Record<Source["type"], number>> = {
   jobs_feed: 60 * 60_000,
 };
 
-function sourceIntervalMs(source: Source, base: number): number {
-  if (
-    (source.type === "taobao" || source.type === "jd") &&
-    String((source.config as Record<string, unknown>)?.mode ?? "") === "rush"
-  ) {
-    return Math.max(base, 60_000);
+export function sourceIntervalMs(source: Source, base = 45_000): number {
+  const cfg = (source.config ?? {}) as Record<string, unknown>;
+  if ((source.type === "taobao" || source.type === "jd") && String(cfg.mode ?? "") === "rush") {
+    const rawSec = Number(cfg.pollSeconds);
+    const sec = Number.isFinite(rawSec) && rawSec > 0 ? Math.max(15, Math.min(600, Math.floor(rawSec))) : 30;
+    return sec * 1_000;
   }
   return Math.max(base, SLOW_SOURCE_INTERVALS[source.type] ?? 0);
 }

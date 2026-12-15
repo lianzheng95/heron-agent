@@ -39,6 +39,8 @@ import type {
   PluginSourceResult,
   PluginTestResult,
   PluginView,
+  ShoppingPlatform,
+  ShoppingSessionsMap,
   ProfileProbeAction,
   ProfileProbeAnswerResult,
   ProfileProbeDimension,
@@ -571,6 +573,38 @@ export async function addPluginSource(id: string, input: Record<string, unknown>
     { method: "POST", body: JSON.stringify(input) },
   );
   return { source: body.source, endpoint: body.endpoint };
+}
+
+export interface ShoppingLoginResponse {
+  ok: boolean;
+  connected: boolean;
+  status: "connected" | "timeout" | "closed_without_login" | "browser_unavailable" | "error";
+  accountHint?: string;
+  message: string;
+  sessions: ShoppingSessionsMap;
+}
+
+export async function getShoppingSessions(): Promise<ShoppingSessionsMap> {
+  const body = await request<{ ok: boolean; sessions: ShoppingSessionsMap }>("/api/shopping/sessions");
+  return body.sessions;
+}
+
+export async function loginShoppingSession(
+  platform: ShoppingPlatform,
+  waitForLoginMs = 120_000,
+): Promise<ShoppingLoginResponse> {
+  return request<ShoppingLoginResponse>(`/api/shopping/sessions/${encodeURIComponent(platform)}/login`, {
+    method: "POST",
+    body: JSON.stringify({ waitForLoginMs }),
+  });
+}
+
+export async function logoutShoppingSession(platform: ShoppingPlatform): Promise<ShoppingSessionsMap> {
+  const body = await request<{ ok: boolean; sessions: ShoppingSessionsMap }>(
+    `/api/shopping/sessions/${encodeURIComponent(platform)}`,
+    { method: "DELETE" },
+  );
+  return body.sessions;
 }
 
 // -------------------------------------------------------------- profile probe
@@ -1532,11 +1566,14 @@ export async function updateSource(
   patch: {
     name?: string;
     url?: string;
+    productUrl?: string;
     query?: string;
+    keyword?: string;
     path?: string;
     maxItems?: number;
     watch?: boolean;
     secret?: string;
+    resetSeen?: boolean;
     config?: Record<string, unknown>;
   },
 ): Promise<Source> {

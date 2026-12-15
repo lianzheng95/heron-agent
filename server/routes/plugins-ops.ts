@@ -14,6 +14,12 @@ import { recordMemoryItem } from "../memory-rsi.js";
 import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { buildArxivSearchQuery } from "../gateway.js";
 import { assertPublicUrlSyntax } from "../net.js";
+import {
+  clearShoppingSession,
+  getShoppingSessionStatus,
+  openShoppingPlatformLogin,
+  type ShoppingPlatform,
+} from "../plugins/builtin/life/shopping-rush.js";
 import { log } from "../logger.js";
 
 export interface PluginOpsRouteDeps {
@@ -38,6 +44,95 @@ export function registerPluginOpsRoutes(
   /** The plugin catalog with the user's enable/config/permission state. */
   app.get("/api/plugins", (_req, res) => {
     res.json({ ok: true, plugins: runtime.pluginViews() });
+  });
+
+  function shoppingSessionsSnapshot() {
+    const jdCfg = runtime.plugins.config("jd");
+    const tbCfg = runtime.plugins.config("taobao");
+    const jdCookie =
+      typeof jdCfg.cookieHeader === "string"
+        ? jdCfg.cookieHeader
+        : typeof jdCfg.cookie === "string"
+          ? jdCfg.cookie
+          : undefined;
+    const tbCookie =
+      typeof tbCfg.cookieHeader === "string"
+        ? tbCfg.cookieHeader
+        : typeof tbCfg.cookie === "string"
+          ? tbCfg.cookie
+          : undefined;
+    return {
+      jd: getShoppingSessionStatus(store.dir, "jd", jdCookie),
+      taobao: getShoppingSessionStatus(store.dir, "taobao", tbCookie),
+    };
+  }
+
+  function parseShoppingPlatform(raw: string): ShoppingPlatform | null {
+    const clean = raw.trim().toLowerCase();
+    return clean === "jd" || clean === "taobao" ? clean : null;
+  }
+
+  /** Local browser session status for JD / Taobao flash-sale & keyless search. */
+  app.get("/api/shopping/sessions", (_req, res) => {
+    res.json({ ok: true, sessions: shoppingSessionsSnapshot() });
+  });
+
+  /** Pop open a visible local browser window for the user to scan QR code and persist login state. */
+  app.post("/api/shopping/sessions/:platform/login", async (req, res) => {
+    const platform = parseShoppingPlatform(req.params.platform);
+    if (!platform) return fail(res, 400, "bad_platform", "仅支持 jd（京东）或 taobao（淘宝/天猫）");
+    const rawWait = Number(req.body?.waitForLoginMs);
+    const waitForLoginMs = Number.isFinite(rawWait)
+      ? Math.max(5_000, Math.min(180_000, Math.trunc(rawWait)))
+      : 120_000;
+    try {
+      const result = await openShoppingPlatformLogin({
+        platform,
+        userDir: store.dir,
+        waitForLoginMs,
+      });
+      if (result.connected) {
+        const label = platform === "jd" ? "京东" : "淘宝/天猫";
+        emitActivityEvent(
+          runtime.events,
+          recordActivity(store, {
+            kind: "plugin",
+            source: `抢购连接 · ${label}`,
+            title: `扫码连接${label}本机抢购会话${result.accountHint ? `（${result.accountHint}）` : ""}`,
+            summary: result.message,
+            targetRef: `shopping_session:${platform}`,
+            url: "#/plugins",
+            dedupeKey: `shopping_login:${platform}`,
+            coalesceWindowMs: 10 * 60_000,
+            metadata: { actor: "user", platform, connected: true, accountHint: result.accountHint },
+          }),
+        );
+        const matchingSources = store
+          .listSources()
+          .filter((source) => source.type === platform)
+          .map((source) => source.id);
+        if (matchingSources.length) runtime.wake(matchingSources);
+      }
+      runtime.events.emit("bootstrap_dirty", { reason: "shopping_session_login", platform });
+      res.json({
+        ok: result.ok,
+        connected: result.connected,
+        status: result.connected ? "connected" : result.ok ? "timeout" : "error",
+        accountHint: result.accountHint,
+        message: result.message,
+        sessions: shoppingSessionsSnapshot(),
+      });
+    } catch (error) {
+      fail(res, 500, "shopping_login_failed", error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  app.delete("/api/shopping/sessions/:platform", async (req, res) => {
+    const platform = parseShoppingPlatform(req.params.platform);
+    if (!platform) return fail(res, 400, "bad_platform", "仅支持 jd（京东）或 taobao（淘宝/天猫）");
+    await clearShoppingSession(store.dir, platform);
+    runtime.events.emit("bootstrap_dirty", { reason: "shopping_session_logout", platform });
+    res.json({ ok: true, sessions: shoppingSessionsSnapshot() });
   });
 
   app.patch("/api/plugins/:id", (req, res) => {

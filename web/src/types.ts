@@ -98,11 +98,56 @@ export interface UpdateSnapshot {
   startupCheckDone: boolean;
 }
 
+export type ShoppingPlatform = "jd" | "taobao";
+
+export interface ShoppingSessionStatus {
+  platform: ShoppingPlatform;
+  platformLabel: string;
+  connected: boolean;
+  accountHint?: string;
+  verifiedAt?: string;
+  lastCheckAt?: string;
+  loginInProgress: boolean;
+  cookieConfigured: boolean;
+  browserAvailable: boolean;
+  profileDir?: string;
+}
+
+export interface ShoppingSessionsMap {
+  jd: ShoppingSessionStatus;
+  taobao: ShoppingSessionStatus;
+}
+
 export interface Source {
   id: string;
   name: string;
   type: SourceType;
-  config: { query?: string; url?: string; path?: string; maxItems?: number; secret?: string; watch?: boolean };
+  config: {
+    query?: string;
+    url?: string;
+    path?: string;
+    maxItems?: number;
+    secret?: string;
+    watch?: boolean;
+    mode?: string;
+    productUrl?: string;
+    shopName?: string;
+    keyword?: string;
+    skuId?: string;
+    itemId?: string;
+    quantity?: number;
+    pollSeconds?: number;
+    autoAddToCart?: boolean;
+    rushCheckCount?: number;
+    lastRushCheckAt?: string;
+    lastRushStockState?: string;
+    lastRushTitle?: string;
+    lastRushPrice?: number;
+    lastRushDetail?: string;
+    rushSessionConnected?: boolean;
+    rushEverConnected?: boolean;
+    [key: string]: unknown;
+  };
   endpoint?: string;
   lastChecked?: string;
   lastError?: string;

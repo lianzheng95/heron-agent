@@ -244,18 +244,33 @@ export function nextTurnSuggestion(
   }
   // 3. Flash-sale / Shopping / Cart watch
   else if (
+    toolNames.has("taobao_browser_login") ||
+    toolNames.has("jd_browser_login") ||
     toolNames.has("taobao_rush_cart") ||
     toolNames.has("jd_rush_cart") ||
     toolNames.has("taobao_search") ||
     toolNames.has("jd_search") ||
-    /(?:抢购|官方旗舰店|荔枝冰酒|加入购物车|补货盯盘)/i.test(turnCorpus)
+    /(?:抢购|官方旗舰店|荔枝冰酒|加入购物车|补货盯盘|盯加货)/i.test(turnCorpus)
   ) {
     const product = /荔枝冰酒/.test(turnCorpus)
       ? "荔枝冰酒"
       : extractQuotedEntities(turnCorpus)[0] || "目标商品";
-    text = /(?:单品链接|productUrl|skuId|锁定精确规格)/i.test(lastAssistant.text)
-      ? `补充「${product}」的具体单品链接与规格：`
-      : `立即再巡检一次「${product}」最新库存与价格，确认自动加购状态`;
+    if (
+      /(?:未连接.*登录态|尚未扫码|扫码登录|主用淘宝.*还是京东|弹出.*扫码窗口)/.test(lastAssistant.text) &&
+      !toolNames.has("jd_browser_login") &&
+      !toolNames.has("taobao_browser_login")
+    ) {
+      text = `我主用京东，帮我直接弹出京东扫码窗口登录，随后自动锁定「${product}」盯紧加货`;
+    } else if (
+      (toolNames.has("jd_browser_login") || toolNames.has("taobao_browser_login")) &&
+      /(?:超时|未完成|需要重新扫码)/.test(lastAssistant.text)
+    ) {
+      text = `重新弹出扫码窗口，我马上用手机扫码完成登录并锁定「${product}」`;
+    } else if (/(?:单品链接|productUrl|skuId|锁定精确规格)/i.test(lastAssistant.text)) {
+      text = `补充「${product}」的具体单品链接与规格：`;
+    } else {
+      text = `立即再巡检一次「${product}」最新加货库存，确认每30秒常驻蹲守状态`;
+    }
   }
   // 4. Daily / Weekly Briefings, Local PPT / Office diff & Activity rollups
   else if (

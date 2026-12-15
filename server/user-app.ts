@@ -8,6 +8,7 @@ import { allProviders, discoverOllamaModels, getProvider, providerModels } from 
 import { connectorById, isPushSourceType } from "./connectors.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import { buildPluginSourceConfig } from "./plugins/source-config.js";
+import { sanitizeShoppingProductUrl } from "./plugins/builtin/life/shopping-rush.js";
 import { browseLocalDirectories, validateWorkspaceDir } from "./workspace.js";
 import { resolveWorkspaceRoot } from "./fs-tools.js";
 import { extractDocumentTextFromBuffer, saveUserResume } from "./resume.js";
@@ -204,6 +205,8 @@ const SECRET_KEYS = new Set([
   "refreshtoken",
   "refresh_token",
   "cookie",
+  "cookieheader",
+  "cookie_header",
   "clientsecret",
   "client_secret",
   "appsecret",
@@ -1130,6 +1133,7 @@ app.patch("/api/sources/:id", (req, res) => {
   const body = req.body ?? {};
   const name = typeof body.name === "string" ? body.name.trim() : undefined;
   let configPatch: Record<string, unknown> | undefined;
+  const shoppingPlatform = current.type === "jd" || current.type === "taobao" ? current.type : null;
   if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) {
     configPatch = { ...(body.config as Record<string, unknown>) };
     if (typeof configPatch.url === "string" && configPatch.url.trim()) {
@@ -1138,9 +1142,41 @@ app.patch("/api/sources/:id", (req, res) => {
       } catch (error) {
         return fail(res, 400, "bad_url", error instanceof Error ? error.message : "URL 必须是公网可访问地址");
       }
+      if (shoppingPlatform && configPatch.productUrl === undefined) {
+        configPatch.productUrl = sanitizeShoppingProductUrl(shoppingPlatform, configPatch.url.trim());
+        delete configPatch.url;
+      }
     }
-  } else if (typeof body.url === "string" || typeof body.query === "string" || typeof body.path === "string") {
+    if (typeof configPatch.productUrl === "string" && configPatch.productUrl.trim()) {
+      try {
+        assertPublicUrlSyntax(configPatch.productUrl.trim());
+      } catch (error) {
+        return fail(res, 400, "bad_url", error instanceof Error ? error.message : "单品链接必须是公网可访问地址");
+      }
+      configPatch.productUrl = shoppingPlatform
+        ? sanitizeShoppingProductUrl(shoppingPlatform, configPatch.productUrl.trim())
+        : configPatch.productUrl.trim();
+    }
+  } else if (
+    typeof body.url === "string" ||
+    typeof body.productUrl === "string" ||
+    typeof body.query === "string" ||
+    typeof body.keyword === "string" ||
+    typeof body.path === "string"
+  ) {
     configPatch = {};
+    if (typeof body.productUrl === "string") {
+      if (body.productUrl.trim()) {
+        try {
+          assertPublicUrlSyntax(body.productUrl.trim());
+        } catch (error) {
+          return fail(res, 400, "bad_url", error instanceof Error ? error.message : "单品链接必须是公网可访问地址");
+        }
+      }
+      configPatch.productUrl = shoppingPlatform
+        ? sanitizeShoppingProductUrl(shoppingPlatform, body.productUrl.trim())
+        : body.productUrl.trim();
+    }
     if (typeof body.url === "string") {
       if (body.url.trim()) {
         try {
@@ -1149,9 +1185,14 @@ app.patch("/api/sources/:id", (req, res) => {
           return fail(res, 400, "bad_url", error instanceof Error ? error.message : "URL 必须是公网可访问地址");
         }
       }
-      configPatch.url = body.url.trim();
+      if (shoppingPlatform && configPatch.productUrl === undefined) {
+        configPatch.productUrl = sanitizeShoppingProductUrl(shoppingPlatform, body.url.trim());
+      } else {
+        configPatch.url = body.url.trim();
+      }
     }
     if (typeof body.query === "string") configPatch.query = body.query.trim();
+    if (typeof body.keyword === "string") configPatch.keyword = body.keyword.trim();
     if (typeof body.path === "string") configPatch.path = body.path.trim();
     if (body.maxItems !== undefined) configPatch.maxItems = Math.max(1, Math.min(30, Number(body.maxItems) || 5));
   }

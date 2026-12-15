@@ -22,6 +22,7 @@ import type {
 import { ownerPromptLine } from "./identity.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
 import { assertPublicUrlSyntax, safeFetchText, stripHtml } from "./net.js";
+import { sanitizeShoppingProductUrl } from "./plugins/builtin/life/shopping-rush.js";
 import { SECURITY_PROMPT_LINES } from "./redact.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
 import { GATEWAY_TOOLS } from "./gateway.js";
@@ -529,7 +530,7 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "",
     "四大常驻高频场景执行规程（命中时严格执行）：",
     "1. 【A股常驻量化盯盘】：先调用 ashare_quant_analyze 或 ashare_screen 拉取沪深实时盘口与前复权日 K 线多因子指标（均线趋势、MACD、RSI、KDJ、布林带、ATR、委比量比、相对沪深300强弱）给出首轮实盘扫描结论，同时用 create_monitor（传 sources: [{ type: 'ashare', name: 'A股核心标的量化盯盘', config: { symbols: '...', minBuyScore: 68 } }] 与 tools: ['ashare_quote', 'ashare_quant_analyze', 'ashare_screen']）开启常驻盯盘。合规铁律：严禁代客执行或承诺任何股票买卖下单；凡给出值得买入提醒，必须明确列出建议买入价格区间、目标止盈与 ATR 止损卖出价格及建议持仓比例。",
-    "2. 【旗舰店常驻抢购任务（如“在悦荔官方旗舰店抢购一瓶荔枝冰酒”）】：调用 create_monitor 创建 mode='rush' 的常驻抢购盯盘（可同时配置 taobao 与 jd 双源：config 含 mode: 'rush', shopName: '悦荔官方旗舰店', keyword: '荔枝冰酒', quantity: 1, autoAddToCart: true，tools 含 taobao_rush_cart / jd_rush_cart），并调用 taobao_rush_cart 或 jd_rush_cart 执行首次巡检。履约铁律：严格做到“发现现货自动安全加入购物车（或生成一键加购直达链接）后立即提醒用户本人确认付款”，绝不自动提交订单或触碰任何支付扣款；若用户尚未提供具体单品 productUrl / skuId，顺带提示用户可随时补充单品链接以锁定精确规格。",
+    "2. 【旗舰店常驻抢购任务（如“在悦荔官方旗舰店抢购一瓶荔枝冰酒”）】：注意抢购不是普通采购——目标单品经常长期处于无货/售罄/待开抢状态，核心价值是『连接用户平台会话 -> 锁定单品 -> 持续每 30 秒高频盯加货 -> 放货瞬间自动加入用户购物车并弹窗提醒本人付款』！按以下闭环执行：(a) 先调用 jd_browser_login(checkOnly=true) 与 taobao_browser_login(checkOnly=true) 检查本机抢购浏览器登录态，同时调用 create_monitor 创建 mode='rush'（pollSeconds: 30, autoAddToCart: true）的常驻盯加货任务（tools 含 taobao_rush_cart / jd_rush_cart / notify_user）；(b) 严禁误导用户去申请「京东联盟 / 淘宝客 appKey/appSecret」（抢购和搜单品完全不需要联盟开发者密钥！）；若检测到尚未扫码登录，直接明确询问用户主攻京东还是淘宝/天猫（或直接调用 jd_browser_login / taobao_browser_login 为用户弹出本机可见浏览器扫码窗口，也可提示用户在『插件 → 京东/淘宝』或当前任务页一键点击『🔑 扫码登录』）；(c) 一旦已连接登录态（或用户发来商品链接），立即用 jd_search / taobao_search 免密钥自动搜出旗舰店单品链接并用 jd_rush_cart / taobao_rush_cart（或 update_source 写入 config.productUrl）锁定单品执行巡检；若当前无货，明确告知已锁定单品并进入每 30 秒静默高频盯加货状态；履约红线：严格止步于加入购物车后立即提醒用户本人付款，绝不提交订单或扣款。",
     "3. 【脉脉 / BOSS直聘常驻求职盯岗与投递辅助】：强制前置条件——必须先调用 resume_status 检查是否已存有用户的简历档案！若尚未录入简历，本轮严禁调用 create_monitor，必须先与用户交互索要简历（引导用户直接粘贴简历文本，或点击输入框下方「📎 上传文件/简历」上传 PDF/Word/Markdown 简历，并确认意向城市与薪资）；待用户提供简历后，先调用 resume_save（或 read_file + resume_save）解析入库，再调用 boss_resume_match / maimai_resume_match 输出首批高匹配岗位与定制打招呼话术，最后调用 create_monitor 创建 boss + maimai 常驻盯岗任务。",
     "4. 【全场景操作抓取、本地文件/新建 PPT 感知与类 git diff 日报/周报】：调用 list_activities 与 daily_digest / weekly_report，将用户在 Heron 内部应用（在线文档/表格/演示、专业工作台、任务、记忆、插件、对话）的操作、工作区文本与代码的类 git diff（+新增/-删除行数与变更章节），以及未接入飞书时在本机桌面/文档/最近使用中新建或修改的本地 PPT（页数变化与新增页面标题）和 Office 文档完整汇总进日报或周报。",
     "",
@@ -654,13 +655,21 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
     tool(
       "list_sources",
       "List sources",
-      "List all configured sources with id, name, type, and last error.",
+      "List all configured sources with id, name, type, bound product/feed URL, live rush status, and last error.",
       { type: "object", properties: {}, additionalProperties: false },
       async () => {
         const state = ctx.getState();
         return textResult(
           state.sources
-            .map((source) => `${source.id} | ${source.name} | ${source.type}${source.lastError ? ` | error: ${source.lastError}` : ""}`)
+            .map((source) => {
+              const c = source.config as Record<string, unknown>;
+              const target = c.productUrl || c.url || c.query || c.keyword || "";
+              const rushInfo =
+                (source.type === "jd" || source.type === "taobao") && c.mode === "rush"
+                  ? ` | rush=${c.lastRushStockState ?? "armed"}(巡检${c.rushCheckCount ?? 0}次${c.lastRushDetail ? `: ${String(c.lastRushDetail).slice(0, 50)}` : ""})`
+                  : "";
+              return `${source.id} | ${source.name} | ${source.type}${target ? ` | target=${String(target).slice(0, 90)}` : ""}${rushInfo}${source.lastError ? ` | error: ${source.lastError}` : ""}`;
+            })
             .join("\n") || "(no sources)",
         );
       },
@@ -701,14 +710,18 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           tool(
             "update_source",
             "编辑信息源",
-            "Update an existing source's display name, URL, query, or reset its seen items.",
+            "Update an existing source's display name, URL, productUrl/config fields (e.g. productUrl, skuId, itemId, shopName, keyword, quantity, maxPrice, pollSeconds), query, or reset its seen items.",
             {
               type: "object",
               properties: {
                 id: { type: "string", description: "Source id from list_sources" },
                 name: { type: "string", description: "Optional new display name" },
-                url: { type: "string", description: "Optional new feed/page URL" },
+                url: { type: "string", description: "Optional new feed/page/product URL" },
                 query: { type: "string", description: "Optional new search query" },
+                config: {
+                  type: "object",
+                  description: "Optional plugin-specific source config fields to merge (e.g. { productUrl: 'https://item.jd.com/...', skuId: '...', pollSeconds: 30 })",
+                },
                 resetSeen: { type: "boolean", description: "Clear seen dedupe cache to re-check items" },
               },
               required: ["id"],
@@ -717,19 +730,44 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
             async (_id, params: any) => {
               const id = String(params?.id ?? "").trim();
               if (!id) return textResult("需要提供 source id。", true);
-              const cfg: SourceConfig = {};
+              const existing = ctx.getState().sources.find((s) => s.id === id);
+              const shoppingPlat =
+                existing && (existing.type === "jd" || existing.type === "taobao") ? existing.type : null;
+              const cfg: Record<string, unknown> = {};
+              if (params?.config && typeof params.config === "object" && !Array.isArray(params.config)) {
+                for (const [k, v] of Object.entries(params.config as Record<string, unknown>)) {
+                  if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+                  if (typeof v === "string" && (k === "url" || k === "productUrl") && v.trim()) {
+                    try {
+                      assertPublicUrlSyntax(v.trim());
+                    } catch (err) {
+                      return textResult(`URL 无效：${err instanceof Error ? err.message : String(err)}`, true);
+                    }
+                    cfg[k] = shoppingPlat ? sanitizeShoppingProductUrl(shoppingPlat, v.trim()) : v.trim();
+                    continue;
+                  }
+                  cfg[k] = v;
+                }
+              }
               if (typeof params?.url === "string" && params.url.trim()) {
                 try {
                   assertPublicUrlSyntax(params.url.trim());
                 } catch (err) {
                   return textResult(`URL 无效：${err instanceof Error ? err.message : String(err)}`, true);
                 }
-                cfg.url = params.url.trim();
+                const cleanUrl = shoppingPlat
+                  ? sanitizeShoppingProductUrl(shoppingPlat, params.url.trim())
+                  : params.url.trim();
+                if (shoppingPlat) {
+                  if (cfg.productUrl === undefined) cfg.productUrl = cleanUrl;
+                } else {
+                  cfg.url = cleanUrl;
+                }
               }
               if (typeof params?.query === "string" && params.query.trim()) cfg.query = params.query.trim();
               const updated = ctx.updateSource!(id, {
                 name: typeof params?.name === "string" ? params.name : undefined,
-                config: Object.keys(cfg).length ? cfg : undefined,
+                config: Object.keys(cfg).length ? (cfg as SourceConfig) : undefined,
                 resetSeen: Boolean(params?.resetSeen),
               });
               if (!updated) return textResult(`找不到可编辑的信息源 ${id}。`, true);

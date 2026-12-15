@@ -7,7 +7,7 @@
 
 Heron 的每一个能力都是一个**插件**：一个来源、一个通道、一组工具，或一个常驻循环。插件在左侧「插件」页开关和配置，热插拔、不需要重启；**每个 worker 只拿到自己那条任务所属插件的工具和提示词片段**，不会看到其它插件的系统指令。
 
-## 1. 统计（当前共 60 个插件、57 种来源类型、228 个插件工具）
+## 1. 统计（当前共 60 个插件、57 种来源类型、230 个插件工具）
 
 | # | 插件 | 分类 | 默认 | 提供的来源类型 | 工具 | 说明 |
 |---|---|---|---|---|---|---|
@@ -62,8 +62,8 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 | 48 | 机票/酒店 `travel` | source | 开 | `flight_hotel` | `travel_search_links` `travel_price_feed_status` | 每日查价提醒 + 携程/Trip.com/美团直达；可选自建价格接口 |
 | 49 | 美团外卖 `meituan` | source | 开 | `meituan` | `meituan_search_links` | 餐次提醒 + 美团外卖/搜索直达；不代下单 |
 | 50 | 大众点评 `dianping` | source | 开 | `dianping` | `dianping_search_links` | 探店提醒 + 点评/美团搜索直达；不抓取点评 |
-| 51 | 京东 `jd` | source | 开 | `jd` | `jd_search` `jd_purchase_handoff` `jd_rush_cart` | 京东商品搜索、常驻抢购盯货（`mode: "rush"`，有货自动加购并提醒用户手动付款，严禁代付款）与官方接力 |
-| 52 | 淘宝 `taobao` | source | 开 | `taobao` | `taobao_search` `taobao_purchase_handoff` `taobao_rush_cart` | 淘宝/天猫旗舰店商品搜索、常驻抢购盯货（`mode: "rush"`，有货自动加入购物车并推送提醒，严禁代结算）与官方接力 |
+| 51 | 京东 `jd` | source | 开 | `jd` | `jd_browser_login` `jd_search` `jd_purchase_handoff` `jd_rush_cart` | 一键弹出本机浏览器扫码登录、免联盟密钥搜旗舰店单品、30 秒高频盯无货加货（`mode: "rush"`，加货自动加购并提醒付款，严禁代付款） |
+| 52 | 淘宝 `taobao` | source | 开 | `taobao` | `taobao_browser_login` `taobao_search` `taobao_purchase_handoff` `taobao_rush_cart` | 一键弹出本机浏览器扫码登录、免淘宝客密钥搜旗舰店单品、30 秒高频盯无货加货（`mode: "rush"`，加货自动加入购物车并提醒付款，严禁代结算） |
 | 53 | BOSS直聘 `boss` | source | 开 | `boss` | `boss_search` `boss_resume_match` `boss_apply_handoff` | 简历前置交互五维岗位匹配、定制打招呼语与职位搜索/投递接力；不自动海投 |
 | 54 | 脉脉 `maimai` | source | 开 | `maimai` | `maimai_search` `maimai_resume_match` `maimai_outreach_handoff` | 简历前置交互五维机会匹配、内推破冰语生成与搜索接力；不自动群发 |
 | 55 | 公开职位源 `jobs_feed` | source | 开 | `jobs_feed` | `jobs_public_search` `jobs_resume_match` `resume_status` `resume_save` | Remotive/Arbeitnow 免 Key 职位订阅、本地简历（PDF/Word/Markdown）解析存档与五维岗位匹配 |
@@ -79,7 +79,7 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 
 来源观测方式：
 
-- **轮询（poll）**：`arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`youtube`、`reddit`、`notion`、`mail_archive`、`weather`、`v2ex`、`todoist`、`finance_fx`、`ashare`、`amap`、`imap_mail`、`ticktick`、`yuque`、`linear`、`raindrop`、`readwise`、`caldav`、`npm_pypi`、`uptime`、`gitlab`、`sentry`、`jira`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`wecom_app`、`telegram`、`slack_app`、`rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。由 `timers` 表按固定间隔 + 抖动调度（其中 `ashare` 盯盘与 `taobao / jd` 抢购 `mode: "rush"` 支持 60 秒高频轮询）；普通生活服务来源有 10–60 分钟的礼貌下限，避免对 12306/公开职位源高频请求。插件被停用后立即停止观测，数据与已收条目保留。
+- **轮询（poll）**：`arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`youtube`、`reddit`、`notion`、`mail_archive`、`weather`、`v2ex`、`todoist`、`finance_fx`、`ashare`、`amap`、`imap_mail`、`ticktick`、`yuque`、`linear`、`raindrop`、`readwise`、`caldav`、`npm_pypi`、`uptime`、`gitlab`、`sentry`、`jira`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`wecom_app`、`telegram`、`slack_app`、`rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。由 `timers` 表按固定间隔 + 抖动调度（其中 `ashare` 盯盘支持 60 秒轮询，`taobao / jd` 抢购 `mode: "rush"` 默认 30 秒、支持 15–600 秒高频盯加货轮询）；普通生活服务来源有 10–60 分钟的礼貌下限，避免对 12306/公开职位源高频请求。插件被停用后立即停止观测，数据与已收条目保留。
 - **推送（push）**：`webhook`、`slack`、`email`、`wecom`、`dingtalk`、`ruliu`、`feishu`。每个来源实例有独立本地回调地址与 token，写入同一个收件箱。
 
 ## 2. 按场景看
@@ -98,7 +98,7 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 | 追科技社区、播客、视频与游戏特惠 | Hacker News / Reddit / V2EX / YouTube / 播客 / Steam / RSS | 频道 / Subreddit / 节点 / 播客 RSS / AppID |
 | 每日天气、换汇窗口与收支/健康复盘 | 本地天气 / 汇率与行情 / 支付宝账单 / 微信支付+Beancount / Apple Health | 城市 / 货币对 / 本地导出账单或 `export.xml` |
 | A 股自选股与核心龙头多因子量化盯盘 | A股行情与量化盯盘 `ashare` | 免 Key 开箱即用；支持核心池或指定代码 + 信号评分阈值（只做买点/买卖价/仓位提醒，绝不代下单） |
-| 旗舰店稀缺商品常驻抢购自动加购提醒 | 淘宝 `taobao` / 京东 `jd`（`mode: "rush"`） | 店铺名/商品关键词或直达链接 + `autoAddToCart`（有货自动加购并弹窗提醒，绝不自动付款） |
+| 旗舰店稀缺商品常驻抢购盯加货与自动加购提醒 | 淘宝 `taobao` / 京东 `jd`（`mode: "rush"`） | 本机浏览器扫码登录一次（免联盟 Key）+ 店铺名/商品关键词或直达链接 + 30 秒无货蹲守加货（放货瞬间自动加购并弹窗提醒，绝不自动付款） |
 | 上传简历后常驻盯 BOSS 直聘与脉脉新岗 | BOSS直聘 `boss` + 脉脉 `maimai` + 公开职位源 `jobs_feed` | 先在对话中上传/粘贴简历生成 `RESUME.md`，再按匹配分阈值常驻盯岗与生成定制招呼语 |
 | 让助理自己研究并改进自己 | 自进化（RSI） | 无需额外配置（需要 git 仓库） |
 
