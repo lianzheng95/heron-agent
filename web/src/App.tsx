@@ -389,7 +389,9 @@ export function App() {
       if (event.type === "notification" && event.title) {
         // Release notices get the dedicated update reminder card instead.
         if (!/^Heron v?\d+\.\d+\.\d+\S* 已发布$/.test(event.title)) {
-          showToast(event.title, event.body ?? "收到一条新的主动投递结果", false);
+          const bodyText = event.body ?? "收到一条新的主动投递结果";
+          showToast(event.title, bodyText, false);
+          void window.heronDesktop?.notify?.(event.title, bodyText);
         }
       }
       if (event.type === "system_updated" && event.data?.kind === "update_available") {
@@ -454,21 +456,28 @@ export function App() {
     const conns = bootstrap?.settings.apiConnections ?? [];
     const providers = bootstrap?.settings.providers ?? [];
     const configured = conns.filter((c) => c.hasKey);
-    const seenProviders = new Set<string>();
+    const providerCounts = new Map<string, number>();
+    for (const conn of configured) {
+      providerCounts.set(conn.provider, (providerCounts.get(conn.provider) ?? 0) + 1);
+    }
     const choices: typeof conns = [];
     for (const conn of configured) {
-      if (seenProviders.has(conn.provider)) continue;
-      seenProviders.add(conn.provider);
       const pInfo = providers.find((p) => p.id === conn.provider);
       const models = pInfo?.models?.length ? pInfo.models : [conn.model];
+      const hasMultipleSameProvider = (providerCounts.get(conn.provider) ?? 0) > 1;
+      const providerPrefix =
+        hasMultipleSameProvider && conn.maskedKey
+          ? `${conn.providerLabel} (${conn.maskedKey})`
+          : conn.providerLabel;
       for (const modelId of models) {
         choices.push({
           id: `${conn.id}::${modelId}`,
-          name: `${conn.providerLabel} · ${modelId}`,
+          name: `${providerPrefix} · ${modelId}`,
           provider: conn.provider,
           providerLabel: conn.providerLabel,
           model: modelId,
           hasKey: true,
+          maskedKey: conn.maskedKey,
           active:
             conn.id === bootstrap?.settings.activeConnectionId &&
             modelId === bootstrap?.settings.model,
@@ -1411,7 +1420,7 @@ export function App() {
                 }}
                 mentions={entityMentions}
                 customSkills={customSkills}
-                suggestion={nextTurnSuggestion(messages, activeAutomationsCount)}
+                suggestion={nextTurnSuggestion(messages, activeAutomationsCount, streaming)}
                 sessionId={chatSessionId}
                 workspaceDir={activeWorkspaceDir}
                 defaultWorkspace={defaultWorkspace}

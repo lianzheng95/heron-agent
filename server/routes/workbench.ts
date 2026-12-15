@@ -53,6 +53,7 @@ export function registerWorkbenchRoutes(
       const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
       if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
       workspaceDir = check.path;
+      store.rememberWorkspace(workspaceDir);
     }
     try {
       const workbench = workbenches.create({
@@ -101,11 +102,26 @@ export function registerWorkbenchRoutes(
         const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
         if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
         patch.workspaceDir = check.path;
+        store.rememberWorkspace(check.path);
       }
     }
     if (!Object.keys(patch).length) return fail(res, 400, "bad_request", "没有需要更新的字段");
     try {
       const workbench = workbenches.update(req.params.id, patch);
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: `工作台 · ${workbench.name}`,
+          title: `更新工作台配置「${workbench.name}」`,
+          summary: workbench.instructions ? workbench.instructions.replace(/\s+/g, " ").slice(0, 140) : undefined,
+          targetRef: `workbench:${workbench.id}`,
+          url: `#/workbench/${encodeURIComponent(workbench.id)}`,
+          dedupeKey: `wb_edit:${workbench.id}`,
+          coalesceWindowMs: 20 * 60_000,
+          metadata: { actor: "user", workbenchId: workbench.id },
+        }),
+      );
       res.json({ ok: true, workbench });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -122,12 +138,36 @@ export function registerWorkbenchRoutes(
       }
     }
     workbenches.remove(req.params.id);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "workbench",
+        source: "专业工作台",
+        title: `删除工作台「${detail.workbench.name}」`,
+        targetRef: `workbench:${req.params.id}`,
+        url: "#/workbench",
+        dedupeKey: `wb_delete:${req.params.id}:${Math.floor(Date.now() / 5_000)}`,
+        metadata: { actor: "user", workbenchId: req.params.id },
+      }),
+    );
     res.json({ ok: true });
   });
 
   app.post("/api/workbench/:id/duplicate", (req, res) => {
     try {
       const workbench = workbenches.duplicate(req.params.id);
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "workbench",
+          source: "专业工作台",
+          title: `复制生成工作台「${workbench.name}」`,
+          targetRef: `workbench:${workbench.id}`,
+          url: `#/workbench/${encodeURIComponent(workbench.id)}`,
+          dedupeKey: `wb_dup:${workbench.id}`,
+          metadata: { actor: "user", workbenchId: workbench.id, clonedFrom: req.params.id },
+        }),
+      );
       res.status(201).json({ ok: true, workbench });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -344,9 +384,22 @@ export function registerWorkbenchRoutes(
   });
 
   app.delete("/api/workbench/:id/artifacts/:artifactId", (req, res) => {
+    const existing = workbenches.getArtifact(req.params.id, req.params.artifactId);
     if (!workbenches.deleteArtifact(req.params.id, req.params.artifactId)) {
       return fail(res, 404, "not_found", "产物不存在");
     }
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "workbench",
+        source: "专业工作台",
+        title: `移除工作台产物《${existing?.name ?? req.params.artifactId}》`,
+        targetRef: `workbench_artifact:${req.params.artifactId}`,
+        url: `#/workbench/${encodeURIComponent(req.params.id)}`,
+        dedupeKey: `wb_artifact_del:${req.params.artifactId}:${Math.floor(Date.now() / 5_000)}`,
+        metadata: { actor: "user", workbenchId: req.params.id, artifactId: req.params.artifactId },
+      }),
+    );
     res.json({ ok: true });
   });
 }

@@ -14,6 +14,7 @@ const JITTER_RATIO = 0.15;
  * instead of the global interval; the user can still hit "立即检查" manually.
  */
 const SLOW_SOURCE_INTERVALS: Partial<Record<Source["type"], number>> = {
+  ashare: 60_000,
   rail12306: 10 * 60_000,
   flight_hotel: 15 * 60_000,
   meituan: 10 * 60_000,
@@ -25,8 +26,14 @@ const SLOW_SOURCE_INTERVALS: Partial<Record<Source["type"], number>> = {
   jobs_feed: 60 * 60_000,
 };
 
-function sourceIntervalMs(type: Source["type"], base: number): number {
-  return Math.max(base, SLOW_SOURCE_INTERVALS[type] ?? 0);
+function sourceIntervalMs(source: Source, base: number): number {
+  if (
+    (source.type === "taobao" || source.type === "jd") &&
+    String((source.config as Record<string, unknown>)?.mode ?? "") === "rush"
+  ) {
+    return Math.max(base, 60_000);
+  }
+  return Math.max(base, SLOW_SOURCE_INTERVALS[source.type] ?? 0);
 }
 
 interface TimerRow {
@@ -137,7 +144,7 @@ export function ensureSourceTimers(
     const key = `${SOURCE_TIMER_PREFIX}${sourceId}`;
     const source = store.getSource(sourceId);
     if (!source) continue;
-    const interval = sourceIntervalMs(source.type, safeIntervalMs);
+    const interval = sourceIntervalMs(source, safeIntervalMs);
     const jitter = jitterFor(key, interval);
     const existingRow = existing.get(key);
     if (existingRow) {

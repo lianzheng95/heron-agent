@@ -1824,3 +1824,135 @@ textarea {
   border-color: rgba(220, 38, 38, 0.45);
   color: var(--danger, #dc2626);
 }
+
+/* ====================================== v1.0.6: API Connections Row List UX */
+.ucfg-conn-table {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.ucfg-conn-thead {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.05fr) minmax(200px, 1.55fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 4px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ucfg-conn-col-actions {
+  text-align: right;
+  min-width: 108px;
+}
+
+.ucfg-conn-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.05fr) minmax(200px, 1.55fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
+}
+
+.ucfg-conn-row.is-editing {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 8px;
+  margin: 4px -4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.ucfg-conn-edit-main {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.05fr) minmax(200px, 1.55fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.ucfg-conn-edit-cell {
+  min-width: 0;
+}
+
+.ucfg-conn-provider-cell {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ucfg-conn-provider-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ucfg-conn-key-cell {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.ucfg-conn-masked-key {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-2) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ucfg-conn-key-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ucfg-conn-key-input-wrap .auto-clean-input {
+  padding-right: 52px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.ucfg-key-eye {
+  position: absolute;
+  right: 8px;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  color: var(--ink-3);
+}
+
+.ucfg-conn-custom-extra {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 600px) {
+  .ucfg-conn-thead {
+    display: none;
+  }
+  .ucfg-conn-row,
+  .ucfg-conn-edit-main {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { extractDocumentTextFromBuffer } from "./resume.js";
 import type { Store } from "./store.js";
 import { defaultWorkspaceRoot, validateWorkspaceDir } from "./workspace.js";
 
@@ -14,7 +15,9 @@ import { defaultWorkspaceRoot, validateWorkspaceDir } from "./workspace.js";
  * rejected before any read or write happens.
  */
 export const FILE_MAX_BYTES = 256 * 1024;
+export const DOC_EXTRACT_MAX_BYTES = 10 * 1024 * 1024;
 export const WRITE_MAX_BYTES = 512 * 1024;
+const RICH_DOC_EXTENSIONS = new Set([".docx", ".pdf"]);
 const TEXT_EXTENSIONS = new Set([
   ".txt",
   ".md",
@@ -280,8 +283,26 @@ export function readTextFile(root: string, relative: string): { path: string; te
   const stat = fs.statSync(target);
   if (!stat.isFile()) throw new FileAccessError("不是文件");
   const extension = path.extname(target).toLowerCase();
+  if (RICH_DOC_EXTENSIONS.has(extension)) {
+    if (stat.size > DOC_EXTRACT_MAX_BYTES) {
+      throw new FileAccessError(`文档超过 10MB 上限（当前 ${stat.size} 字节）`);
+    }
+    try {
+      const buf = fs.readFileSync(target);
+      const extracted = extractDocumentTextFromBuffer(buf, extension);
+      const clipped = extracted.length > FILE_MAX_BYTES ? extracted.slice(0, FILE_MAX_BYTES) : extracted;
+      return {
+        path: relativeResolved,
+        text: clipped,
+        bytes: stat.size,
+        truncated: extracted.length > clipped.length,
+      };
+    } catch (error) {
+      throw new FileAccessError(error instanceof Error ? error.message : String(error));
+    }
+  }
   if (!TEXT_EXTENSIONS.has(extension)) {
-    throw new FileAccessError(`只支持文本文件（${[...TEXT_EXTENSIONS].join(", ")}）`);
+    throw new FileAccessError(`只支持文本文件与文档（${[...TEXT_EXTENSIONS, ...RICH_DOC_EXTENSIONS].join(", ")}）`);
   }
   const handle = fs.openSync(target, "r");
   try {

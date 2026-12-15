@@ -821,6 +821,7 @@ export interface JobPosting {
   url: string;
   source: "boss" | "maimai" | "remotive" | "arbeitnow";
   tags: string[];
+  description?: string;
   publishedAt?: string;
 }
 

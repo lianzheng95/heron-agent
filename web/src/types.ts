@@ -25,6 +25,7 @@ export type SourceType =
   | "v2ex"
   | "todoist"
   | "finance_fx"
+  | "ashare"
   | "amap"
   | "imap_mail"
   | "dingtalk_app"
@@ -415,7 +416,7 @@ export interface CustomProviderConfig {
   models: string[];
 }
 
-/** One registered model API in the multi-API switcher (never includes the key). */
+/** One registered model API in the multi-API switcher (never includes the raw key). */
 export interface ApiConnectionView {
   id: string;
   name: string;
@@ -423,6 +424,7 @@ export interface ApiConnectionView {
   providerLabel: string;
   model: string;
   hasKey: boolean;
+  maskedKey?: string;
   active: boolean;
 }
 
@@ -441,6 +443,8 @@ export interface PublicSettings {
   customProviders?: CustomProviderConfig[];
   defaultWorkspace?: string;
   recentWorkspaces?: string[];
+  watchedDirs?: string[];
+  localFilePerceptionEnabled?: boolean;
   models: string[];
   providers: Array<{
     id: string;

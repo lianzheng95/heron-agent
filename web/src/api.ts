@@ -490,6 +490,26 @@ export async function deleteApiConnection(id: string): Promise<void> {
   await request(`/api/settings/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export async function uploadWorkspaceFile(input: {
+  filename: string;
+  base64: string;
+  workspaceDir?: string;
+  saveAsResume?: boolean;
+}): Promise<{
+  ok: boolean;
+  filename: string;
+  relativePath: string;
+  bytes: number;
+  workspaceDir: string;
+  resumeParsed?: boolean;
+  resumeHeadline?: string;
+}> {
+  return request("/api/workspaces/upload", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function getSystem(): Promise<SystemStatus> {
   const body = await request<{ system: SystemStatus }>("/api/system");
   return body.system;

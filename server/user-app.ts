@@ -9,6 +9,8 @@ import { connectorById, isPushSourceType } from "./connectors.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import { buildPluginSourceConfig } from "./plugins/source-config.js";
 import { browseLocalDirectories, validateWorkspaceDir } from "./workspace.js";
+import { resolveWorkspaceRoot } from "./fs-tools.js";
+import { extractDocumentTextFromBuffer, saveUserResume } from "./resume.js";
 import { registerAutomationRoutes } from "./routes/automations.js";
 import { createWebhookSecret, normalizeWebhookPayload, verifyWebhookSecret, webhookBaseUrl, webhookEndpoint } from "./webhook.js";
 import { queryEvents, routeEventsToMonitor } from "./events.js";
@@ -278,6 +280,7 @@ function publicSettings() {
       providerLabel: info.label,
       model: connection.model,
       hasKey: store.hasApiKeyForConnection(connection.id),
+      maskedKey: store.maskedApiKeyForConnection(connection.id),
       active: connection.id === settings.activeConnectionId,
     };
   });
@@ -334,6 +337,8 @@ function publicSettings() {
     customProviders,
     defaultWorkspace,
     recentWorkspaces: settings.recentWorkspaces ?? [],
+    watchedDirs: settings.watchedDirs ?? [],
+    localFilePerceptionEnabled: settings.localFilePerceptionEnabled !== false,
     sourceRepoPath: settings.sourceRepoPath ?? "",
     demoMode: settings.demoMode,
     models: providerModels(provider.id, customProviders),
@@ -565,9 +570,10 @@ app.post("/api/exports/run", (req, res) => {
   }
 });
 
-app.post("/api/digest/push", (req, res) => {
+app.post("/api/digest/push", async (req, res) => {
   const date = typeof req.body?.date === "string" && req.body.date.trim() ? req.body.date.trim() : undefined;
   try {
+    await runtime.ensureFreshActivities();
     const result = pushDigestEvent(store, new Date(), date);
     res.json({ ok: true, ...result });
   } catch (error) {
@@ -606,6 +612,19 @@ app.post("/api/templates/:id/apply", (req, res) => {
       .filter((s) => !isPushSourceType(s.type))
       .map((s) => s.id);
     if (pollableIds.length) runtime.wake(pollableIds);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "任务模板",
+        title: `应用模板创建任务「${result.monitor.name}」`,
+        summary: result.monitor.intent.replace(/\s+/g, " ").slice(0, 160),
+        targetRef: `monitor:${result.monitor.id}`,
+        url: `#/automation/${encodeURIComponent(result.monitor.id)}`,
+        dedupeKey: `tpl_apply:${result.monitor.id}`,
+        metadata: { actor: "user", templateId: req.params.id, monitorId: result.monitor.id },
+      }),
+    );
     res.json({
       ok: true,
       monitor: result.monitor,
@@ -617,7 +636,8 @@ app.post("/api/templates/:id/apply", (req, res) => {
   }
 });
 
-app.get("/api/weekly", (req, res) => {
+app.get("/api/weekly", async (req, res) => {
+  await runtime.ensureFreshActivities();
   const weeksAgo = Number.isFinite(Number(req.query.weeks)) ? Math.max(0, Math.min(52, Number(req.query.weeks))) : 1;
   const monitorId =
     typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
@@ -630,19 +650,21 @@ app.get("/api/weekly", (req, res) => {
   res.json({ ok: true, report });
 });
 
-app.post("/api/weekly/push", (_req, res) => {
+app.post("/api/weekly/push", async (_req, res) => {
   try {
+    await runtime.ensureFreshActivities();
     res.json({ ok: true, ...pushWeeklyEvent(store) });
   } catch (error) {
     fail(res, 400, "weekly_push_failed", error instanceof Error ? error.message : String(error));
   }
 });
 
-app.get("/api/digest", (req, res) => {
+app.get("/api/digest", async (req, res) => {
   const date = typeof req.query.date === "string" && req.query.date.trim() ? req.query.date.trim() : undefined;
   const monitorId =
     typeof req.query.monitorId === "string" && req.query.monitorId.trim() ? req.query.monitorId.trim() : undefined;
   try {
+    await runtime.ensureFreshActivities();
     const digest = buildDigest(store, { date, monitorId });
     if (req.query.format === "md") {
       res.setHeader("Content-Disposition", `attachment; filename="heron-digest-${digest.date}.md"`);
@@ -759,6 +781,18 @@ app.post("/api/outbox/:id/approve", (req, res) => {
   if (!updated) return fail(res, 409, "not_pending", "该消息不在待审批状态");
   runtime.wake();
   log.info("outbox_approved", { id: updated.id });
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: "automation",
+      source: "通知审批",
+      title: `审批放行外发消息《${updated.title}》`,
+      targetRef: `outbox:${updated.id}`,
+      url: "#/inbox",
+      dedupeKey: `outbox_approve:${updated.id}`,
+      metadata: { actor: "user", outboxId: updated.id },
+    }),
+  );
   res.json({ ok: true, message: updated });
 });
 
@@ -769,7 +803,12 @@ app.post("/api/outbox/:id/reject", (req, res) => {
   res.json({ ok: true, message: updated });
 });
 
-registerMemoryRoutes(app, { store, fail, intParam });
+registerMemoryRoutes(app, {
+  store,
+  fail,
+  intParam,
+  onActivity: (act) => emitActivityEvent(runtime.events, act),
+});
 
 app.post("/api/settings", (req, res) => {
   const body = req.body ?? {};
@@ -837,6 +876,17 @@ app.post("/api/settings", (req, res) => {
     customProviders,
     ollamaBaseUrl: typeof body.ollamaBaseUrl === "string" ? body.ollamaBaseUrl.trim() : undefined,
     defaultWorkspaceDir,
+    watchedDirs: Array.isArray(body.watchedDirs)
+      ? body.watchedDirs
+          .map((d: unknown) => String(d).trim())
+          .filter((d: string) => {
+            if (!d) return false;
+            const chk = validateWorkspaceDir(d, false);
+            return chk.ok;
+          })
+      : undefined,
+    localFilePerceptionEnabled:
+      typeof body.localFilePerceptionEnabled === "boolean" ? body.localFilePerceptionEnabled : undefined,
     sourceRepoPath: typeof body.sourceRepoPath === "string" ? body.sourceRepoPath.trim() : undefined,
     demoMode: typeof body.demoMode === "boolean" ? body.demoMode : undefined,
     briefingDailyEnabled:
@@ -931,10 +981,92 @@ app.post("/api/workspaces/validate", (req, res) => {
   const check = validateWorkspaceDir(rawPath, createIfMissing);
   if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
   const recentWorkspaces = store.rememberWorkspace(check.path);
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: "workspace_fs",
+      source: "工作区管理",
+      title: `绑定本地工作区「${path.basename(check.path)}」`,
+      summary: `添加或切换本地工作目录：${check.path}`,
+      targetRef: `workspace:bind:${check.path}`,
+      dedupeKey: `workspace:bind:${check.path}`,
+      coalesceWindowMs: 15 * 60_000,
+    }),
+  );
   res.json({
     ok: true,
     workspace: check,
     recentWorkspaces,
+  });
+});
+
+app.post("/api/workspaces/upload", (req, res) => {
+  const rawName = typeof req.body?.filename === "string" ? path.basename(req.body.filename).trim() : "";
+  const base64 = typeof req.body?.base64 === "string" ? req.body.base64.trim() : "";
+  if (!rawName || /[<>:"/\\|?*\x00-\x1F]/.test(rawName)) {
+    return fail(res, 400, "bad_filename", "文件名不合法");
+  }
+  const ext = path.extname(rawName).toLowerCase();
+  const allowedExts = new Set([".pdf", ".docx", ".md", ".markdown", ".txt", ".csv", ".tsv", ".json"]);
+  if (!allowedExts.has(ext)) {
+    return fail(res, 400, "unsupported_type", `仅支持上传 ${[...allowedExts].join(", ")} 文件`);
+  }
+  if (!base64) return fail(res, 400, "empty_file", "文件内容为空");
+  const buf = Buffer.from(base64, "base64");
+  if (!buf.length || buf.length > 10 * 1024 * 1024) {
+    return fail(res, 413, "file_too_large", "上传文件大小需在 1B ~ 10MB 之间");
+  }
+
+  let targetDir = resolveWorkspaceRoot(store);
+  if (typeof req.body?.workspaceDir === "string" && req.body.workspaceDir.trim()) {
+    const check = validateWorkspaceDir(req.body.workspaceDir, true);
+    if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+    targetDir = check.path;
+    store.rememberWorkspace(targetDir);
+  }
+  fs.mkdirSync(targetDir, { recursive: true });
+  const targetPath = path.join(targetDir, rawName);
+  fs.writeFileSync(targetPath, buf);
+
+  let resumeHeadline: string | undefined;
+  const looksLikeResume = Boolean(req.body?.saveAsResume) || /(简历|resume|\bcv\b|求职)/i.test(rawName);
+  if (looksLikeResume) {
+    try {
+      const extracted = extractDocumentTextFromBuffer(buf, ext);
+      if (extracted.trim().length >= 20) {
+        const saved = saveUserResume(store, extracted, {
+          sourceLabel: `对话上传简历 ${rawName}`,
+        });
+        resumeHeadline = saved.headline;
+      }
+    } catch {
+      // keep file upload successful even if PDF is image-only
+    }
+  }
+
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: resumeHeadline ? "memory" : "workspace_fs",
+      source: resumeHeadline ? "求职简历档案" : "对话附件上传",
+      title: resumeHeadline ? `上传并解析简历《${rawName}》` : `上传文件《${rawName}》`,
+      summary: resumeHeadline
+        ? `已提取并更新求职简历档案：${resumeHeadline}`
+        : `已将《${rawName}》（${buf.length} 字节）保存至工作区「${path.basename(targetDir)}」。`,
+      targetRef: `upload:${targetPath}`,
+      dedupeKey: `upload:${targetPath}`,
+      coalesceWindowMs: 10 * 60_000,
+    }),
+  );
+
+  res.json({
+    ok: true,
+    filename: rawName,
+    relativePath: rawName,
+    bytes: buf.length,
+    workspaceDir: targetDir,
+    resumeParsed: Boolean(resumeHeadline),
+    resumeHeadline,
   });
 });
 
@@ -1037,6 +1169,22 @@ app.patch("/api/sources/:id", (req, res) => {
     config: configPatch,
     resetSeen: Boolean(body.resetSeen),
   });
+  if (updated) {
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "信息源管理",
+        title: `更新信息源「${updated.name}」`,
+        summary: `类型：${updated.type}`,
+        targetRef: `source:${updated.id}`,
+        url: "#/plugins",
+        dedupeKey: `source_edit:${updated.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", sourceId: updated.id, sourceType: updated.type },
+      }),
+    );
+  }
   if (updated && !isPushSourceType(updated.type)) runtime.wake([updated.id]);
   res.json({
     ok: true,
@@ -1046,8 +1194,21 @@ app.patch("/api/sources/:id", (req, res) => {
 });
 
 app.delete("/api/sources/:id", (req, res) => {
+  const existing = store.getSource(req.params.id);
   const result = store.removeSource(req.params.id);
   if (!result.removed) return fail(res, 404, "source_not_found", "信息源不存在或不可删除");
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: "plugin",
+      source: "信息源管理",
+      title: `移除信息源「${existing?.name ?? req.params.id}」`,
+      targetRef: `source:${req.params.id}`,
+      url: "#/plugins",
+      dedupeKey: `source_del:${req.params.id}:${Math.floor(Date.now() / 5_000)}`,
+      metadata: { actor: "user", sourceId: req.params.id },
+    }),
+  );
   res.json({ ok: true, ...result });
 });
 
@@ -1510,6 +1671,25 @@ app.patch("/api/monitors/:id", (req, res) => {
   }
 
   const updated = store.updateMonitor(monitor.id, patch);
+  if (updated) {
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "持续盯盘",
+        title:
+          typeof req.body?.enabled === "boolean" && Object.keys(req.body ?? {}).length === 1
+            ? `${updated.enabled ? "启动" : "暂停"}盯盘任务「${updated.name}」`
+            : `更新盯盘任务「${updated.name}」`,
+        summary: updated.intent.replace(/\s+/g, " ").slice(0, 140),
+        targetRef: `monitor:${updated.id}`,
+        url: `#/automation/${encodeURIComponent(updated.id)}`,
+        dedupeKey: `auto_edit:${updated.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", kind: "monitor", id: updated.id, enabled: updated.enabled },
+      }),
+    );
+  }
   if (updated?.enabled) runtime.wake(updated.sourceIds);
   res.json({ ok: true, monitor: updated });
 });
@@ -1620,6 +1800,18 @@ app.delete("/api/monitors/:id", (req, res) => {
     runtime.cancelTask(task.id, "monitor_deleted");
   }
   store.removeMonitor(monitor.id);
+  emitActivityEvent(
+    runtime.events,
+    recordActivity(store, {
+      kind: "automation",
+      source: "持续盯盘",
+      title: `删除盯盘任务「${monitor.name}」`,
+      targetRef: `monitor:${monitor.id}`,
+      url: "#/tasks",
+      dedupeKey: `auto_delete:${monitor.id}:${Math.floor(Date.now() / 5_000)}`,
+      metadata: { actor: "user", kind: "monitor", id: monitor.id },
+    }),
+  );
   res.json({ ok: true });
 });
 

@@ -57,6 +57,28 @@ export const DEFAULT_PROVIDER = defaultProvider();
 export const DEFAULT_MODEL = defaultModel(DEFAULT_PROVIDER);
 
 /**
+ * Mask an API key so the user can recognize which key is saved (first few chars +
+ * `*`s in the middle + last few chars) without ever leaking the full credential.
+ */
+export function maskApiKey(rawKey: string | undefined | null): string {
+  const key = String(rawKey ?? "").trim();
+  if (!key) return "";
+  if (key.length >= 16 && key.startsWith("sk-")) {
+    return `${key.slice(0, 6)}********${key.slice(-4)}`;
+  }
+  if (key.length >= 12) {
+    return `${key.slice(0, 4)}********${key.slice(-4)}`;
+  }
+  if (key.length >= 8) {
+    return `${key.slice(0, 3)}******${key.slice(-3)}`;
+  }
+  if (key.length >= 5) {
+    return `${key.slice(0, 2)}****${key.slice(-2)}`;
+  }
+  return `${key.slice(0, 1)}****`;
+}
+
+/**
  * `deepseek-chat` was shipped as the default DeepSeek model by older builds even
  * though the DeepSeek API never served it. `deepseek-flash` is the real chat
  * model that replaces it in both the catalog and persisted settings.
@@ -643,6 +665,8 @@ export class Store {
       customProviders,
       defaultWorkspaceDir: map.get("defaultWorkspaceDir") || undefined,
       recentWorkspaces: this.config.recentWorkspaces ?? parseJson<string[]>(map.get("recentWorkspaces"), []),
+      watchedDirs: parseJson<string[]>(map.get("watchedDirs"), []),
+      localFilePerceptionEnabled: map.get("localFilePerceptionEnabled") !== "0",
       sourceRepoPath: map.get("sourceRepoPath") || this.config.sourceRepoPath || undefined,
       demoMode: map.get("demoMode") === "1",
       paused: map.get("paused") === "1",
@@ -684,7 +708,13 @@ export class Store {
       });
     };
     const current = getProvider(provider, customProviders, this.config.ollamaBaseUrl);
-    push(current.id, current.label, model);
+    if (
+      current.keyless ||
+      this.config.keys?.[current.id]?.trim() ||
+      this.config.connectionKeys?.[`conn_${current.id}`]?.trim()
+    ) {
+      push(current.id, current.label, model);
+    }
     for (const cp of customProviders) {
       if (!cp.requiresKey || this.config.keys?.[cp.id] || this.config.connectionKeys?.[`conn_${cp.id}`]) {
         push(cp.id, cp.label || cp.id, cp.models[0] || "gpt-4o-mini");
@@ -742,10 +772,16 @@ export class Store {
         key,
         value,
       );
+    const shouldPersistConnections =
+      patch.apiConnections !== undefined ||
+      (next.apiConnections?.length ?? 0) > 0 ||
+      this.db.get<{ one: number }>("SELECT 1 AS one FROM settings WHERE key = 'apiConnections' LIMIT 1") !== undefined;
     this.db.transaction(() => {
       put("provider", next.provider);
       put("model", next.model);
-      put("apiConnections", JSON.stringify(next.apiConnections ?? []));
+      if (shouldPersistConnections) {
+        put("apiConnections", JSON.stringify(next.apiConnections ?? []));
+      }
       put("activeConnectionId", next.activeConnectionId ?? "");
       put("backgroundConnectionId", next.backgroundConnectionId ?? "");
       put("backgroundProvider", next.backgroundProvider ?? "");
@@ -767,6 +803,12 @@ export class Store {
       }
       if (next.recentWorkspaces !== undefined) {
         put("recentWorkspaces", JSON.stringify(next.recentWorkspaces));
+      }
+      if (next.watchedDirs !== undefined) {
+        put("watchedDirs", JSON.stringify(next.watchedDirs));
+      }
+      if (next.localFilePerceptionEnabled !== undefined) {
+        put("localFilePerceptionEnabled", next.localFilePerceptionEnabled === false ? "0" : "1");
       }
     });
     return next;
@@ -975,6 +1017,32 @@ export class Store {
   }
 
   /**
+   * Return a safely masked preview of a connection's API key (first few + `*`s + last few chars)
+   * for display in Settings without ever exposing the full secret over HTTP.
+   */
+  maskedApiKeyForConnection(idOrSpec: string): string {
+    const parsed = parseConnectionSpec(idOrSpec);
+    if (!parsed) return "";
+    const connection = this.getApiConnection(parsed.connId);
+    if (!connection) return "";
+    const direct = this.config.connectionKeys?.[connection.id]?.trim();
+    if (direct) return maskApiKey(direct);
+    const info = getProvider(connection.provider, this.config.customProviders, this.config.ollamaBaseUrl);
+    const providerKey = this.config.keys?.[info.id]?.trim();
+    if (providerKey) return maskApiKey(providerKey);
+    if (info.keyless) return "免密钥";
+    if (info.id === "anthropic") {
+      const envAnthropic =
+        process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_OAUTH_TOKEN;
+      if (envAnthropic?.trim()) return maskApiKey(envAnthropic);
+    }
+    if (info.env && process.env[info.env]?.trim()) {
+      return maskApiKey(process.env[info.env]);
+    }
+    return "";
+  }
+
+  /**
    * Create/update a registered API connection. Keys never enter AppSettings:
    * they live in the local AppConfig (`connectionKeys`) and are mirrored into
    * the legacy per-provider `keys` map for subsystems that still read it.
@@ -1025,6 +1093,11 @@ export class Store {
     this.config.connectionKeys ??= {};
     if (input.clearKey) delete this.config.connectionKeys[connection.id];
     if (input.apiKey?.trim()) this.config.connectionKeys[connection.id] = input.apiKey.trim();
+    if (existing && existing.provider !== connection.provider) {
+      if (!list.some((item) => item.provider === existing.provider)) {
+        delete this.config.keys?.[existing.provider];
+      }
+    }
 
     const shouldActivate = Boolean(input.makeActive) || !settings.activeConnectionId;
     this.updateSettings({

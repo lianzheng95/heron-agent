@@ -203,6 +203,47 @@ export function oneSentence(text: string | null | undefined, max = 80): string {
   return clean;
 }
 
+/**
+ * Clean single-line activity diff summary for Daily/Weekly Briefing bullets:
+ * keeps `+lines / -lines`, `N 页 PPT`, and changed sections intact up to `max` chars
+ * instead of chopping at the first `。` or 60 chars.
+ */
+export function formatActivityDiffSummary(text: string | null | undefined, max = 165): string {
+  if (!text) return "";
+  const clean = text
+    .replace(/\r?\n+/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  return clean.length > max ? `${clean.slice(0, Math.max(1, max - 1)).trimEnd()}…` : clean;
+}
+
+/** Build a `git diff --shortstat`-style aggregate line across activity metadata. */
+export function summarizeActivityDiffRollup(entries: ActivityEntry[]): string | undefined {
+  let linesAdded = 0;
+  let linesDeleted = 0;
+  let gitCommits = 0;
+  let localPpts = 0;
+  let externalLocalCount = 0;
+  for (const entry of entries) {
+    if (entry.kind === "git_commit") gitCommits += 1;
+    const meta = entry.metadata;
+    if (!meta) continue;
+    if (typeof meta.linesAdded === "number" && Number.isFinite(meta.linesAdded)) linesAdded += meta.linesAdded;
+    if (typeof meta.linesDeleted === "number" && Number.isFinite(meta.linesDeleted)) linesDeleted += meta.linesDeleted;
+    if (meta.category === "pptx" || entry.kind === "office_slide") localPpts += 1;
+    if (meta.isExternalLocal === true) externalLocalCount += 1;
+  }
+  const parts: string[] = [];
+  if (linesAdded > 0 || linesDeleted > 0) parts.push(`文本与代码差异累计 +${linesAdded} / -${linesDeleted} 行`);
+  if (gitCommits > 0) parts.push(`Git 提交 ${gitCommits} 次`);
+  if (localPpts > 0) parts.push(`演示文稿/本地 PPT 演进 ${localPpts} 项`);
+  if (externalLocalCount > 0) parts.push(`本机外部文档感知 ${externalLocalCount} 项`);
+  return parts.length ? `变更汇总（Diff）：${parts.join(" · ")}` : undefined;
+}
+
 /** 0-100 completion percentage; a period without results reports 0. */
 export function completionPercent(done: number, cancelled: number): number {
   const total = done + cancelled;
@@ -579,8 +620,12 @@ export function buildDigest(store: Store, options: { date?: string; monitorId?: 
     if (activityBreakdown.length > 0) {
       lines.push(`分类分布：${activityBreakdown.map((item) => `${item.label} ${item.count}`).join(" · ")}`, "");
     }
+    const diffRollup = summarizeActivityDiffRollup(allActivities);
+    if (diffRollup) {
+      lines.push(diffRollup, "");
+    }
     for (const activity of activities) {
-      const tail = activity.summary ? ` — ${oneSentence(activity.summary, 60)}` : "";
+      const tail = activity.summary ? ` — ${formatActivityDiffSummary(activity.summary, 165)}` : "";
       lines.push(
         `- \`${timeLabel(activity.occurredAt)}\` [${activityKindLabel(activity.kind)} · ${activity.source}] **${activity.title}**${tail}`,
       );

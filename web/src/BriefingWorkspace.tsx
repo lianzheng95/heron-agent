@@ -240,6 +240,93 @@ function BriefingActionLink({
   );
 }
 
+function renderActivityDiffChips(entry: ActivityEntry) {
+  const meta = entry.metadata;
+  if (!meta) return null;
+  const chips: Array<{ key: string; label: string; tone?: "pos" | "neg" | "accent" | "neutral" }> = [];
+  if (meta.isExternalLocal === true) {
+    chips.push({ key: "ext", label: "💻 本机外部文件感知", tone: "accent" });
+  }
+  const added = typeof meta.linesAdded === "number" ? meta.linesAdded : undefined;
+  const deleted = typeof meta.linesDeleted === "number" ? meta.linesDeleted : undefined;
+  if ((added !== undefined && added > 0) || (deleted !== undefined && deleted > 0)) {
+    chips.push({
+      key: "lines",
+      label: `diff +${added ?? 0} / -${deleted ?? 0} 行`,
+      tone: (added ?? 0) >= (deleted ?? 0) ? "pos" : "neg",
+    });
+  }
+  if (typeof meta.slideCount === "number") {
+    const delta = typeof meta.slideDelta === "number" && meta.slideDelta !== 0
+      ? ` (${meta.slideDelta > 0 ? `+${meta.slideDelta}` : meta.slideDelta} 页)`
+      : "";
+    chips.push({ key: "slides", label: `📊 ${meta.slideCount} 页幻灯片${delta}`, tone: "accent" });
+  }
+  if (typeof meta.wordDelta === "number" && meta.wordDelta !== 0) {
+    chips.push({
+      key: "words",
+      label: `字数 ${meta.wordDelta > 0 ? `+${meta.wordDelta}` : meta.wordDelta}`,
+      tone: meta.wordDelta > 0 ? "pos" : "neutral",
+    });
+  }
+  if (typeof meta.cellDelta === "number" && meta.cellDelta !== 0) {
+    chips.push({
+      key: "cells",
+      label: `单元格 ${meta.cellDelta > 0 ? `+${meta.cellDelta}` : meta.cellDelta}`,
+      tone: "neutral",
+    });
+  }
+  if (typeof meta.editCount === "number" && meta.editCount > 1) {
+    chips.push({ key: "edits", label: `合并 ${meta.editCount} 次连续操作`, tone: "neutral" });
+  }
+  const sections = Array.isArray(meta.changedSections)
+    ? (meta.changedSections as unknown[]).filter((s): s is string => typeof s === "string" && s.trim().length > 0).slice(0, 3)
+    : [];
+  for (const [idx, sec] of sections.entries()) {
+    chips.push({ key: `sec-${idx}`, label: `§ ${sec}`, tone: "neutral" });
+  }
+  if (!chips.length) return null;
+  const bgFor = (tone?: string) =>
+    tone === "pos"
+      ? "rgba(22, 163, 74, 0.12)"
+      : tone === "neg"
+        ? "rgba(220, 38, 38, 0.12)"
+        : tone === "accent"
+          ? "rgba(37, 99, 235, 0.12)"
+          : "var(--surface-2, rgba(128,128,128,0.12))";
+  const colorFor = (tone?: string) =>
+    tone === "pos"
+      ? "#15803d"
+      : tone === "neg"
+        ? "#b91c1c"
+        : tone === "accent"
+          ? "var(--accent)"
+          : "var(--muted)";
+  return (
+    <div
+      data-testid="activity-diff-chips"
+      style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 5 }}
+    >
+      {chips.map((c) => (
+        <span
+          key={c.key}
+          style={{
+            fontSize: 11,
+            lineHeight: "17px",
+            padding: "1px 7px",
+            borderRadius: 999,
+            background: bgFor(c.tone),
+            color: colorFor(c.tone),
+            fontWeight: 500,
+          }}
+        >
+          {c.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function ActivityJournalSection({
   title,
   entries,
@@ -283,7 +370,7 @@ function ActivityJournalSection({
             {title}（{effectiveTotal}）
           </strong>
           <div className="view-muted" style={{ fontSize: 12, marginTop: 2 }}>
-            自动感知并记录在线文档 / 表格 / 演示、专业工作台、任务操作、飞书协作、本地工作区与 Git 提交。
+            自动感知并汇总系统内全部操作、类 git diff 文件与代码差异、以及未接入飞书时在本机新建/编辑的本地 PPT 与 Office 文档。
           </div>
         </div>
         <button type="button" className="secondary-btn small" disabled={scanning} onClick={onScanNow}>
@@ -347,6 +434,7 @@ function ActivityJournalSection({
                       {entry.summary}
                     </div>
                   )}
+                  {renderActivityDiffChips(entry)}
                   <div className="view-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
                     来源：{entry.source} · {timeLabel(entry.occurredAt)}
                   </div>

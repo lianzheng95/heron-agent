@@ -7,6 +7,7 @@ import { isPushSourceType } from "./connectors.js";
 import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./notifications.js";
 import { findProvider, getProvider, providerModels } from "./providers.js";
 import { listFiles, resolveWorkspaceRoot } from "./fs-tools.js";
+import { inspectUserResume } from "./resume.js";
 import { ControlEventBus } from "./sse.js";
 import { Store, nowIso, parseConnectionSpec, uid } from "./store.js";
 import { clampSummary, isTerminalStatus, taskInstructionMessage, taskSystemPrompt, taskUserMessage } from "./core.js";
@@ -86,7 +87,13 @@ import { PluginService } from "./plugins/service.js";
 import { BUILTIN_PLUGINS } from "./plugins/registry.js";
 import type { PluginView } from "./plugins/types.js";
 import { FeishuService } from "./feishu-service.js";
-import { ActivityWatcher, listActivities, recordActivity } from "./activity-journal.js";
+import {
+  ActivityWatcher,
+  emitActivityEvent,
+  listActivities,
+  recordActivity,
+  type ActivityScanOptions,
+} from "./activity-journal.js";
 import { EvolutionService } from "./evolution.js";
 import { displayNameFor } from "./identity.js";
 import { inQuietHours, startOfLocalDay } from "./schedules.js";
@@ -472,7 +479,7 @@ export class Runtime {
       // Daily digest / weekly report at the user's own configured time. On an
       // ordinary tick this is pure local date math; the period keys in SQLite
       // make sure a day/week is pushed exactly once across ticks and restarts.
-      await runDueBriefings(this.store, now, settings);
+      await runDueBriefings(this.store, now, settings, () => this.ensureFreshActivities());
       // Always-on plugins (self-evolution) get the same clock. They are expected
       // to decide their own cadence and return immediately.
       await this.plugins.tick(now);
@@ -1546,6 +1553,52 @@ export class Runtime {
     }
   }
 
+  private recordChatTurnActivity(
+    sessionId: string,
+    sessionTitle: string | undefined,
+    userPrompt: string,
+    toolNames: string[],
+  ): void {
+    if (sessionTitle === "🐾 Heron 桌宠陪伴") return;
+    const cleanPrompt = userPrompt.replace(/\s+/g, " ").trim();
+    if (!cleanPrompt) return;
+    const displayTitle =
+      sessionTitle && sessionTitle !== "新会话"
+        ? sessionTitle.slice(0, 48)
+        : cleanPrompt.slice(0, 42);
+    const rec = recordActivity(this.store, {
+      kind: "chat_note",
+      source: "智能体对话",
+      title: `对话协作「${displayTitle}」`,
+      summary: toolNames.length
+        ? `讨论「${cleanPrompt.slice(0, 72)}」，调用工具：${toolNames.slice(0, 6).join("、")}`
+        : `讨论「${cleanPrompt.slice(0, 96)}」`,
+      targetRef: `chat_session:${sessionId}`,
+      url: `#/chat/${encodeURIComponent(sessionId)}`,
+      dedupeKey: `chat_turn:${sessionId}`,
+      coalesceWindowMs: 30 * 60_000,
+      coalesceGroup: "chat_turn",
+      mergeSession: (prev) => {
+        const count = (typeof prev.metadata?.editCount === "number" ? prev.metadata.editCount : 1) + 1;
+        const prevTools = Array.isArray(prev.metadata?.tools) ? (prev.metadata.tools as string[]) : [];
+        const allTools = [...new Set([...prevTools, ...toolNames])];
+        return {
+          title: `对话协作「${displayTitle}」`,
+          summary:
+            `连续交互 ${count} 轮（最新：「${cleanPrompt.slice(0, 60)}」）` +
+            (allTools.length ? ` · 调用工具：${allTools.slice(0, 6).join("、")}` : ""),
+          metadata: { tools: allTools },
+        };
+      },
+      metadata: {
+        actor: "user",
+        sessionId,
+        tools: toolNames,
+      },
+    });
+    emitActivityEvent(this.events, rec);
+  }
+
   private async runChat(
     message: string,
     emit: Emit,
@@ -1567,6 +1620,7 @@ export class Runtime {
       session = this.store.setChatSessionApiConnection(session.id, options.apiConnectionId) ?? session;
     }
     const activeWorkspaceDir = resolveWorkspaceRoot(this.store, session.workspaceDir);
+    await this.ensureFreshActivities(1_500);
     const conversationState = this.store.state;
     // Capture prior conversation history BEFORE persisting the incoming user message
     // so Agent.initialState.messages contains strictly prior turns and agent.prompt(message) appends the new turn once.
@@ -1665,6 +1719,7 @@ export class Runtime {
             chatSessionId: session.id,
             provenanceTags: ["origin:chat", ...toolNames.map((n) => `tool:${n}`)],
           });
+          this.recordChatTurnActivity(session.id, session.title, message, toolNames);
         } catch {
           // journal write is best-effort
         }
@@ -1966,6 +2021,19 @@ export class Runtime {
             confidence: 0.78,
             salience: 0.72,
           });
+          emitActivityEvent(
+            this.events,
+            recordActivity(this.store, {
+              kind: "automation",
+              source: "对话创建盯盘",
+              title: `通过对话创建常驻盯盘「${monitor.name}」`,
+              summary: monitor.intent.replace(/\s+/g, " ").slice(0, 160),
+              targetRef: `monitor:${monitor.id}`,
+              url: `#/automation/${encodeURIComponent(monitor.id)}`,
+              dedupeKey: `auto_create:${monitor.id}`,
+              metadata: { actor: "user", kind: "monitor", id: monitor.id, originChatSessionId: sessionId },
+            }),
+          );
         } catch {
           // non-fatal
         }
@@ -1987,6 +2055,20 @@ export class Runtime {
               chatSessionId: sessionId,
               monitorId: updated.id,
             });
+            emitActivityEvent(
+              this.events,
+              recordActivity(this.store, {
+                kind: "automation",
+                source: "对话更新盯盘",
+                title: `通过对话更新盯盘任务「${updated.name}」`,
+                summary: updated.intent.replace(/\s+/g, " ").slice(0, 140),
+                targetRef: `monitor:${updated.id}`,
+                url: `#/automation/${encodeURIComponent(updated.id)}`,
+                dedupeKey: `auto_edit:${updated.id}`,
+                coalesceWindowMs: 15 * 60_000,
+                metadata: { actor: "user", kind: "monitor", id: updated.id, enabled: updated.enabled },
+              }),
+            );
           } catch {
             // non-fatal
           }
@@ -2026,6 +2108,14 @@ export class Runtime {
         return { id: updated.id, status: updated.status };
       },
       readProfile: () => ({ profile: readProfile(this.store) }),
+      checkRecruitingResume: () => {
+        const res = inspectUserResume(this.store, activeWorkspaceDir);
+        return {
+          ready: res.ready,
+          headline: res.profile?.headline,
+          missingReason: res.missingReason,
+        };
+      },
       findProfileDuplicate: (content) => {
         const entry = findSimilarProfileEntry(this.store, content);
         return entry ? { dimension: entry.dimension, line: entry.line, text: entry.text } : undefined;
@@ -2093,6 +2183,19 @@ export class Runtime {
             chatSessionId: sessionId,
             taskId: task.id,
           });
+          emitActivityEvent(
+            this.events,
+            recordActivity(this.store, {
+              kind: "automation",
+              source: "对话派发任务",
+              title: `通过对话派发一次性任务「${task.title}」`,
+              summary: input.instruction.replace(/\s+/g, " ").slice(0, 160),
+              targetRef: `task:${task.id}`,
+              url: "#/tasks",
+              dedupeKey: `manual_task:${task.id}`,
+              metadata: { actor: "user", taskId: task.id, originChatSessionId: sessionId },
+            }),
+          );
         } catch {
           // non-fatal
         }
@@ -2117,6 +2220,19 @@ export class Runtime {
             chatSessionId: sessionId,
             scheduleId: schedule.id,
           });
+          emitActivityEvent(
+            this.events,
+            recordActivity(this.store, {
+              kind: "automation",
+              source: "对话创建定时",
+              title: `通过对话创建定时任务「${schedule.name || schedule.instruction.slice(0, 40)}」`,
+              summary: `执行时间：${schedule.timeOfDay}（${schedule.frequency}）`,
+              targetRef: `schedule:${schedule.id}`,
+              url: `#/automation/${encodeURIComponent(schedule.id)}`,
+              dedupeKey: `auto_create:${schedule.id}`,
+              metadata: { actor: "user", kind: "schedule", id: schedule.id, originChatSessionId: sessionId },
+            }),
+          );
         } catch {
           // non-fatal
         }
@@ -2293,8 +2409,132 @@ export class Runtime {
 
     const tools: ChatToolTrace[] = [];
     let reply: string;
+    const sessObj = sessionId ? this.store.getChatSession(sessionId) : undefined;
+    const wsRoot = resolveWorkspaceRoot(this.store, sessObj?.workspaceDir);
 
-    if (wantsMonitor) {
+    const runDemoToolTrace = async (toolName: string, args: Record<string, unknown>) => {
+      const toolId = uid("tool");
+      const input = formatTraceValue(args);
+      emit({ type: "tool", phase: "start", id: toolId, name: toolName, input });
+      const startedAt = Date.now();
+      const res = await executeTool(
+        this.store,
+        { allowedTools: [toolName], workspaceDir: wsRoot },
+        toolName,
+        args,
+      );
+      const output = res.content.map((b) => b.text).join("\n");
+      const durationMs = Date.now() - startedAt;
+      tools.push({ id: toolId, name: toolName, status: res.isError ? "error" : "done", input, output, durationMs });
+      emit({ type: "tool", phase: "end", id: toolId, name: toolName, isError: Boolean(res.isError), output, durationMs });
+      return { output, isError: Boolean(res.isError) };
+    };
+
+    if (/(A股|沪深|量化盯盘|买入价格)/i.test(message)) {
+      const scanRes = await runDemoToolTrace("ashare_screen", {
+        symbols: "600519,300750,601318,002594,600036,000333",
+        topK: 3,
+      });
+      const src = this.store.addSource({
+        name: "A股核心标的实时量化数据流",
+        type: "ashare",
+        config: { symbols: "600519,300750,601318,002594,600036,000333", minBuyScore: 68, includeWatchSetup: true },
+      });
+      const monitor = this.store.addMonitor({
+        name: "A股核心行情常驻量化盯盘",
+        intent: message,
+        sourceIds: [src.id],
+        volume: { mode: "immediate", minIntervalMinutes: 5, topK: 4, maxTasksPerDay: 24 },
+        tools: ["ashare_quote", "ashare_quant_analyze", "ashare_screen"],
+        originType: "chat",
+        originChatSessionId: sessionId,
+        intentSource: "chat",
+      });
+      this.wake(monitor.sourceIds);
+      reply =
+        `演示模式：已为你开启常驻任务「${monitor.name}」（每分钟巡检沪深实时行情与前复权日 K 线多因子数据流；严格仅做信号提醒，绝不代客买卖）。\n\n` +
+        `首轮实盘量化扫描快照（含建议买入价格区间、目标/止损卖出价格与持仓比例）：\n\n${scanRes.output.slice(0, 1400)}`;
+    } else if (/(悦荔|荔枝冰酒|抢购)/i.test(message)) {
+      const rushRes = await runDemoToolTrace("taobao_rush_cart", {
+        shopName: "悦荔官方旗舰店",
+        keyword: "荔枝冰酒",
+        quantity: 1,
+        autoAddToCart: true,
+      });
+      const tbSrc = this.store.addSource({
+        name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
+        type: "taobao",
+        config: { mode: "rush", shopName: "悦荔官方旗舰店", keyword: "荔枝冰酒", quantity: 1, autoAddToCart: true },
+      });
+      const jdSrc = this.store.addSource({
+        name: "京东 · 悦荔官方旗舰店荔枝冰酒",
+        type: "jd",
+        config: { mode: "rush", shopName: "悦荔官方旗舰店", keyword: "荔枝冰酒", quantity: 1, autoAddToCart: true },
+      });
+      const monitor = this.store.addMonitor({
+        name: "在悦荔官方旗舰店抢购一瓶荔枝冰酒",
+        intent: message,
+        sourceIds: [tbSrc.id, jdSrc.id],
+        volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 30 },
+        tools: ["taobao_rush_cart", "jd_rush_cart", "taobao_purchase_handoff", "jd_purchase_handoff"],
+        originType: "chat",
+        originChatSessionId: sessionId,
+        intentSource: "chat",
+      });
+      this.wake(monitor.sourceIds);
+      reply =
+        `演示模式：已开启常驻抢购盯盘「${monitor.name}」，同时高频盯紧淘宝与京东「悦荔官方旗舰店」放货动态；一旦现货上架将自动安全加入购物车（严禁自动提交订单或支付），并第一时间提醒你本人确认付款。\n\n` +
+        `${rushRes.output.slice(0, 900)}`;
+    } else if (/(脉脉|BOSS|直聘|求职盯岗|投递简历)/i.test(message)) {
+      const statusCheck = inspectUserResume(this.store, wsRoot);
+      if (!statusCheck.ready) {
+        await runDemoToolTrace("resume_status", {});
+        reply =
+          "演示模式：在接入脉脉与 BOSS直聘开启常驻盯岗前，我需要先获取你的简历才能精准匹配岗位与生成自荐话术。请直接在此粘贴简历正文，或点击输入框下方「📎 上传文件/简历」上传 PDF / Word / Markdown 简历，并告诉我意向城市与期望薪资。";
+      } else {
+        const matchRes = await runDemoToolTrace("boss_resume_match", {
+          keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
+          city: statusCheck.profile?.preferredCities[0] || "北京",
+        });
+        const bossSrc = this.store.addSource({
+          name: "BOSS直聘 · 简历匹配盯岗",
+          type: "boss",
+          config: {
+            mode: "smart",
+            keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
+            city: statusCheck.profile?.preferredCities[0] || "北京",
+            minMatchScore: 55,
+          },
+        });
+        const mmSrc = this.store.addSource({
+          name: "脉脉 · 岗位与内推盯岗",
+          type: "maimai",
+          config: {
+            mode: "smart",
+            keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
+            minMatchScore: 55,
+          },
+        });
+        const monitor = this.store.addMonitor({
+          name: "脉脉与 BOSS直聘常驻求职匹配",
+          intent: message,
+          sourceIds: [bossSrc.id, mmSrc.id],
+          volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
+          tools: ["resume_status", "boss_resume_match", "boss_apply_handoff", "maimai_resume_match", "maimai_outreach_handoff"],
+          originType: "chat",
+          originChatSessionId: sessionId,
+          intentSource: "chat",
+        });
+        this.wake(monitor.sourceIds);
+        reply =
+          `演示模式：已识别你的简历档案（${statusCheck.profile?.headline ?? "求职者画像"}），并开启常驻盯岗任务「${monitor.name}」。\n\n` +
+          `${matchRes.output.slice(0, 1000)}`;
+      }
+    } else if (/(全部操作|本地.*PPT|git diff|日报与周报)/i.test(message)) {
+      await this.ensureFreshActivities(0);
+      const digestMd = buildDigest(this.store, {}).markdown;
+      reply = `演示模式：已实时同步系统内全部操作、类 git diff 差异及本机外部文件/PPT 变更，汇总日报如下：\n\n${digestMd}`;
+    } else if (wantsMonitor) {
       const source = state.sources.find((candidate) => candidate.id === "arxiv-ai") ?? state.sources[0];
       if (source) {
         const toolId = uid("tool");
@@ -2347,6 +2587,15 @@ export class Runtime {
       tools: tools.length ? tools : undefined,
       ...(context ? { context } : {}),
     });
+    if (sessionId) {
+      const sess = this.store.getChatSession(sessionId);
+      this.recordChatTurnActivity(
+        sessionId,
+        sess?.title,
+        message,
+        [...new Set(tools.map((t) => t.name))],
+      );
+    }
     emit({ type: "done" });
   }
 
@@ -2460,6 +2709,8 @@ export class Runtime {
     customProviders?: CustomProviderConfig[];
     ollamaBaseUrl?: string;
     defaultWorkspaceDir?: string;
+    watchedDirs?: string[];
+    localFilePerceptionEnabled?: boolean;
     sourceRepoPath?: string;
     demoMode?: boolean;
     briefingDailyEnabled?: boolean;
@@ -2580,6 +2831,12 @@ export class Runtime {
     }
     if (input.defaultWorkspaceDir !== undefined) {
       this.store.updateSettings({ defaultWorkspaceDir: input.defaultWorkspaceDir });
+    }
+    if (input.watchedDirs !== undefined) {
+      this.store.updateSettings({ watchedDirs: input.watchedDirs });
+    }
+    if (input.localFilePerceptionEnabled !== undefined) {
+      this.store.updateSettings({ localFilePerceptionEnabled: input.localFilePerceptionEnabled });
     }
     if (input.sourceRepoPath !== undefined) {
       this.store.config.sourceRepoPath = input.sourceRepoPath || undefined;
@@ -2716,9 +2973,14 @@ export class Runtime {
     };
   }
 
-  /** Trigger an immediate personal activity scan (Feishu docs + local workspaces + Git). */
-  async scanActivitiesNow() {
-    return this.activityWatcher.scanNow();
+  /** Trigger an immediate personal activity scan (Feishu docs + bound workspace diffs + external local PPT/Office + Git). */
+  async scanActivitiesNow(options?: ActivityScanOptions) {
+    return this.activityWatcher.scanNow(options);
+  }
+
+  /** Ensure personal activities & local file diffs were scanned within `maxAgeMs` before generating a briefing. */
+  async ensureFreshActivities(maxAgeMs = 1_500): Promise<void> {
+    await this.activityWatcher.ensureFreshScan(maxAgeMs);
   }
 
   /** Exposed for tests and diagnostics. */

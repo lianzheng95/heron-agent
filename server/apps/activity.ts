@@ -527,8 +527,35 @@ export function attachOfficeActivityMiddleware(
             }
             return;
           }
+          if (parsed.subPath.startsWith("folders/") && (method === "PATCH" || method === "DELETE")) {
+            const folderId = parsed.subPath.slice("folders/".length);
+            const folder = responsePayload && typeof responsePayload === "object"
+              ? ((responsePayload as Record<string, unknown>).folder as Record<string, unknown> | undefined)
+              : undefined;
+            const folderName =
+              (typeof folder?.name === "string" && folder.name) ||
+              (typeof (req.body as Record<string, unknown> | undefined)?.name === "string"
+                ? String((req.body as Record<string, unknown>).name)
+                : folderId);
+            const rec = recordActivity(store, {
+              kind: "office_doc",
+              source: "云空间",
+              title: method === "DELETE" ? `删除云空间文件夹「${folderName}」` : `重命名云空间文件夹「${folderName}」`,
+              summary:
+                method === "DELETE"
+                  ? `移除了办公套件云空间目录「${folderName}」。`
+                  : `更新了云空间目录「${folderName}」的名称或层级。`,
+              targetRef: `folder:${folderId}`,
+              url: "#/office/docs",
+              dedupeKey: `office_folder:${method}:${folderId}:${Math.floor(Date.now() / 5_000)}`,
+              metadata: { actor: "user", action: method === "DELETE" ? "folder_delete" : "folder_rename", folderId },
+            });
+            notify(rec);
+            return;
+          }
           if (parsed.subPath === "trash/restore" && method === "POST" && responsePayload && typeof responsePayload === "object") {
-            const restored = Number((responsePayload as Record<string, unknown>).restoredCount ?? 0);
+            const payload = responsePayload as Record<string, unknown>;
+            const restored = Number(payload.restored ?? payload.restoredCount ?? 0);
             if (restored > 0) {
               const rec = recordActivity(store, {
                 kind: "office_doc",
@@ -541,6 +568,21 @@ export function attachOfficeActivityMiddleware(
               });
               notify(rec);
             }
+            return;
+          }
+          if (parsed.subPath.startsWith("trash") && method === "DELETE" && responsePayload && typeof responsePayload === "object") {
+            const payload = responsePayload as Record<string, unknown>;
+            const purged = Number(payload.purged ?? payload.deleted ?? 1);
+            const rec = recordActivity(store, {
+              kind: "office_doc",
+              source: "办公回收站",
+              title: parsed.subPath === "trash" ? `清空办公回收站（${purged} 项）` : "从回收站彻底删除办公文件",
+              summary: `在办公套件回收站中永久清理了 ${purged} 项办公文件。`,
+              url: "#/office/docs",
+              dedupeKey: `office_trash_purge:${parsed.subPath}:${Math.floor(Date.now() / 10_000)}`,
+              metadata: { actor: "user", action: "trash_purge", purgedCount: purged },
+            });
+            notify(rec);
           }
           return;
         }

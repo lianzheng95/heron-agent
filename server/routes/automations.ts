@@ -306,8 +306,21 @@ export function registerAutomationRoutes(
 
   app.delete("/api/automations/:id", (req, res) => {
     const id = req.params.id;
-    if (store.getSchedule(id)) {
+    const schedule = store.getSchedule(id);
+    if (schedule) {
       store.removeSchedule(id);
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "定时任务",
+          title: `删除定时任务「${schedule.name || schedule.instruction.slice(0, 32)}」`,
+          targetRef: `schedule:${id}`,
+          url: "#/tasks",
+          dedupeKey: `auto_delete:${id}:${Math.floor(Date.now() / 5_000)}`,
+          metadata: { actor: "user", kind: "schedule", id },
+        }),
+      );
       res.json({ ok: true });
       return;
     }
@@ -319,6 +332,18 @@ export function registerAutomationRoutes(
       runtime.cancelTask(task.id, "monitor_deleted");
     }
     store.removeMonitor(monitor.id);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "持续盯盘",
+        title: `删除盯盘任务「${monitor.name}」`,
+        targetRef: `monitor:${id}`,
+        url: "#/tasks",
+        dedupeKey: `auto_delete:${id}:${Math.floor(Date.now() / 5_000)}`,
+        metadata: { actor: "user", kind: "monitor", id },
+      }),
+    );
     res.json({ ok: true });
   });
 
@@ -334,6 +359,19 @@ export function registerAutomationRoutes(
         workspaceDir: schedule.workspaceDir,
         provenanceTags: ["manual_run_now"],
       });
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "automation",
+          source: "定时任务",
+          title: `手动立即触发定时任务「${schedule.name || schedule.instruction.slice(0, 32)}」`,
+          targetRef: `schedule:${schedule.id}`,
+          url: `#/automation/${encodeURIComponent(schedule.id)}`,
+          dedupeKey: `auto_run_now:${schedule.id}`,
+          coalesceWindowMs: 10 * 60_000,
+          metadata: { actor: "user", kind: "schedule", id: schedule.id, taskId: task.id },
+        }),
+      );
       runtime.wake();
       res.json({ ok: true, kind: "schedule", task });
       return;
@@ -341,6 +379,19 @@ export function registerAutomationRoutes(
     const monitor = store.getMonitor(id);
     if (!monitor) return fail(res, 404, "not_found", "自动化任务不存在");
     runtime.wake(monitor.sourceIds);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "持续盯盘",
+        title: `手动立即巡检盯盘任务「${monitor.name}」`,
+        targetRef: `monitor:${monitor.id}`,
+        url: `#/automation/${encodeURIComponent(monitor.id)}`,
+        dedupeKey: `auto_run_now:${monitor.id}`,
+        coalesceWindowMs: 10 * 60_000,
+        metadata: { actor: "user", kind: "monitor", id: monitor.id },
+      }),
+    );
     res.json({
       ok: true,
       kind: "monitor",

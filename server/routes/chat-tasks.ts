@@ -241,6 +241,22 @@ export function registerChatTaskRoutes(
         output: body.output,
         workspaceDir,
       });
+      if (schedule) {
+        emitActivityEvent(
+          runtime.events,
+          recordActivity(store, {
+            kind: "automation",
+            source: "定时任务",
+            title: `更新定时任务「${schedule.name || schedule.instruction.slice(0, 32)}」`,
+            summary: `执行时间：${schedule.timeOfDay}（${schedule.frequency}）`,
+            targetRef: `schedule:${schedule.id}`,
+            url: `#/automation/${encodeURIComponent(schedule.id)}`,
+            dedupeKey: `auto_edit:${schedule.id}`,
+            coalesceWindowMs: 15 * 60_000,
+            metadata: { actor: "user", kind: "schedule", id: schedule.id, enabled: schedule.enabled },
+          }),
+        );
+      }
       res.json({ ok: true, schedule });
     } catch (error) {
       fail(res, 400, "schedule_update_failed", error instanceof Error ? error.message : String(error));
@@ -248,7 +264,20 @@ export function registerChatTaskRoutes(
   });
 
   app.delete("/api/schedules/:id", (req, res) => {
+    const existing = store.getSchedule(req.params.id);
     if (!store.removeSchedule(req.params.id)) return fail(res, 404, "not_found", "没有这个计划");
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "automation",
+        source: "定时任务",
+        title: `删除定时任务「${existing?.name || existing?.instruction.slice(0, 32) || req.params.id}」`,
+        targetRef: `schedule:${req.params.id}`,
+        url: "#/tasks",
+        dedupeKey: `auto_delete:${req.params.id}:${Math.floor(Date.now() / 5_000)}`,
+        metadata: { actor: "user", kind: "schedule", id: req.params.id },
+      }),
+    );
     res.json({ ok: true });
   });
 
@@ -354,6 +383,7 @@ export function registerChatTaskRoutes(
     if (hasWorkspace) {
       const check = validateWorkspaceDir(req.body.workspaceDir, Boolean(req.body?.createWorkspace));
       if (!check.ok) return fail(res, 400, "bad_workspace", check.error);
+      store.rememberWorkspace(check.path);
       session = store.setChatSessionWorkspace(req.params.id, check.path) ?? session;
     }
     if (hasApiConnection) {
@@ -390,6 +420,18 @@ export function registerChatTaskRoutes(
     const title = typeof req.body?.title === "string" ? req.body.title : undefined;
     const result = store.forkChatSession(req.params.id, messageId, title ? { title } : undefined);
     if (!result) return fail(res, 404, "message_not_found", "源对话或消息不存在");
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "chat_note",
+        source: "对话分支",
+        title: `从历史节点派生对话分支「${result.session.title}」`,
+        targetRef: `chat_session:${result.session.id}`,
+        url: `#/chat/${encodeURIComponent(result.session.id)}`,
+        dedupeKey: `chat_fork:${result.session.id}`,
+        metadata: { actor: "user", sessionId: result.session.id, fromSessionId: req.params.id },
+      }),
+    );
     runtime.events.emit("chat_updated", { sessionId: result.session.id });
     res.json({ ok: true, session: result.session, messages: result.messages });
   });

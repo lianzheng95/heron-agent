@@ -23,6 +23,7 @@ export type SourceType =
   | "v2ex"
   | "todoist"
   | "finance_fx"
+  | "ashare"
   | "amap"
   | "imap_mail"
   | "dingtalk_app"
@@ -535,6 +536,10 @@ export interface AppSettings {
   customProviders?: CustomProviderConfig[];
   defaultWorkspaceDir?: string;
   recentWorkspaces?: string[];
+  /** Optional extra local folders watched for zero-Feishu document/PPT/code diff perception. */
+  watchedDirs?: string[];
+  /** Enables OS Recent / Desktop / Documents local file & PPT change perception (default true). */
+  localFilePerceptionEnabled?: boolean;
   sourceRepoPath?: string;
   demoMode: boolean;
   /** Master switch: a paused Heron claims no background work. */

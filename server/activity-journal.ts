@@ -1,9 +1,14 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { nowIso, uid } from "./clock.js";
 import { localDay } from "./export.js";
 import { log } from "./logger.js";
+import {
+  discoverRecentExternalLocalFiles,
+  inspectAndDiffLocalFile,
+  scanGitCommitsWithStats,
+  scanGitWorkingTreeDiff,
+} from "./local-file-diff.js";
 import type { FeishuService } from "./feishu-service.js";
 import type { Store } from "./store.js";
 
@@ -391,6 +396,7 @@ export function listActivities(
 const IGNORED_DIRS = new Set([
   "node_modules",
   ".git",
+  ".heron",
   "dist",
   "dist-test",
   "release",
@@ -406,8 +412,8 @@ const IGNORED_DIRS = new Set([
 function scanRecentWorkspaceFiles(
   rootDir: string,
   cutoffMs: number,
-  maxDepth = 3,
-  maxFiles = 15,
+  maxDepth = 4,
+  maxFiles = 20,
 ): Array<{ filePath: string; relPath: string; mtimeMs: number }> {
   const found: Array<{ filePath: string; relPath: string; mtimeMs: number }> = [];
   if (!fs.existsSync(rootDir)) return found;
@@ -421,12 +427,14 @@ function scanRecentWorkspaceFiles(
       return;
     }
     for (const ent of entries) {
+      if (ent.name.startsWith("~$")) continue;
       if (ent.name.startsWith(".") && ent.name !== ".github") continue;
       if (ent.isDirectory()) {
         if (IGNORED_DIRS.has(ent.name)) continue;
         walk(path.join(dir, ent.name), depth + 1);
       } else if (ent.isFile()) {
-        if (/\.(log|tmp|bak|lock|sqlite|db|db-wal|db-shm|exe|dll|zip|png|jpg|jpeg|webp)$/i.test(ent.name)) continue;
+        if (/\.(log|tmp|bak|lock|sqlite|db|db-wal|db-shm|exe|dll|zip|png|jpg|jpeg|webp|lnk)$/i.test(ent.name)) continue;
+        if (/^(^\.env($|\.)|credentials|secrets?\.|id_rsa|id_ed25519|alwayson\.db)/i.test(ent.name)) continue;
         const full = path.join(dir, ent.name);
         try {
           const st = fs.statSync(full);
@@ -448,42 +456,21 @@ function scanRecentWorkspaceFiles(
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxFiles);
 }
 
-function scanRecentGitCommits(
-  repoDir: string,
-): Array<{ sha: string; subject: string; authoredAt: string }> {
-  if (!fs.existsSync(path.join(repoDir, ".git"))) return [];
-  try {
-    const out = execFileSync(
-      "git",
-      ["log", "-n", "8", "--since=24 hours ago", "--format=%H%x1f%s%x1f%aI"],
-      {
-        cwd: repoDir,
-        encoding: "utf8",
-        timeout: 4_000,
-        windowsHide: true,
-      },
-    );
-    return out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [sha, subject, authoredAt] = line.split("\x1f");
-        return { sha: sha || "", subject: subject || "", authoredAt: authoredAt || nowIso() };
-      })
-      .filter((c) => c.sha && c.subject);
-  } catch {
-    return [];
-  }
+export interface ActivityScanOptions {
+  recentShortcutDirs?: string[];
+  extraWatchedDirs?: string[];
+  includeStandardUserDirs?: boolean;
 }
 
 /**
- * Background sensor that observes enabled sources (Feishu Drive/Docs, local workspace
- * edits & Git commits) on-demand and persists structured activities to SQLite + Markdown.
+ * Background sensor that observes enabled sources (Feishu Drive/Docs, bound workspace
+ * `git diff` / structural file edits, and zero-Feishu external local PPT/Office/document changes)
+ * and persists structured activities to SQLite + Markdown.
  */
 export class ActivityWatcher {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
+  private lastScanAtMs = 0;
 
   constructor(
     private readonly store: Store,
@@ -507,7 +494,63 @@ export class ActivityWatcher {
     this.timer = undefined;
   }
 
-  async scanNow(): Promise<{ added: number; entries: ActivityEntry[]; feishuError?: string }> {
+  async ensureFreshScan(maxAgeMs = 1_500): Promise<void> {
+    if (this.running) return;
+    if (this.lastScanAtMs > 0 && Date.now() - this.lastScanAtMs <= maxAgeMs) return;
+    await this.scanNow().catch(() => undefined);
+  }
+
+  private collectAllKnownWorkspaces(): string[] {
+    const settings = this.store.getSettings();
+    const workspaces = new Set<string>();
+    const addIfDir = (candidate: string | null | undefined) => {
+      const trimmed = candidate?.trim();
+      if (!trimmed) return;
+      try {
+        const resolved = path.resolve(trimmed);
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+          workspaces.add(resolved);
+        }
+      } catch {
+        // ignore inaccessible paths
+      }
+    };
+
+    addIfDir(settings.defaultWorkspaceDir || this.store.defaultFilesDir());
+    for (const ws of settings.recentWorkspaces ?? []) addIfDir(ws);
+    addIfDir(settings.sourceRepoPath);
+
+    try {
+      for (const session of this.store.listChatSessions()) {
+        addIfDir(session.workspaceDir);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      for (const mon of this.store.listMonitors()) {
+        addIfDir(mon.workspaceDir);
+      }
+      for (const sch of this.store.listSchedules()) {
+        addIfDir(sch.workspaceDir);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const wbRows = this.store.db.all<{ workspace_dir: string | null }>(
+        "SELECT DISTINCT workspace_dir FROM workbenches WHERE workspace_dir IS NOT NULL AND workspace_dir != '' LIMIT 40",
+      );
+      for (const row of wbRows) addIfDir(row.workspace_dir);
+    } catch {
+      // ignore if table not present
+    }
+    return [...workspaces];
+  }
+
+  async scanNow(
+    options?: ActivityScanOptions,
+  ): Promise<{ added: number; entries: ActivityEntry[]; feishuError?: string }> {
     if (this.running) return { added: 0, entries: [] };
     this.running = true;
     const entries: ActivityEntry[] = [];
@@ -565,28 +608,67 @@ export class ActivityWatcher {
         }
       }
 
-      // 2. Local Workspace Files & Git Commits (strictly bounded to user's configured workspaces)
+      // 2. All Bound Workspaces: Structural File Diffs (.pptx/.docx/.xlsx/.md/code `+lines/-lines`) + Git Diffs
       const settings = this.store.getSettings();
-      const workspaces = new Set<string>();
-      const defWs = settings.defaultWorkspaceDir || this.store.defaultFilesDir();
-      if (defWs && fs.existsSync(defWs)) workspaces.add(defWs);
-      for (const ws of (settings.recentWorkspaces ?? []).slice(0, 3)) {
-        if (ws && fs.existsSync(ws)) workspaces.add(ws);
-      }
-      const cutoff6h = Date.now() - 6 * 3_600_000;
+      const workspaces = this.collectAllKnownWorkspaces();
+      const cutoff12h = Date.now() - 12 * 3_600_000;
+
       for (const wsDir of workspaces) {
         const wsName = path.basename(wsDir) || wsDir;
-        const recentFiles = scanRecentWorkspaceFiles(wsDir, cutoff6h, 3, 8);
+        const recentFiles = scanRecentWorkspaceFiles(wsDir, cutoff12h, 4, 20);
         for (const rf of recentFiles) {
-          const hourBucket = new Date(rf.mtimeMs).toISOString().slice(0, 13); // dedupe per file per hour
+          const diff = inspectAndDiffLocalFile(this.store, rf.filePath, {
+            locationLabel: wsName,
+            relLabel: rf.relPath,
+            isExternalLocal: false,
+          });
+          if (!diff) continue;
           const rec = recordActivity(this.store, {
             kind: "workspace_fs",
             source: `工作区 · ${wsName}`,
-            title: `编辑文件 ${rf.relPath}`,
-            summary: `在工作区「${wsName}」中更新了 ${rf.relPath}。`,
-            targetRef: rf.filePath,
-            dedupeKey: `ws_file:${rf.filePath}:${hourBucket}`,
+            title: diff.title,
+            summary: diff.summary,
+            targetRef: `file:${rf.filePath}`,
+            dedupeKey: `ws_file:${rf.filePath}:${Math.round(rf.mtimeMs)}`,
             occurredAt: new Date(rf.mtimeMs).toISOString(),
+            coalesceWindowMs: 30 * 60_000,
+            coalesceGroup: "file_diff",
+            metadata: {
+              ...diff.metrics,
+              category: diff.category,
+              categoryLabel: diff.categoryLabel,
+              isNewFile: diff.isNewFile,
+              isExternalLocal: false,
+              filePath: rf.filePath,
+            },
+          });
+          if ((rec.created || rec.updated) && rec.entry) {
+            entries.push(rec.entry);
+            this.onRecorded?.(rec.entry);
+          }
+        }
+
+        const commits = scanGitCommitsWithStats(wsDir);
+        for (const c of commits) {
+          const statPart =
+            c.filesChanged > 0
+              ? `（涉及 ${c.filesChanged} 个文件，变更 **+${c.insertions} / -${c.deletions} 行**${c.topFiles.length ? `：${c.topFiles.slice(0, 3).join("、")}` : ""}）`
+              : "";
+          const rec = recordActivity(this.store, {
+            kind: "git_commit",
+            source: `Git · ${wsName}`,
+            title: `提交代码：${c.subject}`,
+            summary: `仓库「${wsName}」提交 ${c.sha.slice(0, 8)} ${c.subject}${statPart}。`,
+            targetRef: c.sha,
+            dedupeKey: `git:${wsDir}:${c.sha}`,
+            occurredAt: c.authoredAt,
+            metadata: {
+              sha: c.sha.slice(0, 8),
+              filesChanged: c.filesChanged,
+              linesAdded: c.insertions,
+              linesDeleted: c.deletions,
+              changedSections: c.topFiles,
+            },
           });
           if (rec.created && rec.entry) {
             entries.push(rec.entry);
@@ -594,23 +676,98 @@ export class ActivityWatcher {
           }
         }
 
-        const commits = scanRecentGitCommits(wsDir);
-        for (const c of commits) {
-          const rec = recordActivity(this.store, {
-            kind: "git_commit",
-            source: `Git · ${wsName}`,
-            title: `提交代码：${c.subject}`,
-            summary: `仓库「${wsName}」新增提交 ${c.sha.slice(0, 8)}。`,
-            targetRef: c.sha,
-            dedupeKey: `git:${wsDir}:${c.sha}`,
-            occurredAt: c.authoredAt,
+        const wt = scanGitWorkingTreeDiff(wsDir);
+        const wtMetaKey = `activity:git_wt:${wsDir.toLowerCase().slice(-140)}`;
+        if (!wt) {
+          if (this.store.db.getMeta(wtMetaKey)) {
+            this.store.db.setMeta(wtMetaKey, "");
+          }
+        } else {
+          const nextFp = `${wt.filesChanged}:${wt.insertions}:${wt.deletions}:${wt.topFiles.join(",")}`;
+          if (this.store.db.getMeta(wtMetaKey) !== nextFp) {
+            this.store.db.setMeta(wtMetaKey, nextFp);
+            const rec = recordActivity(this.store, {
+              kind: "workspace_fs",
+              source: `Git Diff · ${wsName}`,
+              title: `工作区未提交代码变更（${wsName}）`,
+              summary: `仓库「${wsName}」未提交 git diff 涉及 ${wt.filesChanged} 个文件（变更 **+${wt.insertions} / -${wt.deletions} 行**${wt.topFiles.length ? `；核心文件：${wt.topFiles.slice(0, 4).join("、")}` : ""}）。`,
+              targetRef: `git_wt:${wsDir}`,
+              dedupeKey: `git_wt:${wsDir}:${nextFp}`,
+              occurredAt: nowIso(),
+              coalesceWindowMs: 30 * 60_000,
+              coalesceGroup: "git_wt",
+              metadata: {
+                category: "code",
+                filesChanged: wt.filesChanged,
+                linesAdded: wt.insertions,
+                linesDeleted: wt.deletions,
+                changedSections: wt.topFiles,
+              },
+            });
+            if ((rec.created || rec.updated) && rec.entry) {
+              entries.push(rec.entry);
+              this.onRecorded?.(rec.entry);
+            }
+          }
+        }
+      }
+
+      // 3. Zero-Feishu External Local Document / PPT / Office Perception
+      //    Perceives local `.pptx` / `.docx` / `.xlsx` / `.md` files created or edited outside Heron
+      //    (e.g. Desktop, Documents, watchedDirs, or opened in PowerPoint/WPS via OS Recent `.lnk`).
+      const inUnitTestWithoutExplicitScope =
+        Boolean(process.env.NODE_TEST_CONTEXT) &&
+        !options &&
+        !(settings.watchedDirs && settings.watchedDirs.length > 0) &&
+        !process.env.HERON_LOCAL_WATCH_DIRS &&
+        process.env.HERON_ENABLE_OS_RECENT_IN_TESTS !== "1";
+
+      if (
+        settings.localFilePerceptionEnabled !== false &&
+        process.env.HERON_DISABLE_OS_RECENT !== "1" &&
+        !inUnitTestWithoutExplicitScope
+      ) {
+        const externalFiles = discoverRecentExternalLocalFiles({
+          cutoffMs: cutoff12h,
+          excludedRoots: [this.store.dir, ...workspaces],
+          extraWatchedDirs: options?.extraWatchedDirs ?? settings.watchedDirs,
+          recentShortcutDirs: options?.recentShortcutDirs,
+          includeStandardUserDirs: options?.includeStandardUserDirs ?? !process.env.NODE_TEST_CONTEXT,
+          maxResults: 20,
+        });
+        for (const extFile of externalFiles) {
+          const diff = inspectAndDiffLocalFile(this.store, extFile.filePath, {
+            locationLabel: extFile.locationLabel,
+            isExternalLocal: true,
           });
-          if (rec.created && rec.entry) {
+          if (!diff) continue;
+          const rec = recordActivity(this.store, {
+            kind: "workspace_fs",
+            source: `本机文件感知 · ${extFile.locationLabel}`,
+            title: diff.title,
+            summary: diff.summary,
+            targetRef: `ext_file:${extFile.filePath}`,
+            dedupeKey: `ext_file:${extFile.filePath}:${Math.round(extFile.mtimeMs)}`,
+            occurredAt: new Date(extFile.mtimeMs).toISOString(),
+            coalesceWindowMs: 30 * 60_000,
+            coalesceGroup: "ext_file_diff",
+            metadata: {
+              ...diff.metrics,
+              category: diff.category,
+              categoryLabel: diff.categoryLabel,
+              isNewFile: diff.isNewFile,
+              isExternalLocal: true,
+              discoveredVia: extFile.via,
+              filePath: extFile.filePath,
+            },
+          });
+          if ((rec.created || rec.updated) && rec.entry) {
             entries.push(rec.entry);
             this.onRecorded?.(rec.entry);
           }
         }
       }
+      this.lastScanAtMs = Date.now();
     } finally {
       this.running = false;
     }

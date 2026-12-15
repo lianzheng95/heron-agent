@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type express from "express";
 import { localDay } from "../export.js";
-import { journalFileForDate, listActivities, type ActivityKind } from "../activity-journal.js";
+import { emitActivityEvent, journalFileForDate, listActivities, recordActivity, type ActivityKind } from "../activity-journal.js";
 import { readProfile, renderProfileForPrompt } from "../memory.js";
 import { buildRsiMemoryContext } from "../memory-rsi.js";
 import { outboxStats } from "../outbox.js";
@@ -484,7 +484,10 @@ export function registerPetAndActivityRoutes(
 
   // ------------------------------------------------ Personal Activity Journal
 
-  app.get("/api/activities", (req, res) => {
+  app.get("/api/activities", async (req, res) => {
+    if (req.query.fresh === "1" || req.query.fresh === "true") {
+      await runtime.ensureFreshActivities();
+    }
     const date = typeof req.query.date === "string" ? req.query.date.trim() : undefined;
     const kind = typeof req.query.kind === "string" && req.query.kind.trim()
       ? (req.query.kind.trim() as ActivityKind)
@@ -510,9 +513,31 @@ export function registerPetAndActivityRoutes(
     });
   });
 
-  app.post("/api/activities/scan", async (_req, res) => {
+  app.post("/api/activities", (req, res) => {
+    const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+    if (!title) return fail(res, 400, "bad_request", "需要随记标题 title");
+    const summary = typeof req.body?.summary === "string" ? req.body.summary.trim() : undefined;
+    const rec = recordActivity(store, {
+      kind: "manual_note",
+      source: "工作随记",
+      title,
+      summary,
+      targetRef: `manual_note:${Date.now()}`,
+      url: "#/briefing",
+      dedupeKey: `manual_note:${title}:${Math.floor(Date.now() / 5_000)}`,
+      metadata: { actor: "user" },
+    });
+    emitActivityEvent(runtime.events, rec);
+    res.status(201).json({ ok: true, entry: rec.entry });
+  });
+
+  app.post("/api/activities/scan", async (req, res) => {
     try {
-      const result = await runtime.scanActivitiesNow();
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const extraWatchedDirs = Array.isArray(body.extraWatchedDirs)
+        ? body.extraWatchedDirs.map(String).filter(Boolean)
+        : undefined;
+      const result = await runtime.scanActivitiesNow(extraWatchedDirs ? { extraWatchedDirs } : undefined);
       res.json({ ok: true, ...result });
     } catch (err) {
       fail(res, 500, "scan_failed", err instanceof Error ? err.message : String(err));

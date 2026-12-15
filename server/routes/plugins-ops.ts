@@ -117,6 +117,19 @@ export function registerPluginOpsRoutes(
     }
     const source: Source = store.addSource({ name, type, config: config as Source["config"] });
     if (plugin.source.observe !== "push") runtime.wake([source.id]);
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: `插件订阅 · ${plugin.name}`,
+        title: `创建「${plugin.name}」数据源《${source.name}》`,
+        summary: `类型：${source.type}`,
+        targetRef: `source:${source.id}`,
+        url: "#/plugins",
+        dedupeKey: `plugin_source_add:${source.id}`,
+        metadata: { actor: "user", pluginId: plugin.id, sourceId: source.id, sourceType: source.type },
+      }),
+    );
     res.json({
       ok: true,
       source,
@@ -190,6 +203,18 @@ export function registerPluginOpsRoutes(
       const autoCommit = req.body?.autoCommit !== false;
       const result = await EvolutionService.forStore(store).approve(req.params.id, { autoCommit });
       if (!result.ok) return fail(res, 400, "approve_failed", result.error ?? "合入失败");
+      emitActivityEvent(
+        runtime.events,
+        recordActivity(store, {
+          kind: "plugin",
+          source: "自进化引擎",
+          title: `批准并合入自进化提案（${req.params.id}）`,
+          targetRef: `evo_proposal:${req.params.id}`,
+          url: "#/evolution",
+          dedupeKey: `evo_approve:${req.params.id}`,
+          metadata: { actor: "user", proposalId: req.params.id },
+        }),
+      );
       runtime.events.emit("evolution_updated", { engine: "external", proposalId: req.params.id });
       res.json({ ...result, ok: true, commits: store.listEvolutionCommits() });
     } catch (error) {
@@ -285,6 +310,19 @@ export function registerPluginOpsRoutes(
   app.post("/api/evolution/personal/proposals/:id/approve", async (req, res) => {
     const result = await personalEvolution.approveProposal(req.params.id);
     if (!result.ok) return fail(res, 400, "approve_failed", result.error ?? "激活失败");
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "个人技能进化",
+        title: `激活个人自进化提案《${result.proposal?.title ?? req.params.id}》`,
+        summary: result.proposal?.summary?.slice(0, 140),
+        targetRef: `personal_evo:${req.params.id}`,
+        url: "#/evolution",
+        dedupeKey: `personal_evo_approve:${req.params.id}`,
+        metadata: { actor: "user", proposalId: req.params.id },
+      }),
+    );
     res.json({
       ok: true,
       proposal: result.proposal,
@@ -324,6 +362,20 @@ export function registerPluginOpsRoutes(
       enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : true,
       origin: "manual",
     });
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "自定义技能",
+        title: `新建自定义技能「${skill.name}」`,
+        summary: skill.summary.slice(0, 140),
+        targetRef: `skill:${skill.id}`,
+        url: "#/evolution",
+        dedupeKey: `skill_create:${skill.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", skillId: skill.id },
+      }),
+    );
     res.json({ ok: true, skill, skills: store.listCustomSkills() });
   });
 
@@ -341,11 +393,38 @@ export function registerPluginOpsRoutes(
       enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : existing.enabled,
       origin: existing.origin,
     });
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "自定义技能",
+        title: `编辑自定义技能「${skill.name}」`,
+        summary: skill.summary.slice(0, 140),
+        targetRef: `skill:${skill.id}`,
+        url: "#/evolution",
+        dedupeKey: `skill_edit:${skill.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", skillId: skill.id, enabled: skill.enabled },
+      }),
+    );
     res.json({ ok: true, skill, skills: store.listCustomSkills() });
   });
 
   app.delete("/api/evolution/personal/skills/:id", (req, res) => {
+    const existing = store.getCustomSkill(req.params.id);
     if (!store.deleteCustomSkill(req.params.id)) return fail(res, 404, "not_found", "技能不存在");
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "自定义技能",
+        title: `删除自定义技能「${existing?.name ?? req.params.id}」`,
+        targetRef: `skill:${req.params.id}`,
+        url: "#/evolution",
+        dedupeKey: `skill_delete:${req.params.id}:${Math.floor(Date.now() / 5_000)}`,
+        metadata: { actor: "user", skillId: req.params.id },
+      }),
+    );
     res.json({ ok: true, skills: store.listCustomSkills() });
   });
 
@@ -361,6 +440,20 @@ export function registerPluginOpsRoutes(
       guidance,
       enabled: typeof req.body?.enabled === "boolean" ? req.body.enabled : true,
     });
+    emitActivityEvent(
+      runtime.events,
+      recordActivity(store, {
+        kind: "plugin",
+        source: "容错经验手册",
+        title: `新建容错手册「${playbook.title}」`,
+        summary: guidance.replace(/\s+/g, " ").slice(0, 140),
+        targetRef: `playbook:${playbook.id}`,
+        url: "#/evolution",
+        dedupeKey: `playbook_create:${playbook.id}`,
+        coalesceWindowMs: 15 * 60_000,
+        metadata: { actor: "user", playbookId: playbook.id },
+      }),
+    );
     res.json({ ok: true, playbook, playbooks: store.listPlaybooks() });
   });
 

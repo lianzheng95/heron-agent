@@ -14,7 +14,7 @@ import {
   type MemoryStatus,
   type RecalledMemory,
 } from "../memory-rsi.js";
-import { recordActivity } from "../activity-journal.js";
+import { recordActivity, type RecordActivityResult } from "../activity-journal.js";
 import {
   PROFILE_DIMENSIONS,
   appendProfileEntry,
@@ -47,10 +47,11 @@ export interface MemoryRouteDeps {
   store: Store;
   fail: (res: express.Response, status: number, code: string, error: string) => void;
   intParam: (raw: unknown, fallback: number, min: number, max: number) => number;
+  onActivity?: (result: RecordActivityResult) => void;
 }
 
 /** Register profile memory (`USER.md`), revisions, provenance journal, and 4-layer Memory RSI routes. */
-export function registerMemoryRoutes(app: express.Router, { store, fail, intParam }: MemoryRouteDeps): void {
+export function registerMemoryRoutes(app: express.Router, { store, fail, intParam, onActivity }: MemoryRouteDeps): void {
   app.get("/api/memory", (_req, res) => {
     const raw = readProfile(store);
     res.json({
@@ -75,7 +76,7 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
-      recordActivity(store, {
+      const act = recordActivity(store, {
         kind: "memory",
         source: "用户画像",
         title: `新增画像条目（${dimension}）`,
@@ -86,6 +87,7 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
         coalesceWindowMs: 20 * 60_000,
         metadata: { actor: "user", dimension },
       });
+      onActivity?.(act);
       res.json({ ok: true, raw, entries: parseProfileEntries(raw) });
     } catch (error) {
       fail(res, 400, "memory_append_failed", error instanceof Error ? error.message : String(error));
@@ -106,6 +108,19 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
+      onActivity?.(
+        recordActivity(store, {
+          kind: "memory",
+          source: "用户画像",
+          title: `修改画像条目（${dimension}）`,
+          summary: text.replace(/\s+/g, " ").slice(0, 140),
+          targetRef: "profile:USER.md",
+          url: "#/settings",
+          dedupeKey: "profile_edit:USER.md",
+          coalesceWindowMs: 20 * 60_000,
+          metadata: { actor: "user", dimension, action: "update_entry" },
+        }),
+      );
       res.json({ ok: true, raw, entries: after });
     } catch (error) {
       fail(res, 400, "memory_update_failed", error instanceof Error ? error.message : String(error));
@@ -125,6 +140,19 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
+      onActivity?.(
+        recordActivity(store, {
+          kind: "memory",
+          source: "用户画像",
+          title: `删除画像条目（${dimension}）`,
+          summary: `当前剩余 ${after.length} 条长期画像记录。`,
+          targetRef: "profile:USER.md",
+          url: "#/settings",
+          dedupeKey: "profile_edit:USER.md",
+          coalesceWindowMs: 20 * 60_000,
+          metadata: { actor: "user", dimension, action: "delete_entry" },
+        }),
+      );
       res.json({ ok: true, raw, entries: after });
     } catch (error) {
       fail(res, 400, "memory_delete_failed", error instanceof Error ? error.message : String(error));
@@ -155,6 +183,18 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
+      onActivity?.(
+        recordActivity(store, {
+          kind: "memory",
+          source: "用户画像",
+          title: `回滚用户画像历史版本（${req.params.name}）`,
+          summary: `已恢复画像修订版本 ${req.params.name}（共 ${after.length} 条记录）。`,
+          targetRef: "profile:USER.md",
+          url: "#/settings",
+          dedupeKey: `profile_restore:${req.params.name}:${Math.floor(Date.now() / 10_000)}`,
+          metadata: { actor: "user", revision: req.params.name },
+        }),
+      );
       res.json({ ok: true, raw, entries: after });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -174,7 +214,7 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
       } catch {
         // keep USER.md write authoritative
       }
-      recordActivity(store, {
+      const act = recordActivity(store, {
         kind: "memory",
         source: "用户画像",
         title: "编辑并保存长期用户画像（USER.md）",
@@ -185,6 +225,7 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
         coalesceWindowMs: 20 * 60_000,
         metadata: { actor: "user", entryCount: after.length },
       });
+      onActivity?.(act);
       res.json({ ok: true, entries: after });
     } catch (error) {
       fail(res, 400, "memory_write_failed", error instanceof Error ? error.message : String(error));
@@ -234,6 +275,19 @@ export function registerMemoryRoutes(app: express.Router, { store, fail, intPara
         pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
         contradicts: typeof body.contradicts === "boolean" ? body.contradicts : undefined,
       });
+      onActivity?.(
+        recordActivity(store, {
+          kind: "memory",
+          source: "四层记忆库",
+          title: `手动录入长期记忆（${body.layer || "episodic"}）`,
+          summary: content.replace(/\s+/g, " ").slice(0, 140),
+          targetRef: "memory_rsi",
+          url: "#/settings",
+          dedupeKey: `memory_rsi:${Math.floor(Date.now() / 5_000)}`,
+          coalesceWindowMs: 15 * 60_000,
+          metadata: { actor: "user", layer: body.layer || "episodic" },
+        }),
+      );
       res.json({ ok: true, ...result, stats: memoryRsiStats(store) });
     } catch (error) {
       fail(res, 400, "memory_rsi_record_failed", error instanceof Error ? error.message : String(error));

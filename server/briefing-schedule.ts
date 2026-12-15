@@ -158,6 +158,7 @@ export async function runDueBriefings(
   store: Store,
   now: Date = new Date(),
   settings?: AppSettings,
+  beforeGenerate?: () => Promise<void>,
 ): Promise<BriefingRunResult> {
   const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
   const day = localDayKey(safeNow);
@@ -170,6 +171,12 @@ export async function runDueBriefings(
     daily: disabledStep(),
     weekly: disabledStep(),
   };
+  let scanned = false;
+  const ensureScannedOnce = async () => {
+    if (scanned || !beforeGenerate) return;
+    scanned = true;
+    await beforeGenerate().catch(() => undefined);
+  };
 
   // ------------------------------------------------------------- daily digest
   if (schedule.dailyEnabled) {
@@ -181,6 +188,7 @@ export async function runDueBriefings(
         if (lastKey === day) {
           result.daily = { due: true, pushed: false, reason: "already_pushed" };
         } else {
+          await ensureScannedOnce();
           const yesterday = previousLocalDay(safeNow);
           const pushed = pushDigestEvent(store, safeNow, yesterday);
           store.db.setMeta(BRIEFING_META_KEYS.lastDailyKey, day);
@@ -210,6 +218,7 @@ export async function runDueBriefings(
         if (lastKey === week) {
           result.weekly = { due: true, pushed: false, reason: "already_pushed" };
         } else {
+          await ensureScannedOnce();
           const pushed = pushWeeklyEvent(store, safeNow);
           store.db.setMeta(BRIEFING_META_KEYS.lastWeeklyKey, week);
           result.weekly = {

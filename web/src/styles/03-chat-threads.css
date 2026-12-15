@@ -773,12 +773,13 @@
 .composer-stats {
   pointer-events: auto;
   width: min(820px, 100%);
-  margin: 0 auto 6px;
+  margin: 7px auto 0;
+  padding: 0 8px;
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 11.5px;
   font-family: var(--mono);
 }
 

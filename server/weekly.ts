@@ -13,8 +13,10 @@ import {
   buildComparisonLine,
   buildSections,
   completionPercent,
+  formatActivityDiffSummary,
   oneSentence,
   selectHighlights,
+  summarizeActivityDiffRollup,
   type HighlightInput,
   type ReportAppendixEntry,
   type ReportComparison,
@@ -146,6 +148,7 @@ export function sourceLabel(type: string, name: string): string {
   if (type === "v2ex") return "V2EX";
   if (type === "todoist") return "Todoist";
   if (type === "finance_fx") return "汇率行情";
+  if (type === "ashare") return "A股量化";
   if (type === "amap") return "高德地图";
   if (type === "imap_mail") return "IMAP 邮箱";
   if (type === "dingtalk_app") return "钉钉";
@@ -647,10 +650,14 @@ export function buildWeeklyReport(
     if (activityBreakdown.length > 0) {
       lines.push(`分类分布：${activityBreakdown.map((item) => `${item.label} ${item.count}`).join(" · ")}`, "");
     }
+    const diffRollup = summarizeActivityDiffRollup(activities);
+    if (diffRollup) {
+      lines.push(diffRollup, "");
+    }
     for (const activity of shownActivities) {
       lines.push(
         `- \`${localDay(activity.occurredAt)}\` [${activityKindLabel(activity.kind)} · ${activity.source}] **${activity.title}**${
-          activity.summary ? ` — ${oneSentence(activity.summary, 60)}` : ""
+          activity.summary ? ` — ${formatActivityDiffSummary(activity.summary, 165)}` : ""
         }`,
       );
     }

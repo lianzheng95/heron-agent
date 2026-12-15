@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.5-0f766e?style=flat-square" alt="v1.0.5" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.6-0f766e?style=flat-square" alt="v1.0.6" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## What is Heron
 
-**Current version v1.0.5** (v1.0.0 was the first stable release).
+**Current version v1.0.6** (v1.0.0 was the first stable release).
 
 Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
@@ -46,15 +46,15 @@ Heron is an always-on personal AI agent that runs on your own computer. It watch
 - **Multi-model routing, per-node binding & forks**: configure one API key per provider to unlock all of its models; configure distinct **default orchestrator** and **default worker** models, switch models per session or message node, and fork any conversation from any message.
 - **Provenance**: every task, result, briefing and memory carries source tags and can be traced back in the UI.
 
-### Sources and tools (59 plugins · 219 tools)
+### Sources and tools (60 plugins · 228 tools)
 
 | Category | Coverage |
 |---|---|
 | Messaging & mail | IMAP mailboxes (163/QQ/Gmail/Outlook…), Feishu, DingTalk, WeCom, Telegram, Slack, webhooks |
 | Knowledge & productivity | Obsidian, Notion, Yuque, Todoist, TickTick, Linear, Readwise, Raindrop, CalDAV |
 | Engineering & ops | GitHub, GitLab, npm/PyPI advisories, uptime & TLS checks, Sentry, Jira, Hacker News, V2EX |
-| Research & life | arXiv, Hugging Face, PubMed, YouTube, Reddit, podcasts, RSS, Amap, weather, FX, bills, health |
-| Life subscriptions | 12306, flights/hotels, Meituan, Dianping, Taobao, JD, BOSS Zhipin, Maimai; APIs where available, official hand-off otherwise |
+| Finance, research & life | **A-share real-time market stream & multi-factor quant watch** (keyless dual-provider quotes/K-lines, buy/sell/position-sizing signal alerts, strictly read-only — never executes trades), FX & crypto, arXiv, Hugging Face, PubMed, YouTube, Reddit, podcasts, RSS, Amap, weather, bills, health |
+| Flash-sale & recruiting | **Taobao / JD flagship flash-sale restock watch & safe auto-add-to-cart alerts** (never submits orders or pays), **BOSS Zhipin / Maimai resume-prerequisite 5-D job matching** (PDF/Word/Markdown resume upload), 12306, flights/hotels, Meituan, Dianping |
 
 Plugins can be enabled, disabled and connection-tested in the app, or written by yourself — see [plugins](docs/plugins.md).
 
@@ -76,9 +76,9 @@ A built-in office suite engineered for full Feishu / Lark Docs, Sheets and Slide
 ### Memory and briefings
 
 - **4-layer Memory RSI**: working context → episodic memory → semantic memory → core profile, with dedupe, corrections and forgetting-curve weights.
-- **Internal app activity perception**: user actions across Online Docs/Sheets/Slides, Workbenches, Automations, Bookmarks, Profile and Plugins are recorded with 30-minute rolling session coalescing (excluding automated agent tool calls) and surfaced to chat, background workers (`list_activities`) and Memory RSI.
-- **Editable profile**: `memory/USER.md` is your own file — inspect, edit or roll back at any time.
-- **Daily / weekly briefings** summarise monitor output, internal app footprints and spend with category filters, one-click in-app deep links and Markdown export.
+- **Full-system activity capture & zero-Feishu local file diff perception**: captures all user operations inside Heron (Office suite, Workbenches, Automations, Chat turns, Bookmarks, Profile, Plugins) and perceives external local files (`.pptx`, `.docx`, `.xlsx`, `.pdf`, code & Markdown across Desktop, Documents, OS Recent `.lnk` shortcuts and bound workspaces — even without Feishu connected), producing **`git diff`-style structural change summaries** (slide count/title deltas, sheet/formula changes, `+N / -M` line stats and Git commit rollups) coalesced over 30-minute rolling sessions.
+- **Editable profile & resume**: `memory/USER.md` and `memory/RESUME.md` live locally — inspect, edit or roll back at any time.
+- **Daily / weekly briefings** summarise monitor output, full-system footprints with diff badges and spend with category filters, one-click in-app deep links and Markdown export.
 
 ### Desktop pet
 
@@ -177,15 +177,16 @@ npm run check:secrets   # scan git-tracked files for secrets
 
 | Document | Contents |
 |---|---|
+| [v1.0.6 release notes](docs/releases/v1.0.6.md) | 4 flagship always-on capabilities (A-share quant watch, flash-sale safe auto-cart, resume-first BOSS/Maimai matching, zero-Feishu local PPT/file diff perception) & default tips |
 | [v1.0.5 release notes](docs/releases/v1.0.5.md) | Full Feishu-parity Office Suite upgrade & internal app activity perception for briefings |
 | [v1.0.4 release notes](docs/releases/v1.0.4.md) | 48px title bar & shell rework, onboarding, task/chat UX, single-column settings & dual model routing |
 | [v1.0.3 release notes](docs/releases/v1.0.3.md) | Transparent colour icon, workspace picker rework |
 | [v1.0.2 release notes](docs/releases/v1.0.2.md) | Icon, faster updates, shell/visual polish, model fix |
 | [v1.0.1 release notes](docs/releases/v1.0.1.md) | UX fixes, briefing rebuild and pet animations 50/50 |
 | [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
-| [Changelog](docs/CHANGELOG.md) | 1.0.5 – 1.0.0 and historical changes |
+| [Changelog](docs/CHANGELOG.md) | 1.0.6 – 1.0.0 and historical changes |
 | [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
-| [Sources](docs/sources.md) | 59 plugins and 219 tools |
+| [Sources](docs/sources.md) | 60 plugins and 228 tools |
 | [Plugin SDK](docs/plugins.md) | Writing your own plugin |
 | [Workbenches](docs/workbench.md) | 34 scenarios, skills and artifacts |
 | [Office suite](docs/office-suite/ARCHITECTURE.md) | Docs / sheets / slides architecture and API |

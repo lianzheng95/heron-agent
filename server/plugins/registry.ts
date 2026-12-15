@@ -19,6 +19,7 @@ import { dingtalkAppPlugin } from "./builtin/dingtalk-app.js";
 import { evolutionPlugin } from "./builtin/evolution.js";
 import { feishuPlugin } from "./builtin/feishu.js";
 import { financeFxPlugin } from "./builtin/finance-fx.js";
+import { asharePlugin } from "./builtin/ashare.js";
 import { githubPlugin } from "./builtin/github.js";
 import { gitlabPlugin } from "./builtin/gitlab.js";
 import { hackernewsPlugin } from "./builtin/hackernews.js";
@@ -82,6 +83,7 @@ export const BUILTIN_PLUGINS: PluginManifest[] = [
   v2exPlugin,
   todoistPlugin,
   financeFxPlugin,
+  asharePlugin,
   amapPlugin,
   imapMailPlugin,
   ticktickPlugin,

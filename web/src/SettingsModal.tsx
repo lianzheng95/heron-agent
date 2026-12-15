@@ -89,20 +89,13 @@ export function SettingsModal({
   const allConnections = bootstrap.settings.apiConnections ?? [];
 
   /**
-   * Configured provider APIs: one entry per provider where an API Key is saved.
-   * One provider API supports multiple models without sub-classification here.
+   * Configured API connections: every added connection with an active credential
+   * renders as its own row (empty list when the user has not added any yet).
    */
-  const configuredConnections = useMemo(() => {
-    const seen = new Set<string>();
-    const list: ApiConnectionView[] = [];
-    for (const conn of allConnections) {
-      if (!conn.hasKey) continue;
-      if (seen.has(conn.provider)) continue;
-      seen.add(conn.provider);
-      list.push(conn);
-    }
-    return list;
-  }, [allConnections]);
+  const configuredConnections = useMemo(
+    () => allConnections.filter((conn) => conn.hasKey),
+    [allConnections],
+  );
 
   const hasVideoApiKey = useMemo(
     () =>
@@ -249,17 +242,15 @@ export function SettingsModal({
   const [customLabel, setCustomLabel] = useState("");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [connApiKey, setConnApiKey] = useState("");
+  const [showConnKey, setShowConnKey] = useState(false);
   const [connBusy, setConnBusy] = useState<string | null>(null);
   const [connError, setConnError] = useState("");
 
   const isAddingNewCustom = connProvider === CUSTOM_NEW_PROVIDER_VALUE;
   const connProviderInfo = providers.find((item) => item.id === connProvider);
-  const existingForSelectedProvider = useMemo(
-    () =>
-      connEditId
-        ? allConnections.find((item) => item.id === connEditId)
-        : allConnections.find((item) => item.provider === connProvider),
-    [allConnections, connEditId, connProvider],
+  const editingConnection = useMemo(
+    () => (connEditId ? allConnections.find((item) => item.id === connEditId) : undefined),
+    [allConnections, connEditId],
   );
 
   const openNewConnection = (preferredProviderId?: string) => {
@@ -277,6 +268,7 @@ export function SettingsModal({
     setCustomLabel(matchedCp?.label ?? "");
     setCustomBaseUrl(matchedCp?.baseUrl ?? "");
     setConnApiKey("");
+    setShowConnKey(false);
     setConnError("");
     setConnFormOpen(true);
   };
@@ -288,6 +280,7 @@ export function SettingsModal({
     setCustomLabel(matchedCp?.label ?? "");
     setCustomBaseUrl(matchedCp?.baseUrl ?? "");
     setConnApiKey("");
+    setShowConnKey(false);
     setConnError("");
     setConnFormOpen(true);
   };
@@ -298,6 +291,7 @@ export function SettingsModal({
     setCustomLabel("");
     setCustomBaseUrl("");
     setConnApiKey("");
+    setShowConnKey(false);
     setConnError("");
   };
 
@@ -326,8 +320,9 @@ export function SettingsModal({
 
   const handleSaveConnection = async () => {
     const apiKey = connApiKey.trim();
-    if (!apiKey && !existingForSelectedProvider?.hasKey) {
-      setConnError("请输入 API Key");
+    const isEditingSameProvider = Boolean(editingConnection && editingConnection.provider === connProvider);
+    if (!apiKey && (!editingConnection?.hasKey || !isEditingSameProvider)) {
+      setConnError(editingConnection && !isEditingSameProvider ? "切换大模型提供商时请输入新的 API Key" : "请输入 API Key");
       return;
     }
 
@@ -375,33 +370,36 @@ export function SettingsModal({
         if (existingCp) {
           const updatedCp: CustomProviderConfig = {
             ...existingCp,
+            ...(customLabel.trim() ? { label: customLabel.trim() } : {}),
             baseUrl: customBaseUrl.trim(),
           };
           const nextList = customProviders.map((cp) => (cp.id === updatedCp.id ? updatedCp : cp));
           await saveSettings({ customProviders: nextList });
           setCustomProviders(nextList);
+          providerDisplayLabel = updatedCp.label;
         }
       } else if (!connProviderInfo) {
-        setConnError("请选择服务商");
+        setConnError("请选择大模型提供商");
         setConnBusy(null);
         return;
       }
 
-      const targetExisting =
-        (connEditId ? allConnections.find((item) => item.id === connEditId) : undefined) ??
-        allConnections.find((item) => item.provider === targetProviderId);
+      const nextModel =
+        editingConnection && editingConnection.provider === targetProviderId
+          ? editingConnection.model || defaultModelForProvider
+          : defaultModelForProvider;
 
       await saveApiConnection({
-        ...(targetExisting ? { id: targetExisting.id } : {}),
+        ...(editingConnection ? { id: editingConnection.id } : {}),
         name: providerDisplayLabel,
         provider: targetProviderId,
-        model: targetExisting?.model || defaultModelForProvider,
+        model: nextModel,
         ...(apiKey ? { apiKey } : {}),
         makeActive: configuredConnections.length === 0,
       });
       closeConnectionForm();
       refresh();
-      flash("API 连接已保存");
+      flash(editingConnection ? "API 连接已更新" : "已添加 API 连接");
     } catch (err) {
       setConnError(err instanceof Error ? err.message : "保存 API 连接失败");
     } finally {
@@ -410,14 +408,11 @@ export function SettingsModal({
   };
 
   const handleDeleteConnection = async (conn: ApiConnectionView) => {
-    if (!window.confirm(`确定删除「${conn.providerLabel}」API 连接吗？`)) return;
+    if (!window.confirm(`确定删除「${conn.providerLabel}」这条 API 连接吗？`)) return;
     setConnBusy(`delete:${conn.id}`);
     setConnError("");
     try {
-      const sameProvider = allConnections.filter((item) => item.provider === conn.provider);
-      for (const item of sameProvider) {
-        await deleteApiConnection(item.id);
-      }
+      await deleteApiConnection(conn.id);
       if (connEditId === conn.id) closeConnectionForm();
       refresh();
       flash(`已删除「${conn.providerLabel}」API 连接`);
@@ -430,6 +425,10 @@ export function SettingsModal({
 
   // ==================== Section 3: 模型路由（默认编排模型 / 默认执行模型）
   const modelRouteOptions = useMemo(() => {
+    const providerCounts = new Map<string, number>();
+    for (const conn of configuredConnections) {
+      providerCounts.set(conn.provider, (providerCounts.get(conn.provider) ?? 0) + 1);
+    }
     const opts: Array<{
       spec: string;
       connId: string;
@@ -441,6 +440,11 @@ export function SettingsModal({
     for (const conn of configuredConnections) {
       const pInfo = providers.find((p) => p.id === conn.provider);
       const models = pInfo?.models?.length ? pInfo.models : [conn.model];
+      const hasMultipleSameProvider = (providerCounts.get(conn.provider) ?? 0) > 1;
+      const prefix =
+        hasMultipleSameProvider && conn.maskedKey
+          ? `${conn.providerLabel} (${conn.maskedKey})`
+          : conn.providerLabel;
       for (const modelId of models) {
         opts.push({
           spec: `${conn.id}::${modelId}`,
@@ -448,7 +452,7 @@ export function SettingsModal({
           provider: conn.provider,
           providerLabel: conn.providerLabel,
           model: modelId,
-          label: `${conn.providerLabel} · ${modelId}`,
+          label: `${prefix} · ${modelId}`,
         });
       }
     }
@@ -806,148 +810,262 @@ export function SettingsModal({
           </section>
 
           {/* 2. 第二部分：API 连接 */}
-          <section className="ucfg-section" id="connections">
+          <section className="ucfg-section" id="connections" data-testid="settings-api-connections">
             <h2 className="ucfg-section-title">API 连接</h2>
 
             {connError && <div className="api-conn-error">{connError}</div>}
 
-            {configuredConnections.length === 0 ? (
-              <div className="auto-config-row">
-                <span className="auto-config-label">已配置连接</span>
-                <div className="auto-config-value auto-config-readonly">尚未添加任何 API 连接</div>
-              </div>
-            ) : (
-              configuredConnections.map((conn) => (
-                <div key={conn.id} className="auto-config-row ucfg-conn-item">
-                  <span className="auto-config-label">{conn.providerLabel}</span>
-                  <div className="auto-config-value ucfg-inline-actions">
-                    <button
-                      type="button"
-                      className="secondary-btn small"
-                      disabled={connBusy !== null}
-                      onClick={() => openEditConnection(conn)}
-                    >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      className="text-btn danger"
-                      disabled={connBusy !== null}
-                      onClick={() => void handleDeleteConnection(conn)}
-                    >
-                      删除
-                    </button>
-                  </div>
+            {(configuredConnections.length > 0 || (connFormOpen && !connEditId)) && (
+              <div className="ucfg-conn-table" data-testid="api-conn-list">
+                <div className="ucfg-conn-thead" aria-hidden="true">
+                  <span>大模型提供商</span>
+                  <span>API Key</span>
+                  <span className="ucfg-conn-col-actions">操作</span>
                 </div>
-              ))
+
+                {configuredConnections.map((conn) => {
+                  const isEditingRow = connFormOpen && connEditId === conn.id;
+                  if (isEditingRow) {
+                    const keepExistingPlaceholder =
+                      conn.provider === connProvider && conn.maskedKey
+                        ? `当前：${conn.maskedKey}（输入新 Key 替换，留空保持不变）`
+                        : "请输入新的 API Key";
+                    return (
+                      <div
+                        key={conn.id}
+                        className="ucfg-conn-row is-editing"
+                        data-testid={`api-conn-row-${conn.id}`}
+                      >
+                        <div className="ucfg-conn-edit-main">
+                          <div className="ucfg-conn-edit-cell">
+                            <select
+                              id="ucfg-conn-provider"
+                              aria-label="大模型提供商"
+                              className="auto-clean-input"
+                              value={connProvider}
+                              onChange={(e) => handleConnectionProviderChange(e.target.value)}
+                            >
+                              {providers.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.label}
+                                </option>
+                              ))}
+                              <option value={CUSTOM_NEW_PROVIDER_VALUE}>＋ 新增自定义 OpenAI 兼容服务商…</option>
+                            </select>
+                          </div>
+
+                          <div className="ucfg-conn-edit-cell ucfg-conn-key-input-wrap">
+                            <input
+                              id="ucfg-conn-key"
+                              aria-label="API Key"
+                              type={showConnKey ? "text" : "password"}
+                              className="auto-clean-input"
+                              value={connApiKey}
+                              autoComplete="off"
+                              onChange={(e) => setConnApiKey(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") void handleSaveConnection();
+                                if (e.key === "Escape") closeConnectionForm();
+                              }}
+                              placeholder={keepExistingPlaceholder}
+                            />
+                            <button
+                              type="button"
+                              className="text-btn ucfg-key-eye"
+                              onClick={() => setShowConnKey((v) => !v)}
+                              tabIndex={-1}
+                            >
+                              {showConnKey ? "隐藏" : "显示"}
+                            </button>
+                          </div>
+
+                          <div className="ucfg-conn-ops">
+                            <button
+                              type="button"
+                              className="primary-btn small"
+                              data-testid="api-conn-save-btn"
+                              disabled={connBusy !== null}
+                              onClick={() => void handleSaveConnection()}
+                            >
+                              {connBusy === "form" ? "保存中…" : "保存"}
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-btn small"
+                              disabled={connBusy === "form"}
+                              onClick={closeConnectionForm}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+
+                        {(isAddingNewCustom || connProviderInfo?.isCustom) && (
+                          <div className="ucfg-conn-custom-extra">
+                            {isAddingNewCustom && (
+                              <input
+                                id="ucfg-custom-label"
+                                className="auto-clean-input"
+                                value={customLabel}
+                                onChange={(e) => setCustomLabel(e.target.value)}
+                                placeholder="服务商名称（如：硅基流动 / OpenRouter）"
+                              />
+                            )}
+                            <input
+                              id="ucfg-custom-url"
+                              className="auto-clean-input"
+                              value={customBaseUrl}
+                              onChange={(e) => setCustomBaseUrl(e.target.value)}
+                              placeholder="接口地址 Base URL（如 https://api.example.com/v1）"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={conn.id}
+                      className="ucfg-conn-row"
+                      data-testid="api-conn-row"
+                      data-conn-id={conn.id}
+                    >
+                      <div className="ucfg-conn-provider-cell" data-testid="api-conn-provider">
+                        <span className="ucfg-conn-provider-name">{conn.providerLabel}</span>
+                      </div>
+                      <div className="ucfg-conn-key-cell">
+                        <code className="ucfg-conn-masked-key" data-testid="api-conn-masked-key">
+                          {conn.maskedKey || "****"}
+                        </code>
+                      </div>
+                      <div className="ucfg-conn-ops">
+                        <button
+                          type="button"
+                          className="secondary-btn small"
+                          data-testid="api-conn-edit-btn"
+                          disabled={connBusy !== null}
+                          onClick={() => openEditConnection(conn)}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="text-btn danger"
+                          data-testid="api-conn-delete-btn"
+                          disabled={connBusy !== null}
+                          onClick={() => void handleDeleteConnection(conn)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {connFormOpen && !connEditId && (
+                  <div className="ucfg-conn-row is-editing is-new" data-testid="api-conn-new-row">
+                    <div className="ucfg-conn-edit-main">
+                      <div className="ucfg-conn-edit-cell">
+                        <select
+                          id="ucfg-conn-provider"
+                          aria-label="大模型提供商"
+                          className="auto-clean-input"
+                          value={connProvider}
+                          onChange={(e) => handleConnectionProviderChange(e.target.value)}
+                        >
+                          {providers.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_NEW_PROVIDER_VALUE}>＋ 新增自定义 OpenAI 兼容服务商…</option>
+                        </select>
+                      </div>
+
+                      <div className="ucfg-conn-edit-cell ucfg-conn-key-input-wrap">
+                        <input
+                          id="ucfg-conn-key"
+                          aria-label="API Key"
+                          type={showConnKey ? "text" : "password"}
+                          className="auto-clean-input"
+                          value={connApiKey}
+                          autoFocus
+                          autoComplete="off"
+                          onChange={(e) => setConnApiKey(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleSaveConnection();
+                            if (e.key === "Escape") closeConnectionForm();
+                          }}
+                          placeholder="输入 API Key"
+                        />
+                        <button
+                          type="button"
+                          className="text-btn ucfg-key-eye"
+                          onClick={() => setShowConnKey((v) => !v)}
+                          tabIndex={-1}
+                        >
+                          {showConnKey ? "隐藏" : "显示"}
+                        </button>
+                      </div>
+
+                      <div className="ucfg-conn-ops">
+                        <button
+                          type="button"
+                          className="primary-btn small"
+                          data-testid="api-conn-save-btn"
+                          disabled={connBusy !== null}
+                          onClick={() => void handleSaveConnection()}
+                        >
+                          {connBusy === "form" ? "保存中…" : "保存"}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-btn small"
+                          disabled={connBusy === "form"}
+                          onClick={closeConnectionForm}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+
+                    {(isAddingNewCustom || connProviderInfo?.isCustom) && (
+                      <div className="ucfg-conn-custom-extra">
+                        {isAddingNewCustom && (
+                          <input
+                            id="ucfg-custom-label"
+                            className="auto-clean-input"
+                            value={customLabel}
+                            onChange={(e) => setCustomLabel(e.target.value)}
+                            placeholder="服务商名称（如：硅基流动 / OpenRouter）"
+                          />
+                        )}
+                        <input
+                          id="ucfg-custom-url"
+                          className="auto-clean-input"
+                          value={customBaseUrl}
+                          onChange={(e) => setCustomBaseUrl(e.target.value)}
+                          placeholder="接口地址 Base URL（如 https://api.example.com/v1）"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
-            {!connFormOpen ? (
+            {!(connFormOpen && !connEditId) && (
               <div className="ucfg-section-actions">
                 <button
                   type="button"
                   className="secondary-btn small"
+                  data-testid="api-conn-add-btn"
                   disabled={connBusy !== null}
                   onClick={() => openNewConnection()}
                 >
                   ＋ 添加 API 连接
                 </button>
-              </div>
-            ) : (
-              <div className="ucfg-conn-editor">
-                <div className="auto-config-row">
-                  <label className="auto-config-label" htmlFor="ucfg-conn-provider">
-                    服务商
-                  </label>
-                  <div className="auto-config-value">
-                    <select
-                      id="ucfg-conn-provider"
-                      className="auto-clean-input"
-                      value={connProvider}
-                      disabled={Boolean(connEditId)}
-                      onChange={(e) => handleConnectionProviderChange(e.target.value)}
-                    >
-                      {providers.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                        </option>
-                      ))}
-                      {!connEditId && (
-                        <option value={CUSTOM_NEW_PROVIDER_VALUE}>＋ 新增自定义 OpenAI 兼容服务商…</option>
-                      )}
-                    </select>
-                  </div>
-                </div>
-
-                {isAddingNewCustom && (
-                  <div className="auto-config-row">
-                    <label className="auto-config-label" htmlFor="ucfg-custom-label">
-                      服务商名称
-                    </label>
-                    <div className="auto-config-value">
-                      <input
-                        id="ucfg-custom-label"
-                        className="auto-clean-input"
-                        value={customLabel}
-                        onChange={(e) => setCustomLabel(e.target.value)}
-                        placeholder="例如：硅基流动 / OpenRouter"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {(isAddingNewCustom || connProviderInfo?.isCustom) && (
-                  <div className="auto-config-row">
-                    <label className="auto-config-label" htmlFor="ucfg-custom-url">
-                      接口地址
-                    </label>
-                    <div className="auto-config-value">
-                      <input
-                        id="ucfg-custom-url"
-                        className="auto-clean-input"
-                        value={customBaseUrl}
-                        onChange={(e) => setCustomBaseUrl(e.target.value)}
-                        placeholder="https://api.example.com/v1"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="auto-config-row">
-                  <label className="auto-config-label" htmlFor="ucfg-conn-key">
-                    API Key
-                  </label>
-                  <div className="auto-config-value">
-                    <input
-                      id="ucfg-conn-key"
-                      type="password"
-                      className="auto-clean-input"
-                      value={connApiKey}
-                      autoComplete="off"
-                      onChange={(e) => setConnApiKey(e.target.value)}
-                      placeholder={existingForSelectedProvider?.hasKey ? "输入新 API Key 更新密钥" : "输入 API Key"}
-                    />
-                  </div>
-                </div>
-
-                <div className="ucfg-section-actions">
-                  <button
-                    type="button"
-                    className="primary-btn small"
-                    disabled={connBusy !== null}
-                    onClick={() => void handleSaveConnection()}
-                  >
-                    {connBusy === "form" ? "保存中…" : "保存连接"}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-btn small"
-                    disabled={connBusy === "form"}
-                    onClick={closeConnectionForm}
-                  >
-                    取消
-                  </button>
-                </div>
               </div>
             )}
           </section>

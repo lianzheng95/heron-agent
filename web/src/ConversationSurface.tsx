@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { uploadWorkspaceFile } from "./api";
 import { HeronGlyph } from "./HeronGlyph";
 import { Markdown } from "./Markdown";
 import { ProfileProbeCard, ProfileProbeResolved } from "./ProfileProbeCard";
@@ -263,8 +264,11 @@ export function ConversationSurface({
   const [forkingMessageId, setForkingMessageId] = useState("");
   const [pendingConnectionId, setPendingConnectionId] = useState("");
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const stickToBottomRef = useRef(true);
   const apiSwitcherRef = useRef<HTMLDivElement>(null);
   const apiTriggerRef = useRef<HTMLButtonElement>(null);
@@ -371,6 +375,36 @@ export function ConversationSurface({
     setInput(externalDraft.text);
     window.setTimeout(() => inputRef.current?.focus(), 20);
   }, [externalDraft?.nonce]);
+
+  const handleFilePicked = async (file: File) => {
+    if (uploadingFile) return;
+    setUploadingFile(true);
+    setUploadNotice("");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+      const uploaded = await uploadWorkspaceFile({
+        filename: file.name,
+        base64,
+        workspaceDir: workspaceDir || defaultWorkspace || undefined,
+      });
+      const tag = uploaded.resumeParsed
+        ? `我已上传简历文件「${uploaded.filename}」（已解析画像：${uploaded.resumeHeadline}），请基于这份简历继续匹配并开启盯岗。`
+        : `我已上传文件「${uploaded.filename}」到当前工作区，请用 read_file 读取「${uploaded.relativePath}」并继续。`;
+      setInput((prev) => (prev.trim() ? `${prev.trim()}\n${tag}` : tag));
+      setUploadNotice(uploaded.resumeParsed ? `✓ 已解析简历：${uploaded.filename}` : `✓ 已上传：${uploaded.filename}`);
+      window.setTimeout(() => inputRef.current?.focus(), 20);
+    } catch (err) {
+      setUploadNotice(err instanceof Error ? `上传失败：${err.message}` : "上传失败");
+    } finally {
+      setUploadingFile(false);
+    }
+  };
 
   const handleScroll = () => {
     const list = listRef.current;
@@ -643,28 +677,6 @@ export function ConversationSurface({
       )}
 
       <div className={`composer-wrap ${isEmpty ? "is-home" : ""}`}>
-        {!isEmpty && stats.turns > 0 && (
-          <div className="composer-stats" aria-label="对话统计">
-            <span>第 {stats.turns} 轮</span>
-            <span className="stat-sep" aria-hidden>·</span>
-            <span>工具 {stats.toolCalls} 次</span>
-            {stats.tokens > 0 && (
-              <>
-                <span className="stat-sep" aria-hidden>·</span>
-                <span title={`输入 ${stats.inputTokens} / 输出 ${stats.outputTokens}`}>
-                  {formatTokens(stats.tokens)} tokens
-                </span>
-              </>
-            )}
-            {stats.costUsd > 0 && (
-              <>
-                <span className="stat-sep" aria-hidden>·</span>
-                <span>≈${stats.costUsd.toFixed(4)}</span>
-              </>
-            )}
-          </div>
-        )}
-
         {beforeComposerSlot}
 
         {(selectedRefs.length > 0 || activeSkills.length > 0) && (
@@ -750,6 +762,7 @@ export function ConversationSurface({
             <button
               type="button"
               className="composer-suggest"
+              data-testid="composer-suggest"
               title="按 Tab 接受这条建议"
               onClick={() => {
                 setInput(suggestion);
@@ -809,6 +822,35 @@ export function ConversationSurface({
           />
           <div className="composer-tool-line">
             <div className="composer-tool-left">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.md,.markdown,.txt,.csv,.tsv,.json"
+                style={{ display: "none" }}
+                data-testid="composer-upload-input"
+                onChange={(event) => {
+                  const picked = event.target.files?.[0];
+                  event.currentTarget.value = "";
+                  if (picked) void handleFilePicked(picked);
+                }}
+              />
+              <button
+                type="button"
+                className="ghost-btn small"
+                data-testid="composer-upload-btn"
+                disabled={streaming || uploadingFile}
+                title="上传简历或本地文档（支持 PDF / Word .docx / Markdown / TXT / CSV / JSON）"
+                aria-label="上传简历或本地文档"
+                onClick={() => fileInputRef.current?.click()}
+                style={{ padding: "2px 8px", fontSize: 12 }}
+              >
+                {uploadingFile ? "上传中…" : "📎 上传文件/简历"}
+              </button>
+              {uploadNotice && (
+                <span className="view-muted" data-testid="composer-upload-notice" style={{ fontSize: 11.5 }}>
+                  {uploadNotice}
+                </span>
+              )}
               {composerFooterLeft}
               {input.length > 2000 && <span className="composer-count">{input.length}/32000</span>}
             </div>
@@ -919,6 +961,20 @@ export function ConversationSurface({
             </div>
           </div>
         </div>
+
+        {!isEmpty && stats.turns > 0 && (
+          <div className="composer-stats" data-testid="composer-stats" aria-label="对话统计">
+            <span>第 {stats.turns} 轮</span>
+            <span className="stat-sep" aria-hidden>·</span>
+            <span title="本会话工具调用总次数">调用 {stats.toolCalls} 次</span>
+            <span className="stat-sep" aria-hidden>·</span>
+            <span title={`输入 ${stats.inputTokens} / 输出 ${stats.outputTokens}`}>
+              {formatTokens(stats.tokens)} tokens
+            </span>
+            <span className="stat-sep" aria-hidden>·</span>
+            <span>≈${stats.costUsd.toFixed(4)}</span>
+          </div>
+        )}
 
         {afterComposerSlot}
       </div>

@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.5-0f766e?style=flat-square" alt="v1.0.5" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.6-0f766e?style=flat-square" alt="v1.0.6" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## Heron 是什么
 
-**当前版本 v1.0.5**（v1.0.0 是第一个正式发布版本）。
+**当前版本 v1.0.6**（v1.0.0 是第一个正式发布版本）。
 
 Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，替你盯着信息源、执行任务、写日报周报，并在长期相处中记住你。
 
@@ -46,15 +46,15 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 - **多模型路由、按节点绑定与 Fork**：按服务商配置 API Key 即可解锁该服务商旗下全部模型；支持区分配置**默认编排模型**与**默认执行模型**，并在会话内按会话/消息节点独立切换模型；任意消息位置可 Fork 成新分支并继承该节点模型。
 - **全链路溯源**：对话 → 任务 → 收件箱 → 处理结果 → 日报/周报 → 收藏，全程带来源标签，界面一键回溯。
 
-### 信息源与工具（59 个插件 · 219 个工具）
+### 信息源与工具（60 个插件 · 228 个工具）
 
 | 分类 | 覆盖 |
 |---|---|
 | 通讯与邮件 | IMAP 邮箱（163/QQ/Gmail/Outlook 等）、飞书、钉钉、企业微信、Telegram、Slack、Webhook |
 | 知识与效率 | Obsidian、Notion、语雀、Todoist、滴答清单、Linear、Readwise、Raindrop、CalDAV |
 | 研发与运维 | GitHub、GitLab、npm/PyPI 漏洞、站点与证书巡检、Sentry、Jira、Hacker News、V2EX |
-| 学术与生活 | arXiv、Hugging Face、PubMed、YouTube、Reddit、播客、RSS、高德、天气、汇率、账单、健康 |
-| 生活订阅 | 12306、机票酒店、美团、大众点评、淘宝、京东、BOSS 直聘、脉脉；能接 API 的走 API，其余明确走官方接力 |
+| 金融、学术与生活 | **A 股实时行情与多因子量化盯盘**（免 Key 双源报价/前复权 K 线、技术因子评分与买卖价/仓位提醒，严禁代客下单）、汇率与加密行情、arXiv、Hugging Face、PubMed、YouTube、Reddit、播客、RSS、高德、天气、账单、健康 |
+| 抢购与招聘常驻 | **淘宝/京东旗舰店抢购盯货与自动加购提醒**（有货自动加购并推送系统通知，严禁自动结算付款）、**BOSS 直聘/脉脉简历前置交互与五维岗位匹配**（支持上传 PDF/Word/Markdown 简历）、12306、机票酒店、美团、大众点评 |
 
 插件可在界面内一键启停与连接测试，也可按 [插件文档](docs/plugins.md) 自己写。
 
@@ -76,9 +76,9 @@ Heron 是一个跑在你电脑里的常驻个人 AI Agent：它会一直在，�
 ### 记忆与简报
 
 - **4 层 Memory RSI**：工作上下文 → 情景记忆 → 语义记忆 → 核心画像，自动去重合并、纠错覆写、按遗忘曲线调整权重。
-- **内部应用全链路操作感知**：用户在在线文档/表格/演示、专业工作台、监控/定时任务、收藏与画像中的主动操作均被自动记录并按 30 分钟会话智能合并，供主对话、`list_activities` 工具与后台任务实时感知。
-- **核心画像可编辑**：`memory/USER.md` 就是你的档案，随时查看、修改、回滚。
-- **日报 / 周报**：自动沉淀每天、每周的监控产出、内部应用创作足迹与花费，支持分类筛选、应用内一键深链回跳与导出 Markdown。
+- **全场景操作抓取与无飞书本机文件 Diff 感知**：不仅自动捕获 Heron 内部应用全部用户操作（在线办公、工作台、监控/定时任务、对话指令、收藏、画像与插件），还能在未接入飞书时自动感知本机外部（桌面、文档、系统最近打开 `.lnk` 及绑定工作区）新建或修改的 `.pptx / .docx / .xlsx / .pdf` 与代码文档，生成**类 `git diff` 结构化变更摘要**（如幻灯片页数与标题增删、单元格/公式增量、`+N / -M` 行及 Git 提交统计），按 30 分钟滚动会话合并后供主对话、`list_activities` 工具与后台任务实时感知。
+- **核心画像与简历可编辑**：`memory/USER.md` 与 `memory/RESUME.md` 均保存在本地，随时查看、修改、回滚。
+- **日报 / 周报**：自动沉淀每天、每周的监控产出、全系统操作与文件 Diff 汇总及花费，支持分类筛选、变更胶囊展示、应用内一键深链回跳与导出 Markdown。
 
 ### 桌宠
 
@@ -178,15 +178,16 @@ npm run check:secrets   # 扫描被 git 跟踪的文件里是否有密钥
 
 | 文档 | 内容 |
 |---|---|
+| [v1.0.6 发布说明](docs/releases/v1.0.6.md) | 四大常驻旗舰场景（A股量化盯盘、旗舰店自动加购抢购、BOSS/脉脉简历匹配、无飞书本地文件与 PPT 类 git diff 感知）与默认推荐 Tips |
 | [v1.0.5 发布说明](docs/releases/v1.0.5.md) | 办公套件全面对标飞书升级（文档/表格/演示）与内部应用操作全链路感知、简报深链闭环 |
 | [v1.0.4 发布说明](docs/releases/v1.0.4.md) | 48px 标题栏与框架重做、新人引导、任务与会话重排、单列用户配置与双层模型路由 |
 | [v1.0.3 发布说明](docs/releases/v1.0.3.md) | 透明彩色图标、工作区选择器重做 |
 | [v1.0.2 发布说明](docs/releases/v1.0.2.md) | 图标、更新提速、侧栏与视觉、模型修正 |
 | [v1.0.1 发布说明](docs/releases/v1.0.1.md) | 体验修复、日报周报重做与桌宠动画 50/50 |
 | [v1.0.0 发布说明](docs/releases/v1.0.0.md) | 首个正式版本、安装包与校验 |
-| [更新日志](docs/CHANGELOG.md) | 1.0.5 ～ 1.0.0 与历史版本变更 |
+| [更新日志](docs/CHANGELOG.md) | 1.0.6 ～ 1.0.0 与历史版本变更 |
 | [架构设计](docs/architecture.md) | 控制面 / 任务面、数据流 |
-| [插件与信息源](docs/sources.md) | 59 个插件、219 个工具清单 |
+| [插件与信息源](docs/sources.md) | 60 个插件、228 个工具清单 |
 | [插件开发](docs/plugins.md) | 自定义插件 SDK |
 | [工作台](docs/workbench.md) | 34 个场景、技能与产物 |
 | [办公套件](docs/office-suite/ARCHITECTURE.md) | 文档 / 表格 / 演示架构与 API |

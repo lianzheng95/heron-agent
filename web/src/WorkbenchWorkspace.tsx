@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { addRssSource, applyTemplate, getChatMessages, streamChat } from "./api";
 import { ConversationSurface } from "./ConversationSurface";
+import { nextTurnSuggestion } from "./ChatPanel";
 import { Markdown } from "./Markdown";
 import {
   createWorkbench,
@@ -884,6 +885,7 @@ function WorkbenchChat({
         streaming={streaming}
         loading={loading}
         sessionId={sessionId}
+        suggestion={nextTurnSuggestion(messages, 0, streaming)}
         placeholder={`向「${workbench.name}」描述你要完成的专业交付物…`}
         workspaceDir={workbench.workspaceDir || defaultWorkspace}
         defaultWorkspace={defaultWorkspace}

@@ -27,19 +27,309 @@ export const SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "/help", description: "查看全部快捷指令" },
 ];
 
-export function nextTurnSuggestion(messages: ChatMessage[], monitorCount: number): string {
-  const userTurns = messages.filter((message) => message.role === "user").length;
-  if (userTurns < 1) return "";
-  const last = [...messages].reverse().find((message) => message.role === "assistant");
-  const tools = last?.tools?.map((tool) => tool.name) ?? [];
-  let text = "继续，说说下一步怎么做";
-  if (tools.includes("create_monitor")) text = "看看这个自动化任务最近处理了哪些内容";
-  else if (tools.includes("list_monitors")) text = "暂停暂时不需要的那个任务";
-  else if (tools.includes("list_tasks") || tools.includes("get_task")) text = "把最近跳过的原因再解释一下";
-  else if (tools.includes("list_inbox")) text = "把没匹配上的内容分派一下";
-  else if (tools.includes("update_profile")) text = "看看画像里现在有哪些偏好";
-  else if (monitorCount === 0) text = "帮我创建一个持续盯盘或定时执行的自动化任务";
-  return text.replace(/\s+/g, " ").slice(0, 50);
+const IGNORED_QUOTED_ENTITIES = new Set([
+  "RESUME.md",
+  "USER.md",
+  "PROGRESS.md",
+  "create_monitor",
+  "schedule_task",
+  "read_file",
+  "write_file",
+  "list_files",
+  "list_activities",
+  "daily_digest",
+  "weekly_report",
+  "核心结论",
+  "执行摘要",
+  "下一步",
+  "注意事项",
+  "总结",
+  "建议",
+]);
+
+function extractQuotedEntities(text: string): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const pattern = /《([^》\n]{2,24})》|「([^」\n]{2,24})」|“([^”\n]{2,24})”/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const raw = (match[1] || match[2] || match[3] || "").replace(/[`*_#]/g, "").trim();
+    if (!raw || raw.length < 2 || raw.length > 22) continue;
+    if (IGNORED_QUOTED_ENTITIES.has(raw)) continue;
+    if (/^(?:📎|📡|⏱|▶|📊|💻)/.test(raw)) continue;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    results.push(raw);
+  }
+  return results;
+}
+
+function extractStockEntity(text: string): string | null {
+  const namedWithCode = /([\u4e00-\u9fa5A-Za-z]{2,8})\s*[（(]((?:sh|sz|bj)?\d{6})[)）]/i.exec(text);
+  if (namedWithCode?.[1]) return namedWithCode[1].trim();
+  const known =
+    /(贵州茅台|宁德时代|比亚迪|招商银行|五粮液|中国平安|紫金矿业|寒武纪|中际旭创|东方财富|美的集团|长江电力|恒瑞医药|迈瑞医疗|立讯精密|海康威视|中信证券|工商银行|科大讯飞|北方华创)/.exec(
+      text,
+    );
+  if (known?.[1]) return known[1];
+  const bareCode = /\b((?:sh|sz|bj)\d{6})\b/i.exec(text);
+  if (bareCode?.[1]) return bareCode[1].toLowerCase();
+  return null;
+}
+
+function extractFileEntity(text: string, tools: ChatMessage["tools"] = []): string | null {
+  for (const tool of tools) {
+    if ((tool.name === "read_file" || tool.name === "write_file") && tool.input) {
+      const m = /"path"\s*:\s*"([^"]+)"/.exec(tool.input);
+      if (m?.[1]) {
+        const base = basenameOfPath(m[1]);
+        if (base) return base;
+      }
+    }
+  }
+  const fileMatch =
+    /([\w\u4e00-\u9fa5.-]+\.(?:pptx|docx|xlsx|pdf|md|tsx|ts|jsx|js|py|go|rs|java|sql|json|csv|yaml|yml))/i.exec(
+      text,
+    );
+  return fileMatch?.[1] ?? null;
+}
+
+function extractClosingOfferOrQuestion(assistantText: string): string | null {
+  const lines = assistantText
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[`*_>#]/g, "").trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  const tail = lines.slice(-2).join(" ");
+
+  const normalizeOffer = (raw: string): string | null => {
+    let clause = raw.split(/还是|或者/)[0]?.trim() ?? "";
+    clause = clause
+      .replace(/^(?:继续)?(?:帮你|替你|为你|给你)/, "帮我")
+      .replace(/(?:吗|呢|吧|么)+$/, "")
+      .replace(/^[，,、：\s]+|[，,、：\s]+$/g, "")
+      .trim();
+    if (clause.length < 5 || clause.length > 38) return null;
+    if (!/^(?:帮我|把|将|顺便|继续|生成|导出|保存|开启|整理|补充|创建|展开|提供)/.test(clause)) {
+      clause = `帮我${clause}`;
+    }
+    return clause;
+  };
+
+  const offerQuestion =
+    /(?:需要我|要不要我|是否需要我|需不需要我|要不要顺便|需要顺便)([^？?\n。！!]{5,44})[？?]/.exec(tail);
+  if (offerQuestion?.[1]) {
+    const built = normalizeOffer(offerQuestion[1]);
+    if (built) return built;
+  }
+
+  const nextStepOffer =
+    /(?:如果你需要|如有需要|接下来我可以|下一步我可以)[，,\s]*(?:我可以)?([^。？?\n；;!！]{6,40})/.exec(tail);
+  if (nextStepOffer?.[1]) {
+    const built = normalizeOffer(nextStepOffer[1]);
+    if (built) return built;
+  }
+
+  return null;
+}
+
+function extractCoreTopic(userText: string, assistantText: string): string {
+  const quotedFromUser = extractQuotedEntities(userText)[0];
+  if (quotedFromUser) return quotedFromUser.slice(0, 18);
+
+  const cleanedUser = userText
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[`*_#>]/g, " ")
+    .trim();
+
+  const clauses = cleanedUser
+    .split(/[。！？!?\n；;：:]/)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 3);
+
+  const stripFiller = (clause: string): string =>
+    clause
+      .replace(
+        /^(?:你好[，,\s]*|嗨[，,\s]*|请问(?:一下)?[，,\s]*|麻烦(?:你)?[，,\s]*|请你?|帮我|能帮我|可以帮我|能不能|可不可以|我想让你|我想了解|我想知道|我想问(?:一下)?)+/,
+        "",
+      )
+      .replace(
+        /^(?:详细|简单|深入|仔细|快速|继续|再|系统地|全面)?(?:解释一下|解释|讲一下|讲讲|说一下|说说|分析一下|分析|介绍一下|介绍|看一下|看看|查一下|查询|对比一下|对比|比较一下|比较|总结一下|总结|梳理一下|梳理|写一个|写一份|写一段|生成一份|生成一个|聊聊|谈谈|评估一下|评估|设计一个|设计|优化一下|优化|排查一下|排查|实现一个|实现|用中文说说|什么是|为什么|如何|怎么|怎样)\s*/,
+        "",
+      )
+      .replace(/(?:是什么|有哪些|怎么写|怎么做|是什么原因|的常见原因|的优缺点|的区别|好不好|可以吗|行不行|对吧|呢|吗|吧|啊)+$/, "")
+      .replace(/^[，,、\s]+|[，,、\s]+$/g, "")
+      .trim();
+
+  for (const rawClause of clauses) {
+    const subClauses = rawClause.split(/[，,]/).map((s) => stripFiller(s)).filter((s) => s.length >= 2);
+    const best = subClauses.find((s) => s.length >= 3 && s.length <= 20) ?? subClauses[0];
+    if (best && best.length >= 2) {
+      return best.length > 18 ? best.slice(0, 18).trim() : best;
+    }
+  }
+
+  const headingMatch = /(?:^|\n)#{1,3}\s+([^\n#*`]{3,20})/m.exec(assistantText);
+  if (headingMatch?.[1]) {
+    const h = headingMatch[1].trim();
+    if (!IGNORED_QUOTED_ENTITIES.has(h)) return h;
+  }
+
+  return "";
+}
+
+/**
+ * Generates a context-aware next-input suggestion strictly anchored to the
+ * active session's conversation history (recent user intent, assistant reply,
+ * closing questions/offers, domain entities, and executed tools).
+ */
+export function nextTurnSuggestion(
+  messages: ChatMessage[],
+  _monitorCount = 0,
+  streaming = false,
+): string {
+  if (streaming) return "";
+  const visible = messages.filter((m) => m.role !== "system" && m.text.trim().length > 0);
+  const userMessages = visible.filter((m) => m.role === "user");
+  if (userMessages.length < 1) return "";
+
+  const lastMessage = visible[visible.length - 1];
+  // Do not show a stale suggestion while waiting for the assistant's reply to the latest user turn.
+  if (!lastMessage || lastMessage.role !== "assistant") return "";
+
+  const lastUser = userMessages[userMessages.length - 1]!;
+  const lastAssistant = lastMessage;
+  const tools = lastAssistant.tools ?? [];
+  const toolNames = new Set(tools.map((tool) => tool.name));
+  const turnCorpus = `${lastUser.text}\n${lastAssistant.text}`;
+  const turnParity = userMessages.length % 2;
+
+  let text = "";
+
+  // 1. Recruiting / Resume prerequisite & job matching
+  if (
+    /(?:尚未录入.*简历|还没有.*简历|先提供.*简历|上传.*简历|粘贴.*简历)/.test(lastAssistant.text) &&
+    !toolNames.has("resume_save")
+  ) {
+    text = "我期望在一线城市看相关岗位，下面直接粘贴我的简历：";
+  } else if (
+    toolNames.has("resume_save") ||
+    toolNames.has("boss_resume_match") ||
+    toolNames.has("maimai_resume_match") ||
+    toolNames.has("jobs_resume_match") ||
+    /(?:BOSS直聘|脉脉|五维匹配|打招呼话术|简历画像)/i.test(turnCorpus)
+  ) {
+    text =
+      turnParity === 1
+        ? "针对匹配度最高的那条岗位，结合我的项目亮点再细化一版打招呼话术"
+        : "按更聚焦的目标城市与薪资区间重新筛选一轮高匹配岗位";
+  }
+  // 2. A-share real-time market stream & quantitative analysis
+  else if (
+    toolNames.has("ashare_quant_analyze") ||
+    toolNames.has("ashare_screen") ||
+    toolNames.has("ashare_quote") ||
+    /(?:A股|沪深300|前复权|量化盯盘|持仓比例|止损卖出)/i.test(turnCorpus)
+  ) {
+    const stock = extractStockEntity(turnCorpus);
+    if (stock && stock !== "沪深300") {
+      text =
+        turnParity === 1
+          ? `细看${stock}的60分钟K线支撑阻力位与分批买入/止损价`
+          : `对比${stock}与同板块龙头的量比、MACD及相对沪深300强弱`;
+    } else {
+      text = "挑出当前量化评分最高的一只标的，拆解60分钟K线买点与仓位计划";
+    }
+  }
+  // 3. Flash-sale / Shopping / Cart watch
+  else if (
+    toolNames.has("taobao_rush_cart") ||
+    toolNames.has("jd_rush_cart") ||
+    toolNames.has("taobao_search") ||
+    toolNames.has("jd_search") ||
+    /(?:抢购|官方旗舰店|荔枝冰酒|加入购物车|补货盯盘)/i.test(turnCorpus)
+  ) {
+    const product = /荔枝冰酒/.test(turnCorpus)
+      ? "荔枝冰酒"
+      : extractQuotedEntities(turnCorpus)[0] || "目标商品";
+    text = /(?:单品链接|productUrl|skuId|锁定精确规格)/i.test(lastAssistant.text)
+      ? `补充「${product}」的具体单品链接与规格：`
+      : `立即再巡检一次「${product}」最新库存与价格，确认自动加购状态`;
+  }
+  // 4. Daily / Weekly Briefings, Local PPT / Office diff & Activity rollups
+  else if (
+    toolNames.has("list_activities") ||
+    toolNames.has("daily_digest") ||
+    toolNames.has("weekly_report") ||
+    /(?:日报|周报|工作足迹|本地新建.*PPT|类\s*git\s*diff)/i.test(turnCorpus)
+  ) {
+    const doc = extractQuotedEntities(turnCorpus)[0] || extractFileEntity(turnCorpus, tools);
+    text = doc
+      ? `结合《${doc}》的变更明细，提炼成可直接发给团队的周报要点`
+      : "把这份工作足迹与变更汇总保存为一篇在线文档，方便继续编辑导出";
+  }
+  // 5. Explicit closing offer / actionable follow-up proposed by the assistant
+  else {
+    const closingOffer = extractClosingOfferOrQuestion(lastAssistant.text);
+    if (closingOffer) {
+      text = closingOffer;
+    }
+    // 6. Heron Online Office Suite (Docs / Sheets / Slides)
+    else if ([...toolNames].some((n) => n.startsWith("office_doc"))) {
+      const title = extractQuotedEntities(turnCorpus)[0];
+      text = title ? `继续扩写《${title}》的下一章节并补充关键细节` : "继续扩写这篇在线文档的下一章节并润色措辞";
+    } else if ([...toolNames].some((n) => n.startsWith("office_sheet"))) {
+      const title = extractQuotedEntities(turnCorpus)[0];
+      text = title ? `在《${title}》中补充汇总统计公式与关键指标解读` : "为当前在线表格补充汇总统计行与关键数据解读";
+    } else if ([...toolNames].some((n) => n.startsWith("office_slide"))) {
+      const title = extractQuotedEntities(turnCorpus)[0];
+      text = title ? `为《${title}》补充一页核心结论与行动计划幻灯片` : "给这套在线演示再补充一页关键数据对比与结论页";
+    }
+    // 7. Workspace files, coding, debugging & architecture
+    else {
+      const file = extractFileEntity(turnCorpus, tools);
+      const topic = extractCoreTopic(lastUser.text, lastAssistant.text);
+      if (toolNames.has("write_file") && file) {
+        text = `检查刚写入的 ${file} 是否有边界遗漏，并补充验证用例`;
+      } else if ((toolNames.has("read_file") || toolNames.has("list_files")) && file) {
+        text = `围绕 ${file} 的核心逻辑，梳理潜在边界问题与改进方案`;
+      } else if (/```/.test(lastAssistant.text)) {
+        text = topic
+          ? `针对上面「${topic}」的代码补充异常边界处理与单元测试`
+          : "解释这段代码在异常与边界情况下的表现，并补充测试用例";
+      } else if (toolNames.has("create_monitor") || toolNames.has("schedule_task")) {
+        const monName = extractQuotedEntities(lastAssistant.text)[0] || topic;
+        text = monName ? `调整「${monName}」的过滤标准与提醒频率` : "调整刚才创建的自动化任务的过滤条件与提醒频率";
+      } else if (toolNames.has("arxiv_search") || toolNames.has("web_search") || toolNames.has("fetch_url")) {
+        text = topic
+          ? `提炼上面关于「${topic}」最核心的3个结论与可落地做法`
+          : "提炼以上资料最核心的3个结论，并指出可落地的方向";
+      } else if (/(?:对比|区别|差异|优缺点|选型|哪个好)/.test(lastUser.text)) {
+        text = topic
+          ? `结合实际场景给出「${topic}」的对比结论与最终选型建议`
+          : "整理成一张清晰的优缺点对比表，并给出最终选型建议";
+      } else if (/(?:写一|起草|润色|改写|翻译|文案|邮件|报告|提纲)/.test(lastUser.text)) {
+        text = topic
+          ? `把上面这份「${topic}」再精简润色一版，突出核心结论`
+          : "把上面的内容再精简润色一版，让表达更干练有力";
+      } else if (/(?:^|\n)\s*(?:1\.|①|-\s+\*\*|###\s+)/m.test(lastAssistant.text)) {
+        text = topic
+          ? `深入展开上面「${topic}」里最关键的一项并给出实操例子`
+          : "挑出上面最关键的一项深入展开，并给一个具体实操例子";
+      } else if (/(?:为什么|原理|怎么|如何|机制)/.test(lastUser.text)) {
+        text = topic
+          ? `结合具体场景举个例子，演示「${topic}」实际怎么落地`
+          : "结合一个具体实际场景举个例子，说明具体该怎么落地";
+      } else {
+        text = topic
+          ? `围绕「${topic}」继续展开具体落地步骤与注意事项`
+          : "把上面的核心结论整理成一份可直接执行的分步清单";
+      }
+    }
+  }
+
+  return text.replace(/\s+/g, " ").trim().slice(0, 64);
 }
 
 export interface HomeContext {
@@ -87,10 +377,26 @@ function basenameOfPath(dir: string): string {
 }
 
 /**
- * Generates contextual starter tips tailored to the current user's profile
- * (`USER.md`), historical tasks (`monitors` / `schedules` / delivered results),
- * and historical actions (`chatSessions`, `workbenches`, `HistoryJournal`,
- * active workspace directory), with time-and-user-aware cross-domain fallbacks.
+ * Four flagship default recommended tips showcased on a fresh conversation:
+ *   1. Always-on A-share quantitative market watch (real-time stream + buy/sell/stop-loss/position %, strictly no auto-trading)
+ *   2. Always-on flash-sale sniping ("在悦荔官方旗舰店抢购一瓶荔枝冰酒" -> auto add-to-cart & notify user to pay)
+ *   3. Always-on recruiting integration (Maimai & BOSS Zhipin -> interactive resume prerequisite first, then job matching & outreach)
+ *   4. Full-system operation capture + `git diff`-style change rollup + zero-Feishu external local PPT/Office perception for Daily/Weekly Briefings
+ */
+export const DEFAULT_RECOMMENDED_TIPS: readonly [string, string, string, string] = [
+  "帮我开启 A股常驻量化盯盘：实时获取沪深行情与 K 线数据流做多因子量化分析，当认为某只股票值得买入时提醒我，告知建议买入价格、目标与止损卖出价格及持仓比例（仅盯盘提醒，不代客买卖）",
+  "在悦荔官方旗舰店抢购一瓶荔枝冰酒：作为常驻抢购任务持续紧盯放货动态，一旦上架有货自动加入购物车并立即提醒我确认付款",
+  "接入脉脉与 BOSS直聘开启常驻求职盯岗与辅助投递：请先与我交互获取我的简历，再匹配合适岗位并生成定制打招呼话术",
+  "抓取并汇总我在系统内外的全部操作（含未接入飞书时本地新建或编辑的 PPT、文档及类 git diff 变更差异），生成今日日报与周报素材",
+];
+
+/**
+ * Generates contextual starter tips on `新会话`:
+ * - Prioritizes unactivated flagship default tips (`DEFAULT_RECOMMENDED_TIPS`) so a user
+ *   always sees the 4 core capabilities out of the box (and keeps remaining ones visible
+ *   across consecutive new sessions),
+ * - Fills any remaining slots (up to 4) with personalized follow-ups from the user's
+ *   active monitors, Heron Office / local PPT activities, workbenches, and `USER.md`.
  */
 export function buildPersonalizedHomeTips(home: HomeContext): string[] {
   const tips: string[] = [];
@@ -102,38 +408,55 @@ export function buildPersonalizedHomeTips(home: HomeContext): string[] {
     tips.push(clean);
   };
 
-  // 1. User profile signals (USER.md / owner preferences)
-  const profileHints = (home.profileHints ?? [])
-    .map((item) => ({ dimension: item.dimension, text: cleanHintPhrase(item.text) }))
-    .filter((item) => item.text.length >= 3);
-  for (const item of profileHints) {
-    const snippet = item.text.length > 16 ? `${item.text.slice(0, 16)}…` : item.text;
-    if (/习惯|简洁|结论|格式|风格|语言/.test(`${item.dimension} ${item.text}`)) {
-      pushTip(`按我偏好的「${snippet}」风格，梳理今天最值得优先推进的事项`);
-    } else {
-      pushTip(`围绕我关注的「${snippet}」，筛选近期关键进展并给出行动建议`);
-    }
-    if (tips.length >= 1) break;
-  }
-
-  // 2. Historical tasks (delivered results, active monitors, paused tasks, schedules)
-  if (home.recent.length > 0) {
-    const latest = home.recent[0];
-    const targetName = latest.monitor || latest.title.slice(0, 14);
-    pushTip(`复盘「${targetName}」最近的交付结果，提炼关键变化与下一步动作`);
-  }
-
   const monitors = home.monitors ?? [];
   const schedules = home.schedules ?? [];
+  const monitorCorpus = monitors.map((m) => `${m.name} ${m.intent}`).join(" ");
+
+  const hasAshareMonitor = /(A股|沪深|股票|量化盯盘|买入价格|持仓比例)/i.test(monitorCorpus);
+  const hasRushShopMonitor = /(悦荔|荔枝冰酒|抢购|自动加入购物车)/i.test(monitorCorpus);
+  const hasRecruitingMonitor = /(BOSS|直聘|脉脉|招聘|求职|盯岗|投递简历)/i.test(monitorCorpus);
+
+  // 1. Keep unactivated flagship default recommended tips front and center
+  if (!hasAshareMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[0]);
+  if (!hasRushShopMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[1]);
+  if (!hasRecruitingMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[2]);
+
+  // Enrich Tip 4 when a local PPT or Heron Office document was recently touched, otherwise show standard Tip 4
+  const localPptOrOffice = (home.recentActivities ?? []).find(
+    (a) =>
+      /PPT|\.pptx/i.test(`${a.title} ${a.summary ?? ""}`) ||
+      a.kind === "office_slide" ||
+      a.kind === "office_doc" ||
+      a.kind === "office_sheet",
+  );
+  if (localPptOrOffice && monitors.length > 0) {
+    const quoted = /《([^》]+)》/.exec(localPptOrOffice.title)?.[1] ?? localPptOrOffice.title.slice(0, 16);
+    const shortName = quoted.length > 16 ? `${quoted.slice(0, 16)}…` : quoted;
+    pushTip(
+      `抓取并汇总我今天在系统内外的全部操作（含刚感知到的《${shortName}》与代码类 git diff 变更差异），生成结构化日报`,
+    );
+  } else {
+    pushTip(DEFAULT_RECOMMENDED_TIPS[3]);
+  }
+
+  if (tips.length >= 4) {
+    return tips.slice(0, 4);
+  }
+
+  // 2. Active monitor contextual follow-ups (fills slots once flagship monitors are already running)
   const activeMonitors = monitors.filter((m) => m.enabled);
   const pausedMonitors = monitors.filter((m) => !m.enabled);
 
   for (const monitor of activeMonitors) {
     const label = monitor.name.length > 14 ? `${monitor.name.slice(0, 14)}…` : monitor.name;
     const corpus = `${monitor.name} ${monitor.intent}`;
-    if (/旗舰店|盯货|补货|库存|下单|淘宝|京东|电商|好物/.test(corpus)) {
-      pushTip(`检查「${label}」的盯货条件，补充目标价位或同款备选渠道`);
-    } else if (/换汇|汇率|日元|美元|盯盘|行情|金价|理财|股票|基金/.test(corpus)) {
+    if (/A股|沪深|量化|股票|买入|持仓/.test(corpus)) {
+      pushTip(`立即对「${label}」观察池执行一次盘中多因子量化扫描，更新最新买卖区间与仓位建议`);
+    } else if (/旗舰店|抢购|荔枝冰酒|盯货|补货|库存|购物车|淘宝|京东/.test(corpus)) {
+      pushTip(`检查「${label}」最新库存与加购状态，或补充具体单品链接以精准锁定规格`);
+    } else if (/BOSS|直聘|脉脉|招聘|盯岗|简历/.test(corpus)) {
+      pushTip(`根据我的最新简历画像刷新「${label}」高匹配岗位，并优化打招呼话术`);
+    } else if (/换汇|汇率|日元|美元|金价|理财|基金/.test(corpus)) {
       pushTip(`结合「${label}」分析近期价格波动区间，微调触发提醒阈值`);
     } else if (/机票|酒店|假期|出行|航线|特价|旅行/.test(corpus)) {
       pushTip(`在「${label}」基础上补充备选出行日期或住宿预算条件`);
@@ -142,49 +465,35 @@ export function buildPersonalizedHomeTips(home: HomeContext): string[] {
     } else {
       pushTip(`优化「${label}」的判断标准，让后续推送更贴合我当前的需求`);
     }
-    if (tips.length >= 3) break;
+    if (tips.length >= 4) break;
   }
 
-  if (tips.length < 3 && schedules.length > 0) {
+  // 3. User profile signals & recent results / schedules / workbenches
+  if (tips.length < 4 && home.recent.length > 0) {
+    const latest = home.recent[0];
+    const targetName = latest.monitor || latest.title.slice(0, 14);
+    pushTip(`复盘「${targetName}」最近的交付结果，提炼关键变化与下一步动作`);
+  }
+
+  const profileHints = (home.profileHints ?? [])
+    .map((item) => ({ dimension: item.dimension, text: cleanHintPhrase(item.text) }))
+    .filter((item) => item.text.length >= 3);
+  for (const item of profileHints) {
+    if (tips.length >= 4) break;
+    const snippet = item.text.length > 16 ? `${item.text.slice(0, 16)}…` : item.text;
+    pushTip(`围绕我关注的「${snippet}」，筛选近期关键进展并给出行动建议`);
+  }
+
+  if (tips.length < 4 && schedules.length > 0) {
     const sched = schedules.find((s) => s.enabled) ?? schedules[0];
     const label = (sched.name || sched.instruction).slice(0, 14);
     pushTip(`预览定时任务「${label}」的输出结构，并按我的阅读习惯微调`);
   }
 
-  if (tips.length < 3 && pausedMonitors.length > 0) {
+  if (tips.length < 4 && pausedMonitors.length > 0) {
     const paused = pausedMonitors[0];
     const label = paused.name.length > 14 ? `${paused.name.slice(0, 14)}…` : paused.name;
     pushTip(`查看已暂停任务「${label}」，评估调整条件后是否重新开启`);
-  }
-
-  // 3. Historical user operations (Heron Office docs/sheets/slides, workbenches, prior conversations, workspace, journal)
-  const officeActivity = (home.recentActivities ?? []).find((a) =>
-    a.kind === "office_doc" || a.kind === "office_sheet" || a.kind === "office_slide",
-  );
-  if (tips.length < 4 && officeActivity) {
-    const quoted = /《([^》]+)》/.exec(officeActivity.title)?.[1] ?? officeActivity.title.slice(0, 16);
-    const shortName = quoted.length > 15 ? `${quoted.slice(0, 15)}…` : quoted;
-    if (officeActivity.kind === "office_doc") {
-      pushTip(`继续完善我刚编辑的在线文档《${shortName}》，审阅结构并补充行动要点`);
-    } else if (officeActivity.kind === "office_sheet") {
-      pushTip(`分析我最近更新的在线表格《${shortName}》，提炼关键指标与异常变化`);
-    } else {
-      pushTip(`围绕我刚编辑的在线演示《${shortName}》，润色各页核心观点与演讲备注`);
-    }
-  }
-
-  const priorUserChats = (home.chatSessions ?? []).filter(
-    (s) =>
-      !s.automationId &&
-      s.title &&
-      s.title !== "新会话" &&
-      s.title !== "新对话" &&
-      s.title !== "默认对话" &&
-      !s.title.startsWith("桌宠"),
-  );
-  if (tips.length < 4 && priorUserChats.length > 0) {
-    const lastTopic = priorUserChats[0].title.slice(0, 15);
-    pushTip(`接着上次「${lastTopic}」的讨论，继续推进未完成的细节`);
   }
 
   if (tips.length < 4 && (home.workbenches ?? []).length > 0) {
@@ -193,42 +502,13 @@ export function buildPersonalizedHomeTips(home: HomeContext): string[] {
   }
 
   const wsBase = basenameOfPath(home.workspace || "");
-  const defaultBase = basenameOfPath(home.defaultWorkspace || "");
-  if (tips.length < 4 && wsBase && wsBase !== "workspace" && wsBase !== defaultBase) {
-    pushTip(`梳理当前工作目录「${wsBase}」中的文件结构与待处理事项`);
-  }
-
-  if (tips.length < 4 && (home.recentActivities ?? []).length >= 2) {
-    pushTip("结合我今天在 Heron 应用与工作区的操作记录，整理一份今日工作进展摘要");
-  }
-
-  const recentActs = (home.recentActivities ?? []).map((a) => `${a.kind} ${a.title}`).join(" ");
-  if (tips.length < 4 && /evolution|技能|skill/i.test(recentActs)) {
-    pushTip("查看我最近沉淀的个人技能与长期记忆，合并冗余偏好");
-  }
-
-  // 4. Scenario & user-differentiated cross-domain fallbacks (time of day + user hash)
-  const hour = new Date().getHours();
-  const timeScenarioTip =
-    hour < 11
-      ? "制定今日重点待办，并设置今天需要替我紧盯的事项"
-      : hour < 18
-        ? "帮我盯一件商品补货、汇率好价或出行特价，达标立刻提醒我"
-        : "汇总今天值得留意的重点动态，顺便安排明早的定时简报";
-
-  const crossDomainPool = [
-    timeScenarioTip,
-    "帮我盯淘宝或京东某款商品补货与降价，到好价时第一时间通知我",
-    "持续盯美元、日元等目标汇率区间，出现合适换汇点位时提醒我",
-    "关注近期意向航线机票与酒店价格回落，有特价余票时告诉我",
-    "每天固定时间替我汇总关注领域的重要动态，浓缩成一页简报",
-    "聊聊我的工作方向与日常偏好，让我把你的习惯记进长期记忆",
-    wsBase ? `查看本地工作目录「${wsBase}」里有哪些文件，帮我做个结构梳理` : "梳理当前本地工作区中的文件与近期任务进展",
+  const fallbackPool = [
+    ...DEFAULT_RECOMMENDED_TIPS,
+    wsBase ? `查看本地工作目录「${wsBase}」里有哪些文件，帮我做个变更与结构梳理` : "梳理当前本地工作区中的文件与近期任务进展",
   ];
-
-  const offset = hashSeed(`${home.user}:${home.ownerName ?? ""}:${monitors.length}:${schedules.length}`) % crossDomainPool.length;
-  for (let i = 0; i < crossDomainPool.length && tips.length < 4; i += 1) {
-    pushTip(crossDomainPool[(offset + i) % crossDomainPool.length]);
+  const offset = hashSeed(`${home.user}:${home.ownerName ?? ""}:${monitors.length}:${schedules.length}`) % fallbackPool.length;
+  for (let i = 0; i < fallbackPool.length && tips.length < 4; i += 1) {
+    pushTip(fallbackPool[(offset + i) % fallbackPool.length]);
   }
 
   return tips.slice(0, 4);
@@ -471,11 +751,12 @@ export function ChatPanel({
               <h1 className="home-wordmark">我能为你做些什么？</h1>
             </div>
 
-            <div className="home-starters" aria-label="个性化推荐提示">
-              {personalizedTips.map((starter) => (
+            <div className="home-starters" aria-label="个性化推荐提示" data-testid="home-starters">
+              {personalizedTips.map((starter, idx) => (
                 <button
                   type="button"
                   key={starter}
+                  data-testid={`home-starter-${idx}`}
                   className="home-starter"
                   onClick={() => onSend(starter)}
                   disabled={streaming}

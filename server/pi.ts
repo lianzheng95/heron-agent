@@ -191,6 +191,8 @@ export interface ChatToolContext {
   getTask(id: string): Task | undefined;
   /** Resolve the active user's API key per provider without relying on global process.env. */
   apiKeyFor?(provider: string): string | undefined;
+  /** Check whether the user has provided a resume before launching a recruiting monitor (boss / maimai / jobs_feed). */
+  checkRecruitingResume?(): { ready: boolean; headline?: string; missingReason?: string };
   /** Per-session / per-turn model override so concurrent sessions can use different API connections. */
   modelOverride?: { provider: string; model: string };
   ollamaBaseUrl?: string;
@@ -522,8 +524,14 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "- 长期盯一个新内容来源用 create_monitor；按固定时间重复执行用 schedule_task；一次性后台深加工用 create_task（完成后结果卡片会自动回插到本对话）。",
     "- 信息源支持完整增删改查：list_sources、add_source、update_source、remove_source。",
     "- 用户贴链接或问网页内容时用 fetch_url；查最新论文或资讯用 arxiv_search / web_search。",
-    "- 用户操作当前工作区文件时，先 list_files 再 read_file，生成报告或代码落盘用 write_file。",
+    "- 用户操作当前工作区文件时，先 list_files 再 read_file（支持直接提取 .pdf / .docx / .md / 代码文本），生成报告或代码落盘用 write_file。",
     "- 用户问真实成本、运行明细用 usage_report。",
+    "",
+    "四大常驻高频场景执行规程（命中时严格执行）：",
+    "1. 【A股常驻量化盯盘】：先调用 ashare_quant_analyze 或 ashare_screen 拉取沪深实时盘口与前复权日 K 线多因子指标（均线趋势、MACD、RSI、KDJ、布林带、ATR、委比量比、相对沪深300强弱）给出首轮实盘扫描结论，同时用 create_monitor（传 sources: [{ type: 'ashare', name: 'A股核心标的量化盯盘', config: { symbols: '...', minBuyScore: 68 } }] 与 tools: ['ashare_quote', 'ashare_quant_analyze', 'ashare_screen']）开启常驻盯盘。合规铁律：严禁代客执行或承诺任何股票买卖下单；凡给出值得买入提醒，必须明确列出建议买入价格区间、目标止盈与 ATR 止损卖出价格及建议持仓比例。",
+    "2. 【旗舰店常驻抢购任务（如“在悦荔官方旗舰店抢购一瓶荔枝冰酒”）】：调用 create_monitor 创建 mode='rush' 的常驻抢购盯盘（可同时配置 taobao 与 jd 双源：config 含 mode: 'rush', shopName: '悦荔官方旗舰店', keyword: '荔枝冰酒', quantity: 1, autoAddToCart: true，tools 含 taobao_rush_cart / jd_rush_cart），并调用 taobao_rush_cart 或 jd_rush_cart 执行首次巡检。履约铁律：严格做到“发现现货自动安全加入购物车（或生成一键加购直达链接）后立即提醒用户本人确认付款”，绝不自动提交订单或触碰任何支付扣款；若用户尚未提供具体单品 productUrl / skuId，顺带提示用户可随时补充单品链接以锁定精确规格。",
+    "3. 【脉脉 / BOSS直聘常驻求职盯岗与投递辅助】：强制前置条件——必须先调用 resume_status 检查是否已存有用户的简历档案！若尚未录入简历，本轮严禁调用 create_monitor，必须先与用户交互索要简历（引导用户直接粘贴简历文本，或点击输入框下方「📎 上传文件/简历」上传 PDF/Word/Markdown 简历，并确认意向城市与薪资）；待用户提供简历后，先调用 resume_save（或 read_file + resume_save）解析入库，再调用 boss_resume_match / maimai_resume_match 输出首批高匹配岗位与定制打招呼话术，最后调用 create_monitor 创建 boss + maimai 常驻盯岗任务。",
+    "4. 【全场景操作抓取、本地文件/新建 PPT 感知与类 git diff 日报/周报】：调用 list_activities 与 daily_digest / weekly_report，将用户在 Heron 内部应用（在线文档/表格/演示、专业工作台、任务、记忆、插件、对话）的操作、工作区文本与代码的类 git diff（+新增/-删除行数与变更章节），以及未接入飞书时在本机桌面/文档/最近使用中新建或修改的本地 PPT（页数变化与新增页面标题）和 Office 文档完整汇总进日报或周报。",
     "",
     "记忆（只记长期稳定的五类）：",
     "- 身份与场景、长期目标与项目、关注领域与信息源、输出偏好、边界与约束。用 update_profile 写入对应维度。",
@@ -852,7 +860,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           source: {
             type: "object",
             description:
-              "Create the source on the fly instead of asking the user to configure one first. Supports any built-in plugin source type (arXiv, RSS, GitHub, Hacker News, Amap, Finance FX, Weather, V2EX, Todoist, IMAP, etc.).",
+              "Create one source on the fly instead of asking the user to configure one first. Supports any built-in plugin source type (ashare, taobao, jd, boss, maimai, arXiv, RSS, GitHub, Hacker News, Amap, Finance FX, Weather, V2EX, Todoist, IMAP, etc.).",
             properties: {
               type: {
                 type: "string",
@@ -863,11 +871,28 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
               url: { type: "string", description: "Feed, ICS, or target URL" },
               config: {
                 type: "object",
-                description: "Plugin-specific source fields (e.g. { repo: 'owner/name' } for github, { base: 'USD', quote: 'CNY', belowThreshold: 7.15 } for finance_fx, { origin, destination } for amap)",
+                description: "Plugin-specific source fields (e.g. { symbols: '600519,300750' } for ashare, { keyword: '荔枝冰酒', shopName: '悦荔官方旗舰店', mode: 'rush' } for taobao/jd, { keyword: 'AI产品经理', city: '北京', mode: 'smart' } for boss/maimai)",
               },
             },
             required: ["type"],
             additionalProperties: false,
+          },
+          sources: {
+            type: "array",
+            description:
+              "Optional list of inline sources to create and attach together to this single monitor (e.g. Taobao + JD for cross-platform flash-sale sniping, or BOSS直聘 + 脉脉 for cross-platform job matching).",
+            items: {
+              type: "object",
+              properties: {
+                type: { type: "string", enum: pluginSourceTypes() },
+                name: { type: "string" },
+                query: { type: "string" },
+                url: { type: "string" },
+                config: { type: "object" },
+              },
+              required: ["type"],
+              additionalProperties: false,
+            },
           },
           volume: {
             type: "object",
@@ -928,12 +953,37 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         }
 
         let sourceIds: string[] = Array.isArray(params.sourceIds) ? params.sourceIds.map(String) : [];
+        const inlineSpecs: Array<Record<string, unknown>> = [
+          ...(params.source && typeof params.source === "object" ? [params.source as Record<string, unknown>] : []),
+          ...(Array.isArray(params.sources)
+            ? (params.sources as unknown[]).filter(
+                (s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && !Array.isArray(s)),
+              )
+            : []),
+        ];
+
+        const RECRUITING_SOURCE_TYPES = new Set(["boss", "maimai", "jobs_feed"]);
+        const touchesRecruiting =
+          inlineSpecs.some((spec) => RECRUITING_SOURCE_TYPES.has(String(spec.type ?? ""))) ||
+          sourceIds.some((id) => {
+            const existing = ctx.getState().sources.find((s) => s.id === id);
+            return existing ? RECRUITING_SOURCE_TYPES.has(existing.type) : false;
+          });
+        if (touchesRecruiting && ctx.checkRecruitingResume) {
+          const resumeCheck = ctx.checkRecruitingResume();
+          if (!resumeCheck.ready) {
+            return textResult(
+              `【需先与用户交互获取简历】${resumeCheck.missingReason ?? "尚未录入用户的求职简历。"}\n` +
+                `暂未创建盯岗任务：请先礼貌地向用户索取简历（可直接粘贴简历文字/核心经历，或点击对话输入框左下角 📎 按钮上传 PDF / Word / Markdown 简历文件），并确认目标城市与期望薪资；收到后先调用 resume_save 保存简历，再调用 create_monitor 启动 BOSS直聘 / 脉脉常驻匹配盯岗。`,
+              true,
+            );
+          }
+        }
 
         // Sources are an implementation detail: when the user names a feed or a
         // query, create the connection here instead of sending them to a
         // separate "add source" step.
-        if (params.source) {
-          const spec = params.source as Record<string, unknown>;
+        for (const spec of inlineSpecs) {
           const type = String(spec.type ?? "");
           const connector = connectorById(type);
           if (!connector) return textResult(`不支持的来源类型：${type || "(空)"}`, true);

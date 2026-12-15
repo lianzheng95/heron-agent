@@ -29,6 +29,139 @@ export interface MonitorTemplate {
 /** Curated starting points: "one click, it starts watching" — strictly on-demand, zero background polling until activated. */
 export const TEMPLATES: MonitorTemplate[] = [
   {
+    id: "ashare-quant-watch",
+    title: "A股核心行情常驻量化盯盘",
+    description:
+      "实时拉取沪深 A股行情流与前复权日 K 线，结合均线、MACD、RSI、KDJ、布林带、ATR 与盘口委比量比计算多因子评分，出现值得买入的信号时提醒买入价格、止盈/止损卖出价格与建议持仓比例（仅提醒不代客买卖）。",
+    tags: ["A股盯盘", "量化多因子", "买卖点与仓位"],
+    intent:
+      "作为常驻 A股量化盯盘任务，持续获取沪深标的实时盘口数据流与前复权日 K 线做多因子量化分析（MA5/10/20/60 趋势、MACD 动能、RSI/KDJ 摆动、布林带突破/回踩、ATR 波动率、量比委比及相对沪深300强弱）；当认为某只股票值得买入时提醒我，明确给出建议买入价格区间、两档目标卖出价、ATR 动态止损卖出价及建议持仓比例。严格遵守边界：仅提供量化信号分析与提醒，绝不代客执行任何股票买卖。",
+    source: {
+      type: "ashare",
+      name: "A股核心标的实时量化数据流",
+      config: {
+        symbols: "600519,300750,601318,002594,600036,000333",
+        minBuyScore: 68,
+        includeWatchSetup: true,
+      },
+    },
+    volume: { mode: "immediate", minIntervalMinutes: 5, topK: 4, maxTasksPerDay: 24 },
+    output: { channel: "local", notify: "always" },
+    tools: ["ashare_quote", "ashare_quant_analyze", "ashare_screen"],
+  },
+  {
+    id: "shop-lychee-icewine",
+    title: "在悦荔官方旗舰店抢购一瓶荔枝冰酒",
+    description:
+      "常驻高频紧盯淘宝/天猫与京东「悦荔官方旗舰店」荔枝冰酒放货与库存变动；一旦检测到现货上架，自动执行安全加入购物车（严禁自动下单支付）并第一时间弹窗通知你确认付款。",
+    tags: ["常驻抢购", "自动加购提醒", "悦荔官方旗舰店"],
+    intent:
+      "常驻紧盯淘宝与京东「悦荔官方旗舰店」一瓶荔枝冰酒的上架、放货与实时库存动态；缺货期间静默巡检不打扰，一旦发现现货补货，立即自动执行安全加入购物车（或生成一键加购直达链接），严禁自动提交订单或触发任何支付动作，随后第一时间通知我本人前往购物车确认付款。",
+    source: {
+      type: "taobao",
+      name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
+      config: {
+        mode: "rush",
+        shopName: "悦荔官方旗舰店",
+        keyword: "荔枝冰酒",
+        quantity: 1,
+        autoAddToCart: true,
+      },
+    },
+    sources: [
+      {
+        type: "taobao",
+        name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
+        config: {
+          mode: "rush",
+          shopName: "悦荔官方旗舰店",
+          keyword: "荔枝冰酒",
+          quantity: 1,
+          autoAddToCart: true,
+        },
+      },
+      {
+        type: "jd",
+        name: "京东 · 悦荔官方旗舰店荔枝冰酒",
+        config: {
+          mode: "rush",
+          shopName: "悦荔官方旗舰店",
+          keyword: "荔枝冰酒",
+          quantity: 1,
+          autoAddToCart: true,
+        },
+      },
+    ],
+    volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 30 },
+    output: { channel: "local", notify: "always" },
+    tools: [
+      "taobao_rush_cart",
+      "taobao_search",
+      "taobao_purchase_handoff",
+      "jd_rush_cart",
+      "jd_search",
+      "jd_purchase_handoff",
+      "web_fetch",
+    ],
+  },
+  {
+    id: "recruiting-boss-maimai",
+    title: "脉脉与 BOSS直聘简历匹配盯岗",
+    description:
+      "结合已上传或录入的个人求职简历，持续盯紧脉脉与 BOSS直聘新发布岗位，按岗位方向、技能栈、城市、薪资与年限五维打分筛选，并生成定制打招呼话术辅助投递。",
+    tags: ["脉脉", "BOSS直聘", "简历匹配投递"],
+    intent:
+      "基于我的个人求职简历档案（技能栈、意向岗位、期望城市与薪资区间），持续筛选脉脉、BOSS直聘及技术职位源的新增岗位；只保留五维匹配度较高的合适机会，写清匹配亮点、差距提示、定制打招呼自荐话术与官方投递直达链接。",
+    source: {
+      type: "boss",
+      name: "BOSS直聘 · 智能简历匹配盯岗",
+      config: {
+        mode: "smart",
+        keyword: "AI Agent 工程师",
+        city: "北京",
+        minMatchScore: 55,
+      },
+    },
+    sources: [
+      {
+        type: "boss",
+        name: "BOSS直聘 · 智能简历匹配盯岗",
+        config: {
+          mode: "smart",
+          keyword: "AI Agent 工程师",
+          city: "北京",
+          minMatchScore: 55,
+        },
+      },
+      {
+        type: "maimai",
+        name: "脉脉 · 岗位与人脉内推盯岗",
+        config: {
+          mode: "smart",
+          keyword: "大模型 Agent",
+          minMatchScore: 55,
+        },
+      },
+      {
+        type: "jobs_feed",
+        name: "技术远程与直招职位流",
+        config: {
+          keywords: "AI, LLM, Agent, TypeScript, Python",
+        },
+      },
+    ],
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
+    output: { channel: "local", notify: "always" },
+    tools: [
+      "resume_status",
+      "boss_resume_match",
+      "boss_apply_handoff",
+      "maimai_resume_match",
+      "maimai_outreach_handoff",
+      "jobs_resume_match",
+    ],
+  },
+  {
     id: "ai-frontier-labs",
     title: "AI 七大实验室前沿追踪",
     description:
@@ -60,47 +193,6 @@ export const TEMPLATES: MonitorTemplate[] = [
     volume: { mode: "continuous", minIntervalMinutes: 30, topK: 6, maxTasksPerDay: 24 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch", "citations_lookup", "github_search_code"],
-  },
-  {
-    id: "shop-lychee-icewine",
-    title: "悦荔旗舰店荔枝冰酒盯货",
-    description:
-      "从淘宝、京东的悦荔官方旗舰店持续盯货荔枝冰酒，发现补货上架立即备好下单接力链接并第一时间通知你付款。",
-    tags: ["电商盯货", "淘宝京东", "补货提醒"],
-    intent:
-      "紧盯淘宝与京东「悦荔官方旗舰店」的荔枝冰酒上架、补货与到手价变动；一旦发现有货或补货信号，立即核对规格与券后价格，生成官方直达下单/购物车接力链接，并发送通知提醒我确认付款。",
-    source: {
-      type: "taobao",
-      name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
-      config: {
-        keyword: "悦荔官方旗舰店 荔枝冰酒",
-        mode: "handoff",
-        remindTime: "10:00",
-      },
-    },
-    sources: [
-      {
-        type: "taobao",
-        name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
-        config: {
-          keyword: "悦荔官方旗舰店 荔枝冰酒",
-          mode: "handoff",
-          remindTime: "10:00",
-        },
-      },
-      {
-        type: "jd",
-        name: "京东 · 悦荔官方旗舰店荔枝冰酒",
-        config: {
-          keyword: "悦荔官方旗舰店 荔枝冰酒",
-          mode: "handoff",
-          remindTime: "10:00",
-        },
-      },
-    ],
-    volume: { mode: "immediate", minIntervalMinutes: 15, topK: 4, maxTasksPerDay: 16 },
-    output: { channel: "local", notify: "always" },
-    tools: ["taobao_search", "taobao_purchase_handoff", "jd_search", "jd_purchase_handoff", "web_fetch"],
   },
   {
     id: "fx-exchange-watch",

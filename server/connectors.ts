@@ -44,6 +44,7 @@ function authFor(type: SourceType, observe: "poll" | "push"): ConnectorDefinitio
     type === "weather" ||
     type === "v2ex" ||
     type === "finance_fx" ||
+    type === "ashare" ||
     type === "npm_pypi" ||
     type === "uptime" ||
     type === "podcast" ||
