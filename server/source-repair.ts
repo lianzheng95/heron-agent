@@ -53,9 +53,56 @@ function isUnhealthy(source: Source): boolean {
  * - OpenAI: no config change; only the stale "Closing Tag is not closed."
  *   truncation error is cleared (`openai.com/news|blog/rss.xml` both work now).
  */
+function isCrossContaminatedRushSource(source: Source): boolean {
+  if (source.type !== "taobao" && source.type !== "jd") return false;
+  const cfg = source.config ?? {};
+  if (String(cfg.mode ?? "") !== "rush") return false;
+  const productUrl = typeof cfg.productUrl === "string" ? cfg.productUrl.trim() : "";
+  const lastTitle = typeof cfg.lastRushTitle === "string" ? cfg.lastRushTitle.trim().toLowerCase() : "";
+  const keyword = typeof cfg.keyword === "string" ? cfg.keyword.trim().toLowerCase() : "";
+  if (!productUrl || !lastTitle || keyword.length < 2) return false;
+
+  const cleanKw = keyword.replace(/\s+/g, "");
+  if (lastTitle.replace(/\s+/g, "").includes(cleanKw)) return false;
+
+  // Check English/numeric tokens and 2-char CJK bigrams of `keyword`
+  const tokens = keyword
+    .replace(/([a-z]+)(\d+)/gi, "$1 $2")
+    .replace(/(\d+)([a-z]+)/gi, "$1 $2")
+    .split(/[\s,，/+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  for (const tok of tokens) {
+    if (/^[a-z0-9]+$/i.test(tok)) {
+      if (lastTitle.includes(tok)) return false;
+    } else {
+      for (let i = 0; i <= tok.length - 2; i += 1) {
+        const bigram = tok.slice(i, i + 2);
+        if (lastTitle.includes(bigram)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function repairLegacySourceUrls(store: Store): number {
   let repaired = 0;
   for (const source of store.listSources()) {
+    if (isCrossContaminatedRushSource(source)) {
+      const updated = store.updateSource(source.id, {
+        config: {
+          productUrl: "",
+          itemId: "",
+          skuId: "",
+          lastRushTitle: "",
+          lastRushPrice: undefined,
+          lastRushDetail: "已自动清理跨任务污染的旧商品链接，等待重新检索锁定目标单品",
+        },
+        resetHealth: true,
+      });
+      if (updated) repaired += 1;
+      continue;
+    }
     const plan = repairPlanFor(source);
     if (!plan) continue;
     const config = source.config ?? {};

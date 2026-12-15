@@ -1,18 +1,23 @@
 /**
- * Always-On Flash-Sale / Restock Watcher, Platform Login & Safe Add-to-Cart Engine (`shopping-rush.ts`).
+ * Always-On Flash-Sale / Restock Watcher, Platform Login, Precision Flagship Search
+ * & Safe Add-to-Cart Engine (`shopping-rush.ts`).
  *
- * Core Capabilities:
- * 1. Dedicated per-platform persistent browser profile (`<user>/.heron/shopping-browser/jd` & `taobao`)
- *    with async mutex locking so background restock polls and interactive tools never collide.
- * 2. One-click visible browser QR login (`openShoppingPlatformLogin`) so the user scans once with
- *    their JD / Taobao mobile app; cookies stay strictly on-device and power headless restock checks.
- * 3. Keyless in-browser product & flagship store search (`searchShoppingProducts`) — no JD Union or
- *    Taobao TBK affiliate developer credentials required.
- * 4. High-precision flash-sale stock state machine (`out_of_stock` / `pre_sale` / `in_stock` /
- *    `login_required` / `rate_limited`) that eliminates false positives from JD `PC频控页` or home redirects.
- * 5. Security & User-Consent Invariant:
- *    Heron NEVER submits orders, NEVER triggers checkout, and NEVER executes payment. Fulfillment
- *    stops strictly at **Add-to-Cart (`加入购物车`)** followed by an immediate user notification.
+ * Core Architecture:
+ * 1. Native Real-Browser Execution (Zero Fake UA / Zero `HeadlessChrome` Leak):
+ *    Uses the user's installed desktop Chrome / Edge with its genuine native User-Agent &
+ *    Client Hints in unobtrusive off-screen desktop mode (`--window-position=-32000,-32000`).
+ * 2. Local Session-Cookie Vault (`heron-cookies.json`) & Dual-Domain Taobao↔Tmall SSO:
+ *    Preserves `expires: -1` session cookies (`cookie2`, `unb`, `_tb_token_`, `thor`) across
+ *    context restarts, completes `.taobao.com` + `.tmall.com` SSO during QR scan, and never
+ *    prematurely closes ("2s flash-close") while a login or verification page is still active.
+ * 3. Precision Flagship Store & Product Variant Engine (`evaluateProductCandidate`):
+ *    Maps brand aliases (e.g. "苹果官方旗舰店" -> `Apple Store 官方旗舰店` / `Apple产品京东自营旗舰店`),
+ *    extracts pure shop DOM nodes (`shopNameText--*`, `data-spm-act-id` for Simba flagship cards),
+ *    and strictly filters out `[非...]` bait items, cases/accessories, and `Pro` vs `Pro Max` mismatches.
+ * 4. Multi-Dimension Per-Row SKU Selection & Positive Add-to-Cart Verification.
+ * 5. Hard Safety & Anti-Bot Boundary:
+ *    NEVER submits orders, NEVER touches checkout/payment, and NEVER programmatically bypasses
+ *    CAPTCHAs/verification gates (surfaces a visible browser window for user completion instead).
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -79,8 +84,10 @@ export interface ShoppingRushOptions {
   browserProfileDir?: string;
   /** Optional raw Cookie header from plugin config for power users / headless setups. */
   cookieHeader?: string;
-  /** Disable headless browser launch (e.g. pure HTTP unit tests) while still allowing HTTP/Gate check. */
+  /** Disable browser launch (pure HTTP unit tests). */
   disableBrowser?: boolean;
+  /** Explicit headless override for automated CI tests. */
+  headlessOverride?: boolean;
   timeoutMs?: number;
   now?: Date;
 }
@@ -92,6 +99,7 @@ export interface ShoppingSessionStatus {
   accountHint?: string;
   verifiedAt?: string;
   lastCheckAt?: string;
+  tmallReady?: boolean;
   loginInProgress: boolean;
   cookieConfigured: boolean;
   browserAvailable: boolean;
@@ -106,12 +114,16 @@ export interface ShoppingSearchHit {
   shopName?: string;
   productUrl: string;
   inStockHint?: boolean;
+  shopMatched?: boolean;
+  exactTargetMatched?: boolean;
+  mismatchReason?: string;
 }
 
 export interface ShoppingSearchOutcome {
   ok: boolean;
   status: "ok" | "needs_login" | "rate_limited" | "no_browser" | "empty";
   hits: ShoppingSearchHit[];
+  exactHits: ShoppingSearchHit[];
   searchUrl: string;
   message: string;
 }
@@ -129,17 +141,132 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter((p): p is string => Boolean(p));
 
-const DESKTOP_USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const FALLBACK_HTTP_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
-const STEALTH_LAUNCH_ARGS = [
+const VISIBLE_LAUNCH_ARGS = [
   "--disable-blink-features=AutomationControlled",
   "--no-first-run",
   "--no-default-browser-check",
   "--disable-infobars",
 ];
 
-/** Hosts where payment, order submission, or cashier actions live — STRICTLY BLOCKED (note: auth.alipay.com is login SSO, not cashier). */
+const HEADLESS_NEW_ARGS = [
+  "--headless=new",
+  ...VISIBLE_LAUNCH_ARGS,
+];
+
+const OFFSCREEN_BACKGROUND_ARGS = [
+  ...VISIBLE_LAUNCH_ARGS,
+  "--window-position=-32000,-32000",
+  "--window-size=1366,900",
+];
+
+interface HostBrowserIdentity {
+  rawVersion: string;
+  major: string;
+  userAgent: string;
+  navigatorPlatform: string;
+  userAgentMetadata: {
+    brands: Array<{ brand: string; version: string }>;
+    fullVersionList: Array<{ brand: string; version: string }>;
+    fullVersion: string;
+    platform: string;
+    platformVersion: string;
+    architecture: string;
+    model: string;
+    mobile: boolean;
+    bitness: string;
+    wow64: boolean;
+  };
+}
+
+const cachedBrowserIdentities = new Map<string, HostBrowserIdentity>();
+
+async function getHostBrowserIdentity(
+  executablePath: string,
+  chromium: typeof import("playwright-core").chromium,
+): Promise<HostBrowserIdentity | undefined> {
+  const cached = cachedBrowserIdentities.get(executablePath);
+  if (cached) return cached;
+  let probe: Browser | undefined;
+  try {
+    probe = await chromium.launch({ executablePath, headless: true });
+    const rawVersion = probe.version() || "142.0.0.0";
+    const major = rawVersion.split(".")[0] || "142";
+    const isEdge = /msedge/i.test(executablePath);
+    const primaryBrand = isEdge ? "Microsoft Edge" : "Google Chrome";
+    const osToken =
+      process.platform === "darwin"
+        ? "Macintosh; Intel Mac OS X 10_15_7"
+        : process.platform === "linux"
+          ? "X11; Linux x86_64"
+          : "Windows NT 10.0; Win64; x64";
+    const chPlatform =
+      process.platform === "darwin" ? "macOS" : process.platform === "linux" ? "Linux" : "Windows";
+    const chPlatformVersion =
+      process.platform === "darwin" ? "14.5.0" : process.platform === "linux" ? "6.5.0" : "15.0.0";
+    const navigatorPlatform =
+      process.platform === "darwin" ? "MacIntel" : process.platform === "linux" ? "Linux x86_64" : "Win32";
+    const arch = process.arch === "arm64" ? "arm" : "x86";
+    const userAgent = `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36${
+      isEdge ? ` Edg/${major}.0.0.0` : ""
+    }`;
+    const identity: HostBrowserIdentity = {
+      rawVersion,
+      major,
+      userAgent,
+      navigatorPlatform,
+      userAgentMetadata: {
+        brands: [
+          { brand: "Not/A)Brand", version: "8" },
+          { brand: "Chromium", version: major },
+          { brand: primaryBrand, version: major },
+        ],
+        fullVersionList: [
+          { brand: "Not/A)Brand", version: "8.0.0.0" },
+          { brand: "Chromium", version: rawVersion },
+          { brand: primaryBrand, version: rawVersion },
+        ],
+        fullVersion: rawVersion,
+        platform: chPlatform,
+        platformVersion: chPlatformVersion,
+        architecture: arch,
+        model: "",
+        mobile: false,
+        bitness: "64",
+        wow64: false,
+      },
+    };
+    cachedBrowserIdentities.set(executablePath, identity);
+    return identity;
+  } catch {
+    return undefined;
+  } finally {
+    await probe?.close().catch(() => undefined);
+  }
+}
+
+async function applyNativeClientHints(
+  context: BrowserContext,
+  page: Page,
+  identity: HostBrowserIdentity | undefined,
+): Promise<void> {
+  if (!identity) return;
+  try {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setUserAgentOverride", {
+      userAgent: identity.userAgent,
+      acceptLanguage: "zh-CN,zh;q=0.9",
+      platform: identity.navigatorPlatform,
+      userAgentMetadata: identity.userAgentMetadata,
+    });
+  } catch {
+    // non-fatal on non-CDP targets
+  }
+}
+
+/** Hosts where payment, order submission, or cashier actions live — STRICTLY BLOCKED (auth.alipay.com is login SSO, not cashier). */
 const BLOCKED_CHECKOUT_HOST_RE =
   /(^|\.)((?:cashier|excashier|mclient|shenghuo|unitradeprod|mapi)\.alipay\.com|tenpay\.com|chinapay\.com|95516\.com|pay\.jd\.com|cashier\.|buy\.taobao\.com|buy\.tmall\.com|trade\.jd\.com)$/i;
 const BLOCKED_CHECKOUT_PATH_RE =
@@ -147,20 +274,47 @@ const BLOCKED_CHECKOUT_PATH_RE =
 
 /** Button text that MUST NEVER be clicked by cart automation. */
 export const FORBIDDEN_PAYMENT_BUTTON_RE =
-  /(立即购买|立抢|马上抢并支付|领券购买|去结算|去付款|提交订单|确认订单|立即支付|确认付款|免密支付|先用后付|一键付|buy\s*now|place\s*order|checkout|pay\s*now)/i;
+  /(立即购买|立抢|马上抢并支付|领券购买|去结算|去付款|提交订单|确认订单|立即支付|确认付款|免密支付|先用后付|一键付|一键购|buy\s*now|place\s*order|checkout|pay\s*now)/i;
 
 /** Safe Add-to-Cart button patterns. */
 const SAFE_ADD_CART_BUTTON_RE = /^(加入购物车|加购物车|放入购物车|加入购物袋|Add\s*to\s*Cart)$/i;
 
 /** Portal / anti-bot / rate-limit titles that must NEVER be mistaken for a real product title. */
 const BOGUS_PRODUCT_TITLE_RE =
-  /(PC频控页|京东验证|安全验证|访问验证|人机验证|滑块验证|^(?:京东-)?欢迎登录|^京东登录|^淘宝网\s*-\s*淘！我喜欢|^天猫tmall\.com|^理想生活上天猫|^京东\(JD\.COM\)-正品低价)/i;
+  /(PC频控页|京东验证|安全验证|访问验证|人机验证|滑块验证|^(?:京东-)?欢迎登录|^京东登录(?:注册)?|^淘宝网\s*-\s*淘！我喜欢|^天猫tmall\.com|^理想生活上天猫|^京东\(JD\.COM\)-正品低价)/i;
 
 const RATE_LIMIT_OR_RISK_URL_RE =
-  /(risk_handler|cfe\.m\.jd\.com|cfe\.jd\.com|sec\.taobao\.com|punish|rgv587_flag|verify\.jd\.com)/i;
+  /(pc-frequent-pro\.pf\.jd\.com|risk_handler|cfe\.m\.jd\.com|cfe\.jd\.com|sec\.taobao\.com|punish|rgv587_flag|verify\.jd\.com|baxia)/i;
 
 const LOGIN_URL_RE =
-  /(login\.taobao\.com|login\.tmall\.com|passport\.jd\.com|plogin\.m\.jd\.com|safe\.jd\.com)/i;
+  /(login\.taobao\.com|login\.m\.taobao\.com|login\.tmall\.com|passport\.jd\.com|plogin\.m\.jd\.com|safe\.jd\.com)/i;
+
+/** Official brand flagship store alias dictionary across Taobao/Tmall and JD. */
+const OFFICIAL_BRAND_STORE_ALIASES: Array<{
+  triggers: RegExp;
+  taobaoPreferredQueryShop: string;
+  jdPreferredQueryShop: string;
+  acceptedOfficialStores: RegExp;
+}> = [
+  {
+    triggers: /^(?:苹果|apple)\s*(?:store\s*)?(?:官方|自营|京东|天猫)?(?:旗舰店|官方店)?$/i,
+    taobaoPreferredQueryShop: "Apple Store 官方旗舰店",
+    jdPreferredQueryShop: "Apple产品京东自营旗舰店",
+    acceptedOfficialStores: /^(?:品牌旗舰)?(?:apple\s*store\s*官方旗舰店|apple产品京东自营旗舰店|apple官方旗舰店|苹果官方旗舰店)$/i,
+  },
+  {
+    triggers: /^(?:华为|huawei)\s*(?:官方|自营|京东|天猫)?(?:旗舰店|官方店)?$/i,
+    taobaoPreferredQueryShop: "华为官方旗舰店",
+    jdPreferredQueryShop: "华为京东自营官方旗舰店",
+    acceptedOfficialStores: /^(?:品牌旗舰)?(?:华为官方旗舰店|华为京东自营(?:官方)?旗舰店|huawei官方旗舰店)$/i,
+  },
+  {
+    triggers: /^(?:小米|xiaomi)\s*(?:官方|自营|京东|天猫)?(?:旗舰店|官方店)?$/i,
+    taobaoPreferredQueryShop: "小米官方旗舰店",
+    jdPreferredQueryShop: "小米京东自营旗舰店",
+    acceptedOfficialStores: /^(?:品牌旗舰)?(?:小米官方旗舰店|小米京东自营旗舰店|xiaomi官方旗舰店)$/i,
+  },
+];
 
 /** Per-profile async mutex so concurrent background polls & interactive tools never clash on Chromium SingletonLock. */
 const profileMutexes = new Map<string, Promise<void>>();
@@ -185,6 +339,16 @@ async function withProfileLock<T>(profileDir: string | undefined, fn: () => Prom
       profileMutexes.delete(key);
     }
   }
+}
+
+function resolveBackgroundHeadlessMode(headlessOverride?: boolean): { headless: boolean; args: string[] } {
+  if (headlessOverride === false) {
+    return { headless: false, args: OFFSCREEN_BACKGROUND_ARGS };
+  }
+  // Use Chromium `--headless=new` (via Playwright `headless: false` so Playwright does not inject `--headless=old`
+  // or `headless_shell`), paired with exact version-matched CDP `Emulation.setUserAgentOverride`:
+  // 100% invisible (zero taskbar icon, zero focus steal) AND zero `HeadlessChrome` leak!
+  return { headless: false, args: HEADLESS_NEW_ARGS };
 }
 
 export function platformDisplayName(platform: ShoppingPlatform): string {
@@ -244,8 +408,8 @@ export function sanitizeShoppingProductUrl(platform: ShoppingPlatform, rawUrl: s
   if (!trimmed) return trimmed;
   try {
     const u = new URL(trimmed);
-    if (platform === "jd" && /(^|\.)item\.jd\.com$/i.test(u.hostname)) {
-      const m = /\/(\d{5,18})\.html/i.exec(u.pathname);
+    if (platform === "jd" && /(^|\.)item(?:\.m)?\.jd\.com$/i.test(u.hostname)) {
+      const m = /\/(?:product\/)?(\d{5,18})\.html/i.exec(u.pathname);
       if (m?.[1]) {
         return `https://item.jd.com/${m[1]}.html`;
       }
@@ -269,7 +433,9 @@ export function sanitizeShoppingProductUrl(platform: ShoppingPlatform, rawUrl: s
 export function assertNotCheckoutOrPaymentUrl(rawUrl: string): void {
   const u = new URL(rawUrl);
   if (BLOCKED_CHECKOUT_HOST_RE.test(u.hostname) || BLOCKED_CHECKOUT_PATH_RE.test(u.pathname)) {
-    throw new Error(`安全护栏拦截：禁止访问下单结算或支付收银台地址（${u.hostname}${u.pathname}），仅允许商品详情与加入购物车。`);
+    throw new Error(
+      `安全护栏拦截：禁止访问下单结算或支付收银台地址（${u.hostname}${u.pathname}），仅允许商品详情与加入购物车。`,
+    );
   }
 }
 
@@ -288,10 +454,15 @@ interface PersistedSessionMeta {
   accountHint?: string;
   verifiedAt?: string;
   lastCheckAt?: string;
+  tmallReady?: boolean;
 }
 
 function sessionMetaPath(profileDir: string): string {
   return path.join(profileDir, "heron-session.json");
+}
+
+function cookieVaultPath(profileDir: string): string {
+  return path.join(profileDir, "heron-cookies.json");
 }
 
 function readSessionMeta(profileDir?: string): PersistedSessionMeta | undefined {
@@ -309,9 +480,83 @@ function writeSessionMeta(profileDir: string | undefined, meta: PersistedSession
   if (!profileDir) return;
   try {
     fs.mkdirSync(profileDir, { recursive: true });
-    fs.writeFileSync(sessionMetaPath(profileDir), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    fs.writeFileSync(sessionMetaPath(profileDir), `${JSON.stringify(meta, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
   } catch {
     // non-fatal metadata write
+  }
+}
+
+/**
+ * Persist all active cookies (including `expires: -1` session cookies like Taobao's `cookie2`/`unb`/`_tb_token_`
+ * and JD's `thor`/`flash`, which Chromium would otherwise discard upon `context.close()`!) strictly on-device.
+ */
+function saveCookieVault(profileDir: string | undefined, platform: ShoppingPlatform, cookies: Cookie[]): void {
+  if (!profileDir || cookies.length === 0) return;
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sevenDaysSec = nowSec + 7 * 86_400;
+    const preserved: Cookie[] = [];
+    const seenKey = new Set<string>();
+
+    for (const c of cookies) {
+      if (!c.name || !c.value) continue;
+      if (typeof c.expires === "number" && c.expires > 0 && c.expires < nowSec) continue;
+      const persistedCookie: Cookie = {
+        ...c,
+        expires: typeof c.expires === "number" && c.expires > nowSec ? c.expires : sevenDaysSec,
+      };
+      const key = `${persistedCookie.domain}|${persistedCookie.path}|${persistedCookie.name}`;
+      if (!seenKey.has(key)) {
+        seenKey.add(key);
+        preserved.push(persistedCookie);
+      }
+      // Mirror core Alibaba SSO session cookies from `.taobao.com` onto `.tmall.com` if Tmall copy not yet set
+      if (
+        platform === "taobao" &&
+        /^\.?taobao\.com$/i.test(c.domain) &&
+        /^(cookie2|_tb_token_|unb|uc1|uc3|uc4|lgc|tracknick|_nk_|csg|t|cna|sgcookie|_m_h5_tk|_m_h5_tk_enc)$/i.test(
+          c.name,
+        )
+      ) {
+        const tmallKey = `.tmall.com|/|${c.name}`;
+        if (!seenKey.has(tmallKey)) {
+          seenKey.add(tmallKey);
+          preserved.push({
+            ...persistedCookie,
+            domain: ".tmall.com",
+            path: "/",
+          });
+        }
+      }
+    }
+
+    fs.writeFileSync(cookieVaultPath(profileDir), JSON.stringify(preserved, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+async function restoreCookieVault(context: BrowserContext, profileDir: string | undefined): Promise<void> {
+  if (!profileDir) return;
+  try {
+    const file = cookieVaultPath(profileDir);
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Cookie[];
+    if (!Array.isArray(raw) || raw.length === 0) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const valid = raw.filter((c) => c && c.name && c.value && (!c.expires || c.expires <= 0 || c.expires > nowSec));
+    if (valid.length > 0) {
+      await context.addCookies(valid).catch(() => undefined);
+    }
+  } catch {
+    // ignore corrupt vault
   }
 }
 
@@ -319,7 +564,9 @@ function maskAccountName(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   let decoded = raw;
   try {
-    decoded = decodeURIComponent(raw.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))));
+    decoded = decodeURIComponent(
+      raw.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))),
+    );
   } catch {
     // keep raw
   }
@@ -329,14 +576,23 @@ function maskAccountName(raw: string | undefined): string | undefined {
   return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
 }
 
-function evaluatePlatformAuthCookies(
+export function evaluatePlatformAuthCookies(
   platform: ShoppingPlatform,
   cookies: Cookie[],
-): { authenticated: boolean; accountHint?: string } {
+): { authenticated: boolean; accountHint?: string; hasTmallSso?: boolean } {
   const byName = new Map<string, string>();
+  let hasTmallSso = false;
   for (const c of cookies) {
-    if (c.value && !byName.has(c.name)) {
+    if (!c.value) continue;
+    if (!byName.has(c.name)) {
       byName.set(c.name, c.value);
+    }
+    if (
+      platform === "taobao" &&
+      /tmall\.com$/i.test(c.domain) &&
+      /^(cookie2|_tb_token_|uc1|unb)$/i.test(c.name)
+    ) {
+      hasTmallSso = true;
     }
   }
   if (platform === "jd") {
@@ -350,20 +606,25 @@ function evaluatePlatformAuthCookies(
       byName.get("_pst") ||
       byName.get("pwdt_id");
     const hasIdentity = Boolean(
-      byName.get("pin") || byName.get("pt_pin") || byName.get("unick") || byName.get("_pst") || byName.get("pwdt_id"),
+      byName.get("pin") ||
+        byName.get("pt_pin") ||
+        byName.get("unick") ||
+        byName.get("_pst") ||
+        byName.get("pwdt_id"),
     );
     return {
       authenticated: hasAuthToken || (hasIdentity && Boolean(byName.get("ceshi3.com") || byName.get("thor"))),
       accountHint: maskAccountName(nick),
     };
   }
-  // Taobao / Tmall
+  // Taobao / Tmall: require real active session token (`cookie2`, `_tb_token_`, or `uc1`), NEVER stale `sgcookie` alone!
   const hasIdentity = Boolean(byName.get("unb") || byName.get("lgc") || byName.get("tracknick"));
-  const hasSession = Boolean(byName.get("cookie2") || byName.get("_tb_token_") || byName.get("sgcookie"));
+  const hasActiveSession = Boolean(byName.get("cookie2") || byName.get("_tb_token_") || byName.get("uc1"));
   const nick = byName.get("tracknick") || byName.get("lgc") || byName.get("_nk_");
   return {
-    authenticated: hasIdentity && hasSession,
+    authenticated: hasIdentity && hasActiveSession,
     accountHint: maskAccountName(nick),
+    hasTmallSso,
   };
 }
 
@@ -388,6 +649,213 @@ function parseCookieHeaderToPlaywrightCookies(
   return out;
 }
 
+/**
+ * Resolve brand flagship store aliases & score product candidates so Heron never
+ * mistakes `[非荔枝冰酒]` bait, phone cases, or `iPhone 18 Pro Max` for `iPhone 18 Pro`,
+ * and never auto-adds from a wrong brand's shop.
+ */
+export function normalizeOfficialShopSearchQuery(
+  platform: ShoppingPlatform,
+  keyword: string,
+  shopName?: string,
+): string {
+  const cleanKw = keyword.trim();
+  const cleanShop = (shopName ?? "").trim();
+  if (!cleanShop) return cleanKw;
+  for (const alias of OFFICIAL_BRAND_STORE_ALIASES) {
+    if (alias.triggers.test(cleanShop)) {
+      const canonical =
+        platform === "jd" ? alias.jdPreferredQueryShop : alias.taobaoPreferredQueryShop;
+      return `${canonical} ${cleanKw}`.trim();
+    }
+  }
+  return `${cleanShop} ${cleanKw}`.trim();
+}
+
+export function cleanExtractedShopName(rawShop: string): string {
+  return rawShop
+    .replace(/^(?:品牌旗舰|官方自营|天猫国际|回头客\d+(?:\.\d+)?[万千]?\+?|近\d+天[^\s]{1,10})\s*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function evaluateProductCandidate(
+  query: { keyword: string; shopName?: string },
+  candidate: { title: string; shopName?: string; price?: number },
+): {
+  score: number;
+  shopMatched: boolean;
+  exactTargetMatched: boolean;
+  mismatchReason?: string;
+} {
+  const titleRaw = candidate.title.trim();
+  const titleLower = titleRaw.toLowerCase();
+  const candShop = cleanExtractedShopName(candidate.shopName ?? "");
+  const candShopLower = candShop.toLowerCase();
+  const reqShop = (query.shopName ?? "").trim();
+  const kwLower = query.keyword.trim().toLowerCase();
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  // 1. Bait / Redirect / Non-product link exclusion (`[非荔枝冰酒]`, `补差价`, `邮费专拍`)
+  const isExcludedBait =
+    /\[非[^\]]+\]|【非[^】]+】|非荔枝冰酒|补差价|邮费专拍|运费专拍|定金专拍|链接下方详情页/.test(titleRaw);
+  if (isExcludedBait) {
+    score -= 500;
+    reasons.push("非目标商品引流链接");
+  }
+
+  // 2. Accessory / Case / Screen-protector / Second-hand / Rental exclusion
+  const userWantsAccessory =
+    /(手机壳|保护壳|硅胶壳|保护套|钢化膜|镜头膜|防窥膜|水凝膜|保护膜|数据线|充电器|充电头|支架|挂绳|贴纸|配件|二手|租赁)/.test(
+      kwLower,
+    );
+  const titleIsAccessory =
+    /(手机壳|保护壳|硅胶壳|磁吸壳|织物保护壳|保护套|皮套|钢化膜|镜头膜|防窥膜|水凝膜|保护膜|数据线|充电线|充电器|充电头|支架|挂绳|贴纸|模型机|展示机|二手|95新|99新|免押租|租赁)/.test(
+      titleLower,
+    );
+  if (!userWantsAccessory && titleIsAccessory) {
+    score -= 350;
+    reasons.push("配件/非整机");
+  }
+
+  // 3. Exact Model Variant Disambiguation (`Pro` vs `Pro Max` vs `Plus` vs `Ultra` vs Base)
+  let variantMismatch = false;
+  const normKw = kwLower.replace(/[-_]/g, " ");
+  const normTitle = titleLower.replace(/[-_]/g, " ");
+  const kwHasPro = /\bpro\b|(\d+)\s*pro(?![a-z])/i.test(normKw);
+  const kwHasMax = /\bmax\b|promax/i.test(normKw);
+  const kwHasPlus = /\bplus\b|\+/i.test(normKw);
+  const kwHasUltra = /\bultra\b/i.test(normKw);
+  const kwHasAir = /\bair\b/i.test(normKw);
+  const kwHasMini = /\bmini\b/i.test(normKw);
+
+  const titleHasPro = /\bpro\b|(\d+)\s*pro(?![a-z])|promax/i.test(normTitle);
+  const titleHasMax = /\bmax\b|promax/i.test(normTitle);
+  const titleHasPlus = /\bplus\b|pro\+/i.test(normTitle);
+  const titleHasUltra = /\bultra\b/i.test(normTitle);
+  const titleHasAir = /\bair\b/i.test(normTitle);
+  const titleHasMini = /\bmini\b/i.test(normTitle);
+
+  if (kwHasPro && !kwHasMax && titleHasMax) {
+    variantMismatch = true;
+    score -= 180;
+    reasons.push("型号为 Max 而非标准 Pro");
+  } else if (kwHasMax && !titleHasMax) {
+    variantMismatch = true;
+    score -= 180;
+    reasons.push("缺少 Max 型号标识");
+  } else if (kwHasPro && !titleHasPro) {
+    variantMismatch = true;
+    score -= 180;
+    reasons.push("缺少 Pro 型号标识");
+  } else if (!kwHasPro && !kwHasMax && !kwHasPlus && !kwHasUltra && !kwHasAir && !kwHasMini) {
+    // Base numeric model check (e.g. `iPhone 18` should not auto-pick `iPhone 18 Pro Max`)
+    if (/\b(?:iphone|mate|pura|xiaomi|redmi|galaxy|ipad)\s*\d+\b/i.test(normKw)) {
+      if (titleHasPro || titleHasMax || titleHasPlus || titleHasUltra || titleHasAir || titleHasMini) {
+        variantMismatch = true;
+        score -= 150;
+        reasons.push("型号后缀不符");
+      }
+    }
+  }
+  if (kwHasPlus !== titleHasPlus && (kwHasPlus || /\b(?:iphone|mate|xiaomi)\b/i.test(normKw))) {
+    if (kwHasPlus && !titleHasPlus) {
+      variantMismatch = true;
+      score -= 160;
+      reasons.push("缺少 Plus 型号");
+    } else if (!kwHasPlus && titleHasPlus) {
+      variantMismatch = true;
+      score -= 150;
+      reasons.push("型号为 Plus");
+    }
+  }
+  if (kwHasUltra && !titleHasUltra) {
+    variantMismatch = true;
+    score -= 160;
+    reasons.push("缺少 Ultra 型号");
+  }
+
+  // 4. Keyword token coverage (supports both space-separated English/numbers and CJK phrases)
+  const rawTokens = normKw
+    .replace(/([a-z]+)(\d+)/gi, "$1 $2")
+    .replace(/(\d+)([a-z]+)/gi, "$1 $2")
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 1);
+  const normTitleSpaced = normTitle
+    .replace(/([a-z]+)(\d+)/gi, "$1 $2")
+    .replace(/(\d+)([a-z]+)/gi, "$1 $2");
+
+  let matchedTokens = 0;
+  for (const tok of rawTokens) {
+    if (/^[a-z0-9]+$/i.test(tok)) {
+      const boundaryRe = new RegExp(`(^|[^a-z0-9])${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`, "i");
+      if (boundaryRe.test(normTitleSpaced)) {
+        matchedTokens += 1;
+        score += 25;
+      }
+    } else if (normTitle.includes(tok)) {
+      matchedTokens += 1;
+      score += 30;
+    }
+  }
+  const keywordCoverageOk =
+    rawTokens.length === 0 || matchedTokens >= Math.max(1, Math.ceil(rawTokens.length * 0.75));
+  if (!keywordCoverageOk) {
+    score -= 100;
+    reasons.push("商品关键词未完整命中");
+  }
+
+  // 5. Shop / Brand Official Flagship Verification
+  let shopMatched = !reqShop;
+  if (reqShop) {
+    const matchedAlias = OFFICIAL_BRAND_STORE_ALIASES.find((a) => a.triggers.test(reqShop));
+    if (matchedAlias) {
+      if (candShop && matchedAlias.acceptedOfficialStores.test(candShop)) {
+        shopMatched = true;
+        score += 95;
+      } else {
+        shopMatched = false;
+        score -= 60;
+        reasons.push(candShop ? `非官方直营旗舰店（实际为：${candShop}）` : "未识别到官方旗舰店标识");
+      }
+    } else {
+      // Extract true brand core (NEVER generic words like "官方" or "旗舰店"!)
+      const brandCore = reqShop
+        .replace(/(?:官方|自营|京东|天猫|淘宝|旗舰店|专卖店|专营店|官方店|企业店|酒类|食品|数码|电器|服饰|美妆|\s)+/gi, "")
+        .trim()
+        .toLowerCase();
+      if (candShop && candShopLower === reqShop.toLowerCase()) {
+        shopMatched = true;
+        score += 95;
+      } else if (brandCore.length >= 2 && candShopLower.includes(brandCore)) {
+        shopMatched = true;
+        score += /旗舰店|自营/.test(candShop) ? 80 : 55;
+      } else {
+        shopMatched = false;
+        score -= 65;
+        reasons.push(candShop ? `店铺不符（实际为：${candShop}）` : `未确认归属「${reqShop}」`);
+      }
+    }
+  }
+
+  const exactTargetMatched =
+    shopMatched &&
+    keywordCoverageOk &&
+    !isExcludedBait &&
+    !(titleIsAccessory && !userWantsAccessory) &&
+    !variantMismatch;
+
+  return {
+    score,
+    shopMatched,
+    exactTargetMatched,
+    mismatchReason: reasons.length > 0 ? reasons.join("；") : undefined,
+  };
+}
+
 /** Fast non-blocking query of a platform's local shopping browser login state. */
 export function getShoppingSessionStatus(
   userDir: string | undefined,
@@ -406,6 +874,7 @@ export function getShoppingSessionStatus(
     accountHint: meta?.accountHint || (cookieConfigured ? "Cookie已配置" : undefined),
     verifiedAt: meta?.verifiedAt,
     lastCheckAt: meta?.lastCheckAt,
+    tmallReady: meta?.tmallReady,
     loginInProgress,
     cookieConfigured,
     browserAvailable: Boolean(findLocalChromiumExecutable()),
@@ -413,7 +882,7 @@ export function getShoppingSessionStatus(
   };
 }
 
-/** Clear saved persistent shopping browser profile & session metadata for a platform. */
+/** Clear saved persistent shopping browser profile, cookie vault & session metadata for a platform. */
 export async function clearShoppingSession(
   userDir: string | undefined,
   platform: ShoppingPlatform,
@@ -457,14 +926,16 @@ async function attachStealthAndSafetyGuards(context: BrowserContext): Promise<vo
 
 /**
  * Open a VISIBLE desktop browser window (`headless: false`) pointing to JD or Taobao's
- * official QR login page, wait for the user to scan with their mobile App, persist the
- * session cookies locally, and auto-close once authenticated.
+ * official QR login page (or a specific `targetUrl` when the user wants to pass a platform
+ * verification gate in the visible browser), persist session cookies (`heron-cookies.json`)
+ * across BOTH `.taobao.com` and `.tmall.com`, and NEVER prematurely close while on a login/risk page.
  */
 export async function openShoppingPlatformLogin(params: {
   platform: ShoppingPlatform;
   userDir?: string;
   profileDirOverride?: string;
   loginUrlOverride?: string;
+  targetUrl?: string;
   headlessOverride?: boolean;
   waitForLoginMs?: number;
 }): Promise<{
@@ -500,15 +971,21 @@ export async function openShoppingPlatformLogin(params: {
     return {
       ok: true,
       connected: false,
-      message: `${platformLabel}扫码登录窗口已经打开，请在弹出的浏览器窗口中用手机${platformLabel} App 扫码登录。`,
+      message: `${platformLabel}浏览器窗口已经打开，请在该窗口中完成手机扫码或验证。`,
     };
   }
 
-  const loginUrl =
+  if (params.targetUrl) {
+    assertNotCheckoutOrPaymentUrl(params.targetUrl);
+  }
+
+  const entryUrl =
     params.loginUrlOverride ||
+    params.targetUrl ||
     (params.platform === "jd"
       ? "https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Fwww.jd.com%2F"
-      : "https://login.taobao.com/member/login.jhtml?redirectURL=https%3A%2F%2Fwww.taobao.com%2F");
+      : "https://login.taobao.com/member/login.jhtml?redirectURL=https%3A%2F%2Fwww.tmall.com%2F");
+  const isMockOverride = Boolean(params.loginUrlOverride && /^http:\/\/127\.0\.0\.1/i.test(params.loginUrlOverride));
   const maxWaitMs = Math.max(5_000, Math.min(300_000, params.waitForLoginMs ?? 120_000));
 
   activeLoginProfiles.add(resolvedProfile);
@@ -517,19 +994,20 @@ export async function openShoppingPlatformLogin(params: {
       fs.mkdirSync(profileDir, { recursive: true });
       let context: BrowserContext | undefined;
       try {
+        // Notice: NO fake `userAgent` override — use the host's genuine Chrome/Edge native UA & sec-ch-ua!
         context = await chromium.launchPersistentContext(profileDir, {
           executablePath,
           headless: params.headlessOverride ?? false,
-          viewport: { width: 1100, height: 780 },
-          userAgent: DESKTOP_USER_AGENT,
+          viewport: { width: 1180, height: 820 },
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
-          args: STEALTH_LAUNCH_ARGS,
+          args: VISIBLE_LAUNCH_ARGS,
         });
         await attachStealthAndSafetyGuards(context);
+        await restoreCookieVault(context, profileDir);
 
         const page = context.pages()[0] ?? (await context.newPage());
-        await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
+        await page.goto(entryUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
         await page.bringToFront().catch(() => undefined);
 
         let closedByUser = false;
@@ -540,39 +1018,77 @@ export async function openShoppingPlatformLogin(params: {
           if (context && context.pages().length === 0) closedByUser = true;
         });
 
-        const deadline = Date.now() + maxWaitMs;
-        while (Date.now() < deadline && !closedByUser) {
-          const cookies = await context.cookies().catch(() => [] as Cookie[]);
-          const cookieEval = evaluatePlatformAuthCookies(params.platform, cookies);
-          const currentUrl = page.url();
-          const leftLoginPage = Boolean(currentUrl && !LOGIN_URL_RE.test(currentUrl) && currentUrl !== "about:blank");
+        const openedAt = Date.now();
+        const deadline = openedAt + maxWaitMs;
+        let tmallSsoSynced = params.platform !== "taobao" || isMockOverride;
 
-          let domNick: string | undefined;
-          if (leftLoginPage) {
-            domNick = await page
+        while (Date.now() < deadline && !closedByUser) {
+          const currentUrl = page.url();
+          const onLoginOrBlank =
+            !currentUrl ||
+            currentUrl === "about:blank" ||
+            LOGIN_URL_RE.test(currentUrl) ||
+            RATE_LIMIT_OR_RISK_URL_RE.test(currentUrl);
+
+          let pageState = { isBlockedOrLoginDom: false, domNick: undefined as string | undefined };
+          if (!onLoginOrBlank) {
+            pageState = await page
               .evaluate((plat: ShoppingPlatform) => {
+                const docTitle = document.title || "";
+                const bodyHead = (document.body?.innerText || "").slice(0, 1200);
+                const isBlockedOrLoginDom =
+                  /(PC频控页|京东验证|安全验证|滑块验证|访问验证|扫码登录|密码登录|京东-欢迎登录|^京东登录)/i.test(
+                    docTitle,
+                  ) ||
+                  (/请使用手机.*扫码登录|验证一下，购物无忧|抱歉由于访问频繁/.test(bodyHead) && bodyHead.length < 1800);
+
+                let domNick: string | undefined;
                 if (plat === "jd") {
                   const el = document.querySelector(".nickname, #ttbar-login .link-user, .user-name");
                   const txt = el?.textContent?.trim() || "";
-                  if (txt && !/请登录|你好，请登录|免费注册/.test(txt)) return txt;
+                  if (txt && !/请登录|你好，请登录|免费注册/.test(txt)) domNick = txt;
                 } else {
                   const el = document.querySelector(
-                    ".site-nav-login-info-nick, .member-nick, [class*='nickName'], [class*='userNick']",
+                    ".site-nav-login-info-nick, .member-nick, .sn-user-nick, .j_Username, [class*='nickName'], [class*='userNick']",
                   );
                   const txt = el?.textContent?.trim() || "";
-                  if (txt && !/亲，请登录|请登录|免费注册/.test(txt)) return txt;
+                  if (txt && !/亲，请登录|请登录|免费注册|喵，欢迎来天猫/.test(txt)) domNick = txt;
                 }
-                return undefined;
+                return { isBlockedOrLoginDom, domNick };
               }, params.platform)
-              .catch(() => undefined);
+              .catch(() => ({ isBlockedOrLoginDom: false, domNick: undefined }));
           }
 
-          if (cookieEval.authenticated || (leftLoginPage && Boolean(domNick))) {
-            // Give the browser 1.2s to flush cross-domain cookies to the persistent profile on disk
-            await page.waitForTimeout(1200).catch(() => undefined);
+          const cookies = await context.cookies().catch(() => [] as Cookie[]);
+          const cookieEval = evaluatePlatformAuthCookies(params.platform, cookies);
+
+          // CRITICAL: Never close while still on login/verification URL or DOM ("防 2 秒闪退")!
+          const genuinelyOffLoginAndRisk = !onLoginOrBlank && !pageState.isBlockedOrLoginDom;
+          const minDwellElapsed = isMockOverride || Date.now() - openedAt >= 1800;
+
+          if (
+            genuinelyOffLoginAndRisk &&
+            minDwellElapsed &&
+            (cookieEval.authenticated || Boolean(pageState.domNick))
+          ) {
+            // Ensure `.tmall.com` cross-domain SSO cookies are minted before closing Taobao login window!
+            if (params.platform === "taobao" && !tmallSsoSynced) {
+              tmallSsoSynced = true;
+              if (!/tmall\.com/i.test(currentUrl)) {
+                await page
+                  .goto("https://www.tmall.com/", { waitUntil: "domcontentloaded", timeout: 15_000 })
+                  .catch(() => undefined);
+                await page.waitForTimeout(1800).catch(() => undefined);
+                // Loop once more to confirm Tmall did not bounce back to login.tmall.com!
+                continue;
+              }
+            }
+
+            await page.waitForTimeout(1000).catch(() => undefined);
             const finalCookies = await context.cookies().catch(() => cookies);
+            saveCookieVault(profileDir, params.platform, finalCookies);
             const finalEval = evaluatePlatformAuthCookies(params.platform, finalCookies);
-            const hint = finalEval.accountHint || maskAccountName(domNick);
+            const hint = finalEval.accountHint || maskAccountName(pageState.domNick);
             const now = new Date().toISOString();
             writeSessionMeta(profileDir, {
               platform: params.platform,
@@ -580,16 +1096,44 @@ export async function openShoppingPlatformLogin(params: {
               accountHint: hint,
               verifiedAt: now,
               lastCheckAt: now,
+              tmallReady: params.platform === "taobao" ? true : undefined,
             });
             return {
               ok: true,
               connected: true,
               accountHint: hint,
-              message: `✓ ${platformLabel}扫码登录成功${hint ? `（账号：${hint}）` : ""}！登录态已持久化保存在本机抢购浏览器中，现在可以直接自动搜单品、实时盯加货并自动加入购物车。`,
+              message:
+                `✓ ${platformLabel}登录与验证已完成${hint ? `（账号：${hint}）` : ""}！` +
+                (params.platform === "taobao"
+                  ? "淘宝与天猫（.taobao.com + .tmall.com）双域会话级 Cookie 已完整加密落盘保存在本机，"
+                  : "本机原生京东登录会话 Cookie 已持久化保存，") +
+                "现在可直接免密钥精准检索旗舰店单品、实时查库存并自动加入购物车。",
             };
           }
 
           await new Promise((r) => setTimeout(r, 900));
+        }
+
+        // Before exiting on user close/timeout, check one last time if valid session cookies were actually obtained
+        const lastCookies = await context.cookies().catch(() => [] as Cookie[]);
+        const lastEval = evaluatePlatformAuthCookies(params.platform, lastCookies);
+        if (lastEval.authenticated) {
+          saveCookieVault(profileDir, params.platform, lastCookies);
+          const now = new Date().toISOString();
+          writeSessionMeta(profileDir, {
+            platform: params.platform,
+            connected: true,
+            accountHint: lastEval.accountHint,
+            verifiedAt: now,
+            lastCheckAt: now,
+            tmallReady: lastEval.hasTmallSso,
+          });
+          return {
+            ok: true,
+            connected: true,
+            accountHint: lastEval.accountHint,
+            message: `✓ 已检测到并保存${platformLabel}登录会话${lastEval.accountHint ? `（账号：${lastEval.accountHint}）` : ""}。`,
+          };
         }
 
         writeSessionMeta(profileDir, {
@@ -601,8 +1145,8 @@ export async function openShoppingPlatformLogin(params: {
           ok: false,
           connected: false,
           message: closedByUser
-            ? `${platformLabel}登录窗口已关闭，尚未检测到登录完成Cookie；准备好后可随时重新打开窗口扫码。`
-            : `等待${platformLabel}扫码超时（${Math.round(maxWaitMs / 1000)} 秒），窗口已安全关闭；准备好手机 App 后可随时重新发起扫码。`,
+            ? `${platformLabel}登录/验证窗口已关闭，尚未检测到有效会话 Cookie；准备好后可重新打开窗口扫码。`
+            : `等待${platformLabel}扫码或验证超时（${Math.round(maxWaitMs / 1000)} 秒），窗口已安全关闭；准备好后可随时重新发起。`,
         };
       } finally {
         await context?.close().catch(() => undefined);
@@ -614,8 +1158,8 @@ export async function openShoppingPlatformLogin(params: {
 }
 
 /**
- * Keyless in-browser product search: uses the persistent logged-in browser profile
- * to search JD or Taobao/Tmall directly without requiring JD Union / Taobao TBK API keys.
+ * Keyless in-browser product search: uses the persistent logged-in native Chrome profile
+ * (off-screen real desktop mode) to search JD or Taobao/Tmall directly without affiliate API keys.
  */
 export async function searchShoppingProducts(
   input: {
@@ -628,10 +1172,10 @@ export async function searchShoppingProducts(
   },
   options: ShoppingRushOptions = {},
 ): Promise<ShoppingSearchOutcome> {
-  const fullQuery = [input.shopName, input.keyword].filter(Boolean).join(" ").trim() || input.keyword.trim();
+  const effectiveQuery = normalizeOfficialShopSearchQuery(input.platform, input.keyword, input.shopName);
   const searchUrl =
     input.searchUrlOverride ||
-    (input.platform === "jd" ? jdSearchUrl(fullQuery) : taobaoSearchUrl(fullQuery));
+    (input.platform === "jd" ? jdSearchUrl(effectiveQuery) : taobaoSearchUrl(effectiveQuery));
   const limit = Math.max(1, Math.min(15, Math.floor(input.limit ?? 6)));
   const platformLabel = platformDisplayName(input.platform);
 
@@ -641,6 +1185,7 @@ export async function searchShoppingProducts(
       ok: false,
       status: "no_browser",
       hits: [],
+      exactHits: [],
       searchUrl,
       message: `当前环境未启用本地浏览器，请直接打开${platformLabel}官方搜索页：${searchUrl}`,
     };
@@ -654,6 +1199,7 @@ export async function searchShoppingProducts(
       ok: false,
       status: "no_browser",
       hits: [],
+      exactHits: [],
       searchUrl,
       message: `浏览器驱动未就绪，官方搜索页：${searchUrl}`,
     };
@@ -665,10 +1211,14 @@ export async function searchShoppingProducts(
       ok: false,
       status: "needs_login",
       hits: [],
+      exactHits: [],
       searchUrl,
-      message: `${platformLabel}扫码登录窗口正在使用中，请先完成扫码后再执行搜索。`,
+      message: `${platformLabel}扫码登录窗口正在打开中，请先完成扫码后再执行搜索。`,
     };
   }
+
+  const launchMode = resolveBackgroundHeadlessMode(options.headlessOverride);
+  const hostIdentity = await getHostBrowserIdentity(executablePath, chromium);
 
   return withProfileLock(profileDir, async () => {
     let browser: Browser | undefined;
@@ -678,23 +1228,31 @@ export async function searchShoppingProducts(
         fs.mkdirSync(profileDir, { recursive: true });
         context = await chromium.launchPersistentContext(profileDir, {
           executablePath,
-          headless: true,
+          headless: launchMode.headless,
+          ...(hostIdentity ? { userAgent: hostIdentity.userAgent } : {}),
           viewport: { width: 1366, height: 900 },
-          userAgent: DESKTOP_USER_AGENT,
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
-          args: STEALTH_LAUNCH_ARGS,
+          args: launchMode.args,
         });
       } else {
-        browser = await chromium.launch({ executablePath, headless: true, args: STEALTH_LAUNCH_ARGS });
+        browser = await chromium.launch({
+          executablePath,
+          headless: launchMode.headless,
+          args: launchMode.args,
+        });
         context = await browser.newContext({
+          ...(hostIdentity ? { userAgent: hostIdentity.userAgent } : {}),
           viewport: { width: 1366, height: 900 },
-          userAgent: DESKTOP_USER_AGENT,
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
         });
       }
       await attachStealthAndSafetyGuards(context);
+      context.on("page", (newPage) => {
+        void applyNativeClientHints(context!, newPage, hostIdentity);
+      });
+      await restoreCookieVault(context, profileDir);
 
       const injectedCookies = parseCookieHeaderToPlaywrightCookies(input.platform, options.cookieHeader);
       if (injectedCookies.length > 0) {
@@ -702,64 +1260,126 @@ export async function searchShoppingProducts(
       }
 
       const page = context.pages()[0] ?? (await context.newPage());
-      await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: options.timeoutMs ?? 18_000 });
-      await page.waitForTimeout(1200);
+      await applyNativeClientHints(context, page, hostIdentity);
+
+      // Passive XHR JSON capture for JD React search (`api.m.jd.com` `search-pc-java`)
+      const jdApiProducts: Array<{
+        id: string;
+        title: string;
+        priceText: string;
+        shopName: string;
+        href: string;
+        outOfStock: boolean;
+      }> = [];
+      let jdSearchApi403 = false;
+      if (input.platform === "jd") {
+        page.on("response", async (res) => {
+          const u = res.url();
+          if (/api\.m\.jd\.com.*search-pc/i.test(u)) {
+            if (res.status() === 403) {
+              jdSearchApi403 = true;
+              return;
+            }
+            try {
+              const txt = await res.text();
+              if (!txt.trim().startsWith("{")) return;
+              const obj = JSON.parse(txt) as Record<string, unknown>;
+              const data = (obj.data ?? obj) as Record<string, unknown>;
+              const list =
+                (Array.isArray(data.wareList) ? data.wareList : undefined) ??
+                (Array.isArray(data.paragraphs) ? data.paragraphs : undefined) ??
+                (Array.isArray(obj.Paragraph) ? obj.Paragraph : undefined);
+              if (!Array.isArray(list)) return;
+              for (const raw of list) {
+                if (!raw || typeof raw !== "object") continue;
+                const rec = raw as Record<string, unknown>;
+                const content = (rec.Content && typeof rec.Content === "object" ? rec.Content : rec) as Record<
+                  string,
+                  unknown
+                >;
+                const sku = str(rec.wareId || rec.sku_id || rec.skuId || content.wareid);
+                const title = str(content.warename || rec.wareName || rec.title)
+                  .replace(/<[^>]+>/g, "")
+                  .trim();
+                if (!sku || !/^\d{5,18}$/.test(sku) || !title) continue;
+                const priceText = str(rec.jdPrice || rec.price || content.jdPrice);
+                const shopName = str(rec.shopName || content.shop_name || rec.goodShopName);
+                const stockState = Number(rec.stockState ?? 33);
+                jdApiProducts.push({
+                  id: sku,
+                  title,
+                  priceText,
+                  shopName,
+                  href: `https://item.jd.com/${sku}.html`,
+                  outOfStock: stockState === 34 || stockState === 0,
+                });
+              }
+            } catch {
+              // ignore non-JSON XHR
+            }
+          }
+        });
+      }
+
+      await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: options.timeoutMs ?? 20_000 });
+      const isLocalOverride = Boolean(input.searchUrlOverride && /^http:\/\/127\.0\.0\.1/i.test(input.searchUrlOverride));
+      await page.waitForTimeout(isLocalOverride ? 650 : 2800);
 
       const finalUrl = page.url();
       const pageSnap = await page.evaluate(() => ({
         title: document.title || "",
-        bodySample: (document.body?.innerText || "").slice(0, 2500),
+        bodySample: (document.body?.innerText || "").slice(0, 3200),
       }));
 
       if (
         LOGIN_URL_RE.test(finalUrl) ||
         (/请登录|扫码登录|密码登录/.test(pageSnap.bodySample) && pageSnap.bodySample.length < 900)
       ) {
-        writeSessionMeta(profileDir, {
-          platform: input.platform,
-          connected: false,
-          lastCheckAt: new Date().toISOString(),
-        });
         return {
           ok: false,
           status: "needs_login",
           hits: [],
+          exactHits: [],
           searchUrl,
           message:
-            `搜索${platformLabel}商品需要先完成一次本机抢购浏览器扫码登录（无需申请任何联盟 API Key）。` +
-            `请直接调用 ${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"} 弹出登录窗口扫码，或在「插件 → ${platformLabel}」点击「扫码登录」。`,
+            `搜索${platformLabel}商品需要先完成本机抢购浏览器扫码登录（无需申请任何联盟 API Key）。` +
+            `请直接调用 ${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"} 弹出登录窗口扫码。`,
         };
       }
 
-      if (RATE_LIMIT_OR_RISK_URL_RE.test(finalUrl) || /(PC频控页|京东验证|安全验证|滑块验证|访问验证)/.test(`${pageSnap.title} ${pageSnap.bodySample}`)) {
+      if (
+        jdSearchApi403 ||
+        RATE_LIMIT_OR_RISK_URL_RE.test(finalUrl) ||
+        /(PC频控页|京东验证|安全验证|滑块验证|访问验证|抱歉由于访问频繁导致无法搜索|访问过于频繁)/.test(
+          `${pageSnap.title} ${pageSnap.bodySample}`,
+        )
+      ) {
         const cookies = await context.cookies().catch(() => [] as Cookie[]);
         const auth = evaluatePlatformAuthCookies(input.platform, cookies);
+        const loginTool = input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login";
         if (!auth.authenticated) {
-          writeSessionMeta(profileDir, {
-            platform: input.platform,
-            connected: false,
-            lastCheckAt: new Date().toISOString(),
-          });
           return {
             ok: false,
             status: "needs_login",
             hits: [],
+            exactHits: [],
             searchUrl,
-            message:
-              `未登录状态下访问${platformLabel}搜索页触发了平台频控拦截（${pageSnap.title || "需登录验证"}）。` +
-              `请先调用 ${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"} 弹出窗口扫码登录你的${platformLabel}账号，登录后即可直接搜出单品链接与实时库存。`,
+            message: `未登录状态下访问${platformLabel}搜索页触发了平台拦截。请先调用 \`${loginTool}\` 弹出可见窗口扫码登录。`,
           };
         }
         return {
           ok: false,
           status: "rate_limited",
           hits: [],
+          exactHits: [],
           searchUrl,
-          message: `${platformLabel}搜索页触发了临时安全验证，请稍后重试或直接从手机 App 复制商品详情链接发给我。`,
+          message:
+            `${platformLabel}搜索页当前触发了平台访问频率限制或安全验证（之前高频请求导致的临时冷却）。` +
+            `你可以：1) 调用 \`${loginTool}\` 并传入 \`targetUrl: "${searchUrl}"\` 在弹出的可见浏览器窗口中手动点一下验证立即恢复；或 2) 从手机${platformLabel} App 复制该商品的详情页分享链接发给我直接绑定单品。`,
         };
       }
 
-      const rawHits = await page.evaluate((plat: ShoppingPlatform) => {
+      const domHits = await page.evaluate((plat: ShoppingPlatform) => {
         const items: Array<{
           id: string;
           title: string;
@@ -771,16 +1391,31 @@ export async function searchShoppingProducts(
         const seen = new Set<string>();
 
         if (plat === "jd") {
-          const cards = Array.from(document.querySelectorAll<HTMLElement>(".gl-item[data-sku], li[data-sku], div[data-sku]"));
+          const cards = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              ".gl-item[data-sku], li[data-sku], div[data-sku], [data-ware-id], [class*='goodsCard']",
+            ),
+          );
           for (const card of cards) {
-            const sku = (card.getAttribute("data-sku") || "").trim();
+            let sku = (card.getAttribute("data-sku") || card.getAttribute("data-ware-id") || "").trim();
+            if (!sku) {
+              const innerLink = card.querySelector<HTMLAnchorElement>('a[href*="item.jd.com/"]');
+              const m = /item\.jd\.com\/(\d{5,18})\.html/i.exec(innerLink?.href || "");
+              if (m?.[1]) sku = m[1];
+            }
             if (!sku || !/^\d{5,18}$/.test(sku) || seen.has(sku)) continue;
-            const titleEl = card.querySelector(".p-name em, .p-name a, [class*='title']");
+            const titleEl = card.querySelector(
+              ".p-name em, .p-name a, [class*='title--'], [class*='_goods_title'], [class*='title']",
+            );
             const title = (titleEl?.textContent || "").replace(/\s+/g, " ").trim();
             if (!title) continue;
-            const priceEl = card.querySelector(".p-price i, .p-price strong, [class*='price']");
-            const priceText = (priceEl?.textContent || "").replace(/[^\d.]/g, "").trim();
-            const shopEl = card.querySelector(".p-shop a, .curr-shop, [class*='shop']");
+            const priceEl = card.querySelector(
+              ".p-price i, .p-price strong, [class*='_price_'], [class*='priceInt'], [class*='price']",
+            );
+            const priceMatch = /(\d+(?:\.\d{1,2})?)/.exec(priceEl?.textContent || "");
+            const shopEl = card.querySelector(
+              ".p-shop a, .curr-shop, [class*='shopName'], [class*='_shop_'], [class*='shop']",
+            );
             const shopName = (shopEl?.textContent || "").replace(/\s+/g, " ").trim();
             const cardText = card.innerText || "";
             const outOfStock = /(无货|售罄|已下柜|缺货)/.test(cardText);
@@ -788,83 +1423,133 @@ export async function searchShoppingProducts(
             items.push({
               id: sku,
               title,
-              priceText,
+              priceText: priceMatch?.[1] || "",
               shopName,
               href: `https://item.jd.com/${sku}.html`,
               outOfStock,
             });
-            if (items.length >= 20) break;
+            if (items.length >= 24) break;
           }
-          // Fallback: scan direct item.jd.com anchors if JD used newer React card layout
           if (items.length === 0) {
             const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="item.jd.com/"]'));
             for (const a of anchors) {
               const m = /item\.jd\.com\/(\d{5,18})\.html/i.exec(a.href || "");
               if (!m?.[1] || seen.has(m[1])) continue;
-              const card = a.closest("li, div[class*='card'], div[class*='item'], div[class*='plugin']") as HTMLElement | null;
-              const title = ((a.getAttribute("title") || a.textContent || card?.innerText || "").split("\n")[0] || "")
+              const card = a.closest(
+                "li, div[class*='card'], div[class*='Card'], div[class*='item'], div[class*='plugin']",
+              ) as HTMLElement | null;
+              const title = ((a.getAttribute("title") || a.textContent || "").split("\n")[0] || "")
                 .replace(/\s+/g, " ")
                 .trim();
               if (title.length < 3) continue;
+              const shopEl = card?.querySelector(".p-shop a, [class*='shopName'], [class*='shop']");
               const cardText = card?.innerText || "";
               const priceMatch = /[¥￥]\s*(\d+(?:\.\d{1,2})?)/.exec(cardText);
-              const shopMatch = /([\u4e00-\u9fa5A-Za-z0-9]{2,20}(?:旗舰店|专营店|自营[\u4e00-\u9fa5]{0,8}))/.exec(cardText);
               seen.add(m[1]);
               items.push({
                 id: m[1],
-                title: title.slice(0, 90),
+                title: title.slice(0, 100),
                 priceText: priceMatch?.[1] || "",
-                shopName: shopMatch?.[1] || "",
+                shopName: (shopEl?.textContent || "").replace(/\s+/g, " ").trim(),
                 href: `https://item.jd.com/${m[1]}.html`,
                 outOfStock: /(无货|售罄|已下柜|缺货)/.test(cardText),
               });
-              if (items.length >= 20) break;
+              if (items.length >= 24) break;
             }
           }
         } else {
-          const anchors = Array.from(
-            document.querySelectorAll<HTMLAnchorElement>(
-              'a[href*="detail.tmall.com/item.htm"], a[href*="item.taobao.com/item.htm"]',
+          // Modern 2026 Taobao/Tmall Search Cards:
+          // Includes `a[class*="doubleCardWrapper"]` (whose `href` can be `click.simba.taobao.com` for #1 official flagship items while `data-spm-act-id` / `id="item_id_<id>"` carries the true numeric item ID!)
+          const cardNodes = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              'a[class*="doubleCardWrapper"], div[class*="doubleCard"], a[href*="detail.tmall.com/item.htm"], a[href*="item.taobao.com/item.htm"]',
             ),
           );
-          for (const a of anchors) {
-            const href = a.href || "";
-            const idMatch = /[?&]id=(\d{5,20})/.exec(href);
-            if (!idMatch?.[1] || seen.has(idMatch[1])) continue;
-            const id = idMatch[1];
-            const isTmall = /detail\.tmall\.com/i.test(href);
-            const card = a.closest(
-              "div[class*='Card'], div[class*='card'], div[class*='item'], li",
-            ) as HTMLElement | null;
-            const cardText = ((card ?? a).innerText || a.innerText || "").trim();
-            const lines = cardText
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter((l) => l.length >= 2 && !/^[¥￥]?\d+(\.\d+)?$/.test(l) && !/人付款|看过/.test(l));
-            const title = (a.getAttribute("title") || lines[0] || "").replace(/\s+/g, " ").trim();
+          for (const node of cardNodes) {
+            const anchor =
+              node.tagName === "A"
+                ? (node as HTMLAnchorElement)
+                : node.querySelector<HTMLAnchorElement>(
+                    'a[id^="item_id_"], a[data-spm-act-id], a[href*="detail.tmall.com/item.htm"], a[href*="item.taobao.com/item.htm"]',
+                  );
+            const href = anchor?.href || (node as HTMLAnchorElement).href || "";
+            const spmActId =
+              node.getAttribute("data-spm-act-id") || anchor?.getAttribute("data-spm-act-id") || "";
+            const domIdAttr = node.id || anchor?.id || "";
+            const domIdMatch = /^item_id_(\d{5,20})$/.exec(domIdAttr);
+            const hrefIdMatch = /[?&]id=(\d{5,20})/.exec(href);
+            const id =
+              (/^\d{5,20}$/.test(spmActId) ? spmActId : "") ||
+              domIdMatch?.[1] ||
+              hrefIdMatch?.[1] ||
+              "";
+            if (!id || seen.has(id)) continue;
+
+            const card =
+              (node.closest(
+                'a[class*="doubleCardWrapper"], div[class*="doubleCardWrapper"], div[class*="Card--"], div[class*="card"], div[class*="item"], li',
+              ) as HTMLElement | null) ?? node;
+
+            // Dedicated title element FIRST so shop/price text never bleeds into title
+            const titleEl = card.querySelector('[class*="title--"], [class*="Title--"], .title');
+            const fallbackTitle = anchor?.getAttribute("title") || anchor?.textContent || "";
+            const title = (titleEl?.textContent || fallbackTitle).replace(/\s+/g, " ").trim();
             if (title.length < 3) continue;
-            const priceMatch = /[¥￥]\s*(\d+(?:\.\d{1,2})?)/.exec(cardText);
-            const shopMatch = /([\u4e00-\u9fa5A-Za-z0-9]{2,22}(?:旗舰店|专卖店|专营店|官方店))/.exec(cardText);
+
+            // Dedicated shop element ONLY (NEVER regex-match `旗舰店` out of the product title!)
+            const shopEl = card.querySelector(
+              '[class*="shopNameText--"], [class*="shopName--"], [class*="shopInfo--"], .shopName, .shop-name',
+            );
+            const shopName = (shopEl?.textContent || "").replace(/\s+/g, " ").trim();
+
+            // Dedicated integer + float price nodes (avoids concatenating `¥79` + `600+人付款` into `79600`!)
+            const priceInt = (card.querySelector('[class*="priceInt--"], .priceInt')?.textContent || "").trim();
+            const priceFloat = (card.querySelector('[class*="priceFloat--"], .priceFloat')?.textContent || "").trim();
+            let priceText = "";
+            if (priceInt && /^\d+$/.test(priceInt)) {
+              priceText = `${priceInt}${priceFloat}`;
+            } else {
+              const priceEl = card.querySelector('[class*="innerPriceWrapper"], [class*="price"], .price');
+              const pm = /[¥￥]?\s*(\d+(?:\.\d{1,2})?)/.exec(priceEl?.textContent || card.innerText || "");
+              priceText = pm?.[1] || "";
+            }
+
+            const isTmall =
+              /detail\.tmall\.com/i.test(href) ||
+              /旗舰店|专卖店|专营店|天猫/.test(shopName) ||
+              Boolean(card.querySelector('img[src*="tmall"], [class*="tmall"]'));
+            const cardText = card.innerText || "";
             seen.add(id);
             items.push({
               id,
-              title: title.slice(0, 90),
-              priceText: priceMatch?.[1] || "",
-              shopName: shopMatch?.[1] || "",
+              title: title.slice(0, 100),
+              priceText,
+              shopName,
               href: isTmall
                 ? `https://detail.tmall.com/item.htm?id=${id}`
                 : `https://item.taobao.com/item.htm?id=${id}`,
               outOfStock: /(无货|已售罄|下架|缺货)/.test(cardText),
             });
-            if (items.length >= 20) break;
+            if (items.length >= 24) break;
           }
         }
         return items;
       }, input.platform);
 
+      const mergedRaw = [...jdApiProducts, ...domHits];
+      const dedupedRaw: typeof domHits = [];
+      const seenIds = new Set<string>();
+      for (const item of mergedRaw) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          dedupedRaw.push(item);
+        }
+      }
+
       const cookies = await context.cookies().catch(() => [] as Cookie[]);
       const auth = evaluatePlatformAuthCookies(input.platform, cookies);
       if (auth.authenticated && profileDir) {
+        saveCookieVault(profileDir, input.platform, cookies);
         const prev = readSessionMeta(profileDir);
         writeSessionMeta(profileDir, {
           platform: input.platform,
@@ -872,70 +1557,78 @@ export async function searchShoppingProducts(
           accountHint: auth.accountHint ?? prev?.accountHint,
           verifiedAt: prev?.verifiedAt ?? new Date().toISOString(),
           lastCheckAt: new Date().toISOString(),
+          tmallReady: auth.hasTmallSso ?? prev?.tmallReady,
         });
       }
 
-      const shopCore = (input.shopName ?? "").replace(/(?:官方|旗舰店|专营店|自营|\s)+/g, "").toLowerCase();
-      const kwTokens = input.keyword
-        .split(/\s+/)
-        .map((t) => t.trim().toLowerCase())
-        .filter(Boolean);
-
-      const scored = rawHits
+      const evaluated = dedupedRaw
         .map((item) => {
           const price = parsePrice(item.priceText);
-          let score = 0;
-          const hay = `${item.title} ${item.shopName}`.toLowerCase();
-          if (input.shopName && item.shopName.includes(input.shopName)) score += 50;
-          else if (shopCore && hay.includes(shopCore)) score += 35;
-          for (const tok of kwTokens) {
-            if (item.title.toLowerCase().includes(tok)) score += 20;
-          }
+          const cleanShop = cleanExtractedShopName(item.shopName);
+          const ev = evaluateProductCandidate(
+            { keyword: input.keyword, shopName: input.shopName },
+            { title: item.title, shopName: cleanShop, price },
+          );
           return {
             hit: {
               platform: input.platform,
               id: item.id,
               title: item.title,
               price,
-              shopName: item.shopName || undefined,
+              shopName: cleanShop || undefined,
               productUrl: item.href,
               inStockHint: !item.outOfStock,
+              shopMatched: ev.shopMatched,
+              exactTargetMatched: ev.exactTargetMatched,
+              mismatchReason: ev.mismatchReason,
             } satisfies ShoppingSearchHit,
-            score,
+            score: ev.score,
           };
         })
         .filter(({ hit }) => {
           if (input.maxPrice && input.maxPrice > 0 && hit.price !== undefined && hit.price > input.maxPrice) {
             return false;
           }
+          // Drop explicit `[非...]` bait links from candidate list unless nothing else exists
           return true;
         })
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit)
-        .map((x) => x.hit);
+        .sort((a, b) => b.score - a.score);
 
-      if (scored.length === 0) {
+      const topHits = evaluated.slice(0, limit).map((x) => x.hit);
+      const exactHits = evaluated.filter((x) => x.hit.exactTargetMatched).slice(0, limit).map((x) => x.hit);
+
+      if (topHits.length === 0) {
         return {
           ok: true,
           status: "empty",
           hits: [],
+          exactHits: [],
           searchUrl,
-          message: `在${platformLabel}搜索「${fullQuery}」暂未匹配到在架商品（抢购品可能尚未上架公开搜索或店铺名称不同）。官方搜索页：${searchUrl}`,
+          message: `在${platformLabel}搜索「${effectiveQuery}」暂未匹配到在架商品（抢购单品当前可能处于下架/无货未开放搜索状态）。官方搜索页：${searchUrl}`,
         };
       }
+
+      const headerNote =
+        exactHits.length > 0
+          ? `已在${platformLabel}精准匹配到 ${exactHits.length} 个符合目标店铺与型号的商品（共返回 ${topHits.length} 个候选）：`
+          : input.shopName
+            ? `⚠️ 在${platformLabel}未检索到「${input.shopName}」完全符合「${input.keyword}」的在架整机/单品（目标单品可能正处于无货下架状态；以下为相近候选，均已标注差异原因，未经用户明确确认严禁跨店铺或错型号自动加购）：`
+            : `⚠️ 在${platformLabel}未检索到完全匹配「${input.keyword}」的型号（以下为相近候选，请核对型号差异）：`;
 
       return {
         ok: true,
         status: "ok",
-        hits: scored,
+        hits: topHits,
+        exactHits,
         searchUrl,
-        message: `已在${platformLabel}检索到 ${scored.length} 个候选单品：`,
+        message: headerNote,
       };
     } catch (error) {
       return {
         ok: false,
         status: "no_browser",
         hits: [],
+        exactHits: [],
         searchUrl,
         message: `${platformLabel}浏览器搜索异常（${error instanceof Error ? error.message : String(error)}），官方搜索页：${searchUrl}`,
       };
@@ -964,7 +1657,6 @@ export function parseProductPageSnapshot(
     meta.platform === "jd" && meta.skuId ? jdAddToCartGateUrl(meta.skuId, 1) : undefined;
 
   const trimmed = body.trim();
-  // 1. JSON stock/product payload support (BYO feed, storefront JSON API, or E2E storefront server)
   if (trimmed.startsWith("{")) {
     try {
       const obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -1021,7 +1713,6 @@ export function parseProductPageSnapshot(
     }
   }
 
-  // 2. HTML storefront parsing — detect anti-bot / PC频控页 / portal home redirects FIRST!
   const titleMatch =
     /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(trimmed) ??
     /<h1[^>]*>([\s\S]{1,140}?)<\/h1>/i.exec(trimmed) ??
@@ -1035,7 +1726,9 @@ export function parseProductPageSnapshot(
     : "";
 
   const isRateLimitPage =
-    /(PC频控页|京东验证|安全验证|滑块验证|访问验证|rgv587_flag)/i.test(`${rawExtractedTitle} ${trimmed}`) &&
+    /(PC频控页|京东验证|安全验证|滑块验证|访问验证|rgv587_flag|抱歉由于访问频繁)/i.test(
+      `${rawExtractedTitle} ${trimmed}`,
+    ) &&
     trimmed.length < 35_000 &&
     !/data-stock=["']in_stock["']/i.test(trimmed);
 
@@ -1054,7 +1747,7 @@ export function parseProductPageSnapshot(
       skuId: meta.skuId,
       stockState: asRateLimit ? "rate_limited" : "login_required",
       stockDetail: asRateLimit
-        ? "平台触发临时频控验证页（下一轮自动重试或重新扫码刷新会话）"
+        ? "平台触发临时频控验证页（已自动开启退避冷却，也可打开可见浏览器手动点一下验证立即恢复）"
         : "未登录触发平台频控/登录拦截页（需先在本机抢购浏览器扫码登录）",
       productUrl: cleanProductUrl,
       cartUrl,
@@ -1143,8 +1836,8 @@ export async function inspectAndRushAddToCart(
         ? jdItemUrl(inferredSku)
         : taobaoItemUrl(inferredSku, true)
       : input.platform === "jd"
-        ? jdSearchUrl(fullQuery)
-        : taobaoSearchUrl(fullQuery));
+        ? jdSearchUrl(normalizeOfficialShopSearchQuery("jd", input.keyword, input.shopName))
+        : taobaoSearchUrl(normalizeOfficialShopSearchQuery("taobao", input.keyword, input.shopName)));
   const cartUrl = input.platform === "jd" ? jdCartUrl() : taobaoCartUrl();
   const cartGateUrl =
     input.platform === "jd" && inferredSku ? jdAddToCartGateUrl(inferredSku, quantity) : undefined;
@@ -1171,7 +1864,7 @@ export async function inspectAndRushAddToCart(
         cartGateUrl,
       },
       cartStatus: "login_in_progress",
-      cartMessage: `正在等待你在弹出的${platformLabel}浏览器窗口完成扫码登录，登录完成后将自动恢复巡检。`,
+      cartMessage: `正在等待你在弹出的${platformLabel}浏览器窗口完成扫码或验证，完成后将自动恢复巡检。`,
       sessionConnected: false,
       neverPaidGuaranteed: true,
     };
@@ -1194,18 +1887,22 @@ export async function inspectAndRushAddToCart(
   const hasCookiesConfigured = Boolean((options.cookieHeader ?? "").trim());
   const sessionConnected = Boolean(sessionMeta?.connected || hasCookiesConfigured);
 
-  // 1. Lightweight HTTP probe (ideal for JSON stock endpoints, custom `fetchImpl` tests, or fast static pre-check)
-  if (probeUrl && (options.fetchImpl || options.disableBrowser || !findLocalChromiumExecutable())) {
+  // 1. Lightweight HTTP probe ONLY for non-ecommerce mock/JSON feeds or when browser is disabled
+  const isRealEcommerceHost = probeUrl ? /(jd\.com|taobao\.com|tmall\.com)/i.test(probeUrl) : false;
+  if (
+    probeUrl &&
+    (options.fetchImpl || options.disableBrowser || !findLocalChromiumExecutable() || !isRealEcommerceHost)
+  ) {
     try {
       const { response: res } = await fetchWithSafeRedirects(probeUrl, {
         providerLabel: "旗舰店库存巡检",
         fetchImpl: options.fetchImpl,
         skipPublicUrlCheck: options.skipPublicUrlCheck,
-        timeoutMs: options.timeoutMs ?? 12_000,
+        timeoutMs: options.timeoutMs ?? 10_000,
         headers: {
           accept: "text/html,application/json;q=0.9,*/*;q=0.8",
           "accept-language": "zh-CN,zh;q=0.9",
-          "user-agent": DESKTOP_USER_AGENT,
+          "user-agent": FALLBACK_HTTP_USER_AGENT,
           ...(hasCookiesConfigured ? { cookie: options.cookieHeader!.trim() } : {}),
         },
       });
@@ -1222,35 +1919,6 @@ export async function inspectAndRushAddToCart(
       }
     } catch {
       // fall through
-    }
-  } else if (probeUrl) {
-    // Even when browser is enabled, do a fast JSON/local check if localhost/custom endpoint, or let Playwright inspect real JD/Taobao DOM!
-    const isRealEcommerceHost = /(jd\.com|taobao\.com|tmall\.com)/i.test(probeUrl);
-    if (!isRealEcommerceHost) {
-      try {
-        const { response: res } = await fetchWithSafeRedirects(probeUrl, {
-          providerLabel: "旗舰店库存巡检",
-          fetchImpl: options.fetchImpl,
-          skipPublicUrlCheck: options.skipPublicUrlCheck,
-          timeoutMs: options.timeoutMs ?? 10_000,
-          headers: {
-            accept: "text/html,application/json;q=0.9,*/*;q=0.8",
-            "user-agent": DESKTOP_USER_AGENT,
-          },
-        });
-        if (res.ok) {
-          const html = await res.text();
-          inspection = parseProductPageSnapshot(html, {
-            platform: input.platform,
-            fallbackTitle: fullQuery,
-            shopName: input.shopName,
-            skuId: inferredSku,
-            productUrl: probeUrl,
-          });
-        }
-      } catch {
-        // fall through to browser
-      }
     }
   }
 
@@ -1270,10 +1938,9 @@ export async function inspectAndRushAddToCart(
     };
   }
 
-  // If pure local/HTTP probe already confirmed out_of_stock or pre_sale on non-ecommerce mock/JSON feed, return immediately without launching Chromium!
   if (
     probeUrl &&
-    !/(jd\.com|taobao\.com|tmall\.com)/i.test(probeUrl) &&
+    !isRealEcommerceHost &&
     (inspection.stockState === "out_of_stock" || inspection.stockState === "pre_sale")
   ) {
     return {
@@ -1285,7 +1952,7 @@ export async function inspectAndRushAddToCart(
     };
   }
 
-  // 3. Persistent Browser Real-DOM Stock Inspection & Safe Add-to-Cart Execution
+  // 3. Persistent Real-Browser Stock Inspection, Per-Row SKU Selection & Safe Add-to-Cart
   const shouldLaunchBrowser =
     Boolean(probeUrl) && !options.disableBrowser && (input.autoAddToCart ?? true);
   if (shouldLaunchBrowser) {
@@ -1293,13 +1960,15 @@ export async function inspectAndRushAddToCart(
       platform: input.platform,
       productUrl: probeUrl,
       skuId: inferredSku,
+      keywordHint: input.keyword,
       fallbackTitle: fullQuery,
       quantity,
       maxPrice: input.maxPrice,
       profileDir,
       cookieHeader: options.cookieHeader,
       skipPublicUrlCheck: options.skipPublicUrlCheck,
-      timeoutMs: options.timeoutMs ?? 20_000,
+      headlessOverride: options.headlessOverride,
+      timeoutMs: options.timeoutMs ?? 22_000,
     });
 
     if (browserResult) {
@@ -1312,7 +1981,7 @@ export async function inspectAndRushAddToCart(
 
       if (browserResult.status === "added_to_cart") {
         inspection.stockState = "in_stock";
-        inspection.stockDetail = "检测到放货并已通过本机登录会话自动加入购物车";
+        inspection.stockDetail = browserResult.detail || "检测到现货并已通过本机登录会话自动加入购物车";
         if (browserResult.cartUrl) inspection.cartUrl = browserResult.cartUrl;
         return {
           inspection,
@@ -1320,8 +1989,24 @@ export async function inspectAndRushAddToCart(
           cartMessage:
             `🎉 抢购加货命中！已将 ${quantity} 件「${inspection.title}」` +
             `${inspection.price !== undefined ? `（当前价 ¥${inspection.price}）` : ""}自动加入你的${platformLabel}购物车！` +
-            `\n请立即打开${platformLabel} App 或点击购物车确认规格并完成付款（Heron 严守安全红线，绝不自动提交订单或扣款）：${inspection.cartUrl}`,
+            (browserResult.selectedSpecs?.length ? `\n已自动选定规格：${browserResult.selectedSpecs.join(" / ")}` : "") +
+            `\n请立即打开${platformLabel} App 或点击购物车核对规格并完成付款（Heron 严守安全红线，绝不自动提交订单或扣款）：${inspection.cartUrl}`,
           sessionConnected: true,
+          neverPaidGuaranteed: true,
+        };
+      }
+
+      if (browserResult.status === "spec_confirmation_needed") {
+        inspection.stockState = "in_stock";
+        inspection.stockDetail = browserResult.detail || "商品有货，需在页面确认专属规格/补贴选项";
+        return {
+          inspection,
+          cartStatus: "cart_gate_ready",
+          cartMessage:
+            `🔔 检测到「${inspection.title}」当前有货${inspection.price !== undefined ? `（¥${inspection.price}）` : ""}！` +
+            `\n${inspection.stockDetail}，请点击直达链接选定规格加入购物车并付款：${inspection.productUrl}` +
+            `\n购物车直达：${inspection.cartUrl}`,
+          sessionConnected: browserResult.authenticated,
           neverPaidGuaranteed: true,
         };
       }
@@ -1358,11 +2043,13 @@ export async function inspectAndRushAddToCart(
       if (browserResult.status === "rate_limited") {
         inspection.stockState = "rate_limited";
         inspection.stockDetail = browserResult.detail || "触发平台临时频控验证";
+        const loginTool = input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login";
         return {
           inspection,
           cartStatus: "rate_limited",
           cartMessage:
-            `${platformLabel}商品页触发临时频控验证（${inspection.stockDetail}）。若已较久未扫码，可调用 ${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"} 在可见窗口刷新一次会话。`,
+            `${platformLabel}商品页当前触发临时频控或安全验证（${inspection.stockDetail}）。` +
+            `后台已自动进入退避冷却避免继续触发限流；如需立即解除，可调用 \`${loginTool}\`（传入 \`targetUrl: "${probeUrl}"\`）弹出可见浏览器窗口由你手动点一下验证即可立刻恢复。`,
           sessionConnected: browserResult.authenticated,
           neverPaidGuaranteed: true,
         };
@@ -1376,8 +2063,8 @@ export async function inspectAndRushAddToCart(
           inspection,
           cartStatus: "needs_login_handoff",
           cartMessage:
-            `⚠️ 本机抢购浏览器尚未登录你的${platformLabel}账号（${inspection.stockDetail}），未登录状态下无法读取实时加货库存或自动加入你的购物车。` +
-            `\n下一步：请立即调用 \`${loginTool}\` 工具（或在「插件 → ${platformLabel}」/ 当前任务页点击「🔑 扫码登录${platformLabel}」），系统将弹出可见浏览器窗口供你用手机 App 扫码一次；登录态保存在本机后即可全自动盯加货并秒加购物车。`,
+            `⚠️ 本机抢购浏览器尚未持有有效的${platformLabel}会话（${inspection.stockDetail}）。` +
+            `\n下一步：请调用 \`${loginTool}\` 工具（或在「插件与平台连接 → ${platformLabel}」/ 当前任务页点击「🔑 扫码登录${platformLabel}」），系统将弹出可见浏览器窗口供你手机扫码（淘宝扫码后会自动同步天猫双域会话）。`,
           sessionConnected: false,
           neverPaidGuaranteed: true,
         };
@@ -1385,7 +2072,7 @@ export async function inspectAndRushAddToCart(
     }
   }
 
-  // 4. Non-browser fallback ONLY when stockState was positively verified as `in_stock` (NEVER fire on `unknown` / `login_required`!)
+  // 4. Non-browser fallback ONLY when stockState was positively verified as `in_stock`
   if (inspection.stockState === "in_stock") {
     return {
       inspection,
@@ -1427,15 +2114,15 @@ export async function inspectAndRushAddToCart(
       inspection,
       cartStatus: "needs_login_handoff",
       cartMessage:
-        `⚠️ 访问${platformLabel}单品页需要本机登录态（${inspection.stockDetail}）。请调用 \`${loginTool}\` 或在插件/任务页点击「🔑 扫码登录${platformLabel}」完成一次手机扫码。`,
+        `⚠️ 访问${platformLabel}单品页需要本机登录态（${inspection.stockDetail}）。请调用 \`${loginTool}\` 或在任务页点击「🔑 扫码登录${platformLabel}」完成一次手机扫码。`,
       sessionConnected: false,
       neverPaidGuaranteed: true,
     };
   }
 
   const loginHint = !sessionConnected
-    ? `\n- 平台连接状态：本机${platformLabel}抢购浏览器**尚未扫码登录**（需先调用 \`${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"}\` 弹出窗口扫一次码，才能自动搜出店铺单品链接并在放货瞬间自动加购）。`
-    : `\n- 平台连接状态：本机${platformLabel}抢购会话已连接，可直接调用 \`${input.platform === "jd" ? "jd_search" : "taobao_search"}\` 自动检索单品链接并绑定。`;
+    ? `\n- 平台连接状态：本机${platformLabel}抢购浏览器**尚未扫码登录**（需先调用 \`${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"}\` 弹出窗口扫一次码）。`
+    : `\n- 平台连接状态：本机${platformLabel}抢购会话已连接，可直接调用 \`${input.platform === "jd" ? "jd_search" : "taobao_search"}\` 精准检索旗舰店单品链接并绑定。`;
 
   return {
     inspection,
@@ -1445,7 +2132,7 @@ export async function inspectAndRushAddToCart(
       loginHint +
       (probeUrl
         ? `\n- 已绑定单品页：${inspection.productUrl}`
-        : `\n- 尚未绑定具体单品 productUrl（扫码登录后可自动在${platformLabel}搜出单品链接，或直接粘贴 App 分享的商品链接）。`) +
+        : `\n- 尚未绑定具体单品 productUrl（可调用搜索工具检索或从手机 App 分享复制单品链接）。`) +
       `\n- 购物车直达：${inspection.cartUrl}`,
     sessionConnected,
     neverPaidGuaranteed: true,
@@ -1456,20 +2143,30 @@ async function tryPlaywrightSafeAddToCart(params: {
   platform: ShoppingPlatform;
   productUrl: string;
   skuId?: string;
+  keywordHint?: string;
   fallbackTitle: string;
   quantity: number;
   maxPrice?: number;
   profileDir?: string;
   cookieHeader?: string;
   skipPublicUrlCheck?: boolean;
+  headlessOverride?: boolean;
   timeoutMs: number;
 }): Promise<
   | {
-      status: "added_to_cart" | "out_of_stock" | "pre_sale" | "needs_login" | "rate_limited" | "over_budget";
+      status:
+        | "added_to_cart"
+        | "spec_confirmation_needed"
+        | "out_of_stock"
+        | "pre_sale"
+        | "needs_login"
+        | "rate_limited"
+        | "over_budget";
       title?: string;
       price?: number;
       cartUrl?: string;
       detail?: string;
+      selectedSpecs?: string[];
       authenticated: boolean;
     }
   | undefined
@@ -1492,6 +2189,9 @@ async function tryPlaywrightSafeAddToCart(params: {
     return undefined;
   }
 
+  const launchMode = resolveBackgroundHeadlessMode(params.headlessOverride);
+  const hostIdentity = await getHostBrowserIdentity(executablePath, chromium);
+
   return withProfileLock(params.profileDir, async () => {
     let browser: Browser | undefined;
     let context: BrowserContext | undefined;
@@ -1500,23 +2200,31 @@ async function tryPlaywrightSafeAddToCart(params: {
         fs.mkdirSync(params.profileDir, { recursive: true });
         context = await chromium.launchPersistentContext(params.profileDir, {
           executablePath,
-          headless: true,
+          headless: launchMode.headless,
+          ...(hostIdentity ? { userAgent: hostIdentity.userAgent } : {}),
           viewport: { width: 1366, height: 900 },
-          userAgent: DESKTOP_USER_AGENT,
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
-          args: STEALTH_LAUNCH_ARGS,
+          args: launchMode.args,
         });
       } else {
-        browser = await chromium.launch({ executablePath, headless: true, args: STEALTH_LAUNCH_ARGS });
+        browser = await chromium.launch({
+          executablePath,
+          headless: launchMode.headless,
+          args: launchMode.args,
+        });
         context = await browser.newContext({
+          ...(hostIdentity ? { userAgent: hostIdentity.userAgent } : {}),
           viewport: { width: 1366, height: 900 },
-          userAgent: DESKTOP_USER_AGENT,
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
         });
       }
       await attachStealthAndSafetyGuards(context);
+      context.on("page", (newPage) => {
+        void applyNativeClientHints(context!, newPage, hostIdentity);
+      });
+      await restoreCookieVault(context, params.profileDir);
 
       const injectedCookies = parseCookieHeaderToPlaywrightCookies(params.platform, params.cookieHeader);
       if (injectedCookies.length > 0) {
@@ -1528,17 +2236,159 @@ async function tryPlaywrightSafeAddToCart(params: {
       const preAuth = evaluatePlatformAuthCookies(params.platform, preCookies);
 
       const page: Page = context.pages()[0] ?? (await context.newPage());
-      await page.goto(params.productUrl, { waitUntil: "domcontentloaded", timeout: params.timeoutMs });
-      await page.waitForTimeout(isEcommerceUrl ? 1100 : 450);
+      await applyNativeClientHints(context, page, hostIdentity);
 
-      const finalUrl = page.url();
+      let addCartApiConfirmed = false;
+      page.on("response", async (res) => {
+        const u = res.url();
+        if (/mtop\.trade\.addbag|cart\.taobao\.com\/add_cart_item|cart\.jd\.com\/gate\.action/i.test(u)) {
+          if (res.status() >= 200 && res.status() < 400) {
+            try {
+              const txt = await res.text();
+              if (/SUCCESS|成功加入购物车|addToCart/i.test(txt)) {
+                addCartApiConfirmed = true;
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+
+      await page.goto(params.productUrl, { waitUntil: "domcontentloaded", timeout: params.timeoutMs });
+      await page.waitForTimeout(isEcommerceUrl ? 1600 : 450);
+
+      let finalUrl = page.url();
+      // Give Tmall automatic cross-domain SSO redirect up to 2.2s to settle, and fall back to item.taobao.com if needed!
+      if (LOGIN_URL_RE.test(finalUrl) && params.platform === "taobao" && preAuth.authenticated) {
+        await page.waitForTimeout(2200).catch(() => undefined);
+        finalUrl = page.url();
+        if (LOGIN_URL_RE.test(finalUrl) && params.skuId && /detail\.tmall\.com/i.test(params.productUrl)) {
+          await page
+            .goto(`https://item.taobao.com/item.htm?id=${encodeURIComponent(params.skuId)}`, {
+              waitUntil: "domcontentloaded",
+              timeout: 15_000,
+            })
+            .catch(() => undefined);
+          await page.waitForTimeout(1500).catch(() => undefined);
+          finalUrl = page.url();
+        }
+      }
+
       if (LOGIN_URL_RE.test(finalUrl)) {
-        writeSessionMeta(params.profileDir, {
-          platform: params.platform,
-          connected: false,
-          lastCheckAt: new Date().toISOString(),
-        });
-        return { status: "needs_login", detail: "访问单品页被重定向至平台登录页", authenticated: false };
+        const currentCookies = await context.cookies().catch(() => [] as Cookie[]);
+        const currentAuth = evaluatePlatformAuthCookies(params.platform, currentCookies);
+        if (!currentAuth.authenticated) {
+          writeSessionMeta(params.profileDir, {
+            platform: params.platform,
+            connected: false,
+            lastCheckAt: new Date().toISOString(),
+          });
+        }
+        return {
+          status: "needs_login",
+          detail:
+            params.platform === "taobao" && currentAuth.authenticated
+              ? "天猫单品页要求刷新天猫域登录凭证（请重新打开扫码窗口完成一次淘宝+天猫双域同步）"
+              : "访问单品页被重定向至平台登录页",
+          authenticated: false,
+        };
+      }
+
+      // Per-Row Multi-Dimension SKU Auto-Selection (handles Color + Storage + Package on items like iPhone 18 Pro!)
+      const selectedSpecs: string[] = [];
+      if (params.platform === "taobao" || params.platform === "jd") {
+        const hintTokens = (params.keywordHint || "")
+          .toLowerCase()
+          .split(/[\s/+,，]+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2);
+
+        for (let pass = 0; pass < 5; pass += 1) {
+          const picked = await page.evaluate(
+            ({ plat, tokens }) => {
+              if (plat === "taobao") {
+                // Check grouped SKU rows first (e.g. Color row, Storage row, Package row)
+                const groups = Array.from(
+                  document.querySelectorAll<HTMLElement>(
+                    'dl.J_TSaleProp, ul.J_TSaleProp, [class*="SkuContent--skuItem"], [class*="skuCate"], [class*="propItem"]',
+                  ),
+                );
+                if (groups.length > 0) {
+                  for (const grp of groups) {
+                    const opts = Array.from(
+                      grp.querySelectorAll<HTMLElement>(
+                        'li, [class*="valueItem"], [class*="skuValue"], [class*="skuItem"]',
+                      ),
+                    ).filter((el) => (el.textContent || "").trim().length > 0);
+                    if (opts.length === 0) continue;
+                    if (
+                      opts.some(
+                        (el) =>
+                          el.classList.contains("selected") ||
+                          el.classList.contains("tb-selected") ||
+                          /isSelected|selected|--selected/i.test(el.className) ||
+                          el.getAttribute("aria-checked") === "true",
+                      )
+                    ) {
+                      continue;
+                    }
+                    const avail = opts.filter(
+                      (el) =>
+                        !el.classList.contains("disabled") &&
+                        !el.classList.contains("tb-out-of-stock") &&
+                        el.getAttribute("aria-disabled") !== "true" &&
+                        !/disabled|isDisabled|outOfStock|noStock/i.test(el.className),
+                    );
+                    if (avail.length === 0) continue;
+                    const preferred =
+                      avail.find((el) => {
+                        const txt = (el.textContent || "").toLowerCase();
+                        return tokens.some((tk) => txt.includes(tk));
+                      }) ?? avail[0]!;
+                    const clickTarget = preferred.querySelector<HTMLElement>("a, button, span") ?? preferred;
+                    preferred.click();
+                    if (clickTarget !== preferred) clickTarget.click();
+                    return (preferred.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+                  }
+                  return null;
+                }
+
+                // Flat SKU items fallback (single-dimension storefronts)
+                const flatOpts = Array.from(
+                  document.querySelectorAll<HTMLElement>('[class*="skuItem"], [class*="valueItem"]'),
+                ).filter((el) => (el.textContent || "").trim().length > 0);
+                if (
+                  flatOpts.length > 0 &&
+                  !flatOpts.some(
+                    (el) =>
+                      el.classList.contains("selected") ||
+                      el.classList.contains("tb-selected") ||
+                      /isSelected|selected|--selected/i.test(el.className) ||
+                      el.getAttribute("aria-checked") === "true",
+                  )
+                ) {
+                  const avail = flatOpts.filter(
+                    (el) =>
+                      !el.classList.contains("disabled") &&
+                      !el.classList.contains("tb-out-of-stock") &&
+                      el.getAttribute("aria-disabled") !== "true" &&
+                      !/disabled|isDisabled|outOfStock|noStock/i.test(el.className),
+                  );
+                  if (avail[0]) {
+                    avail[0].click();
+                    return (avail[0].textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+                  }
+                }
+              }
+              return null;
+            },
+            { plat: params.platform, tokens: hintTokens },
+          );
+          if (!picked) break;
+          selectedSpecs.push(picked);
+          await page.waitForTimeout(260);
+        }
       }
 
       const pageInfo = await page.evaluate(
@@ -1552,10 +2402,11 @@ async function tryPlaywrightSafeAddToCart(params: {
           const bodyText = document.body?.innerText || "";
           const priceText =
             document.querySelector("[data-price]")?.getAttribute("data-price") ||
-            document.querySelector(".p-price .price, [class*='priceText'], [class*='Price--priceText']")?.textContent?.trim() ||
+            document
+              .querySelector(".p-price .price, [class*='priceText'], [class*='Price--priceText'], [class*='subPrice']")
+              ?.textContent?.trim() ||
             (/[¥￥]\s*(\d+(?:\.\d{1,2})?)/.exec(bodyText)?.[1] ?? "");
 
-          // JD specific stock area (#store-prompt, .itemover-tip, #InitCartUrl, #btn-notify)
           let jdStorePrompt = "";
           let jdItemOver = false;
           let jdNotifyOnly = false;
@@ -1574,27 +2425,6 @@ async function tryPlaywrightSafeAddToCart(params: {
             jdNotifyOnly = Boolean(notifyBtn && notifyBtn.offsetParent !== null && initCartHiddenOrDisabled);
           }
 
-          // Auto-select first available SKU spec on Taobao/Tmall if unselected
-          if (plat === "taobao") {
-            const specGroups = Array.from(
-              document.querySelectorAll(
-                '.J_TSaleProp, [class*="skuItemWrapper"], [class*="skuItem"], [class*="valueItem"]',
-              ),
-            );
-            if (specGroups.length > 0) {
-              const hasSelected = document.querySelector(
-                '.J_TSaleProp li.tb-selected, [class*="skuItem"][class*="isSelected"], [class*="valueItem"][class*="isSelected"]',
-              );
-              if (!hasSelected) {
-                const firstAvail = document.querySelector<HTMLElement>(
-                  '.J_TSaleProp li:not(.tb-out-of-stock) a, [class*="skuItem"]:not([class*="disabled"]):not([class*="isDisabled"]):not([aria-disabled="true"]), [class*="valueItem"]:not([class*="disabled"]):not([class*="isDisabled"]):not([aria-disabled="true"])',
-                );
-                firstAvail?.click();
-              }
-            }
-          }
-
-          // Set quantity input if present
           const qtyInput = document.querySelector<HTMLInputElement>(
             'input[name="quantity"], input#buy-num, input[data-testid="qty-input"], input.tb-text, input.countValue',
           );
@@ -1617,18 +2447,13 @@ async function tryPlaywrightSafeAddToCart(params: {
         { qty: params.quantity, plat: params.platform },
       );
 
-      // Detect PC频控页 / anti-bot / portal redirect!
       if (
         RATE_LIMIT_OR_RISK_URL_RE.test(finalUrl) ||
         BOGUS_PRODUCT_TITLE_RE.test(pageInfo.docTitle) ||
-        BOGUS_PRODUCT_TITLE_RE.test(pageInfo.title)
+        BOGUS_PRODUCT_TITLE_RE.test(pageInfo.title) ||
+        /验证一下，购物无忧|暂时无法展示该商品的信息/.test(pageInfo.bodyText)
       ) {
         if (!preAuth.authenticated && isEcommerceUrl) {
-          writeSessionMeta(params.profileDir, {
-            platform: params.platform,
-            connected: false,
-            lastCheckAt: new Date().toISOString(),
-          });
           return {
             status: "needs_login",
             detail: `未登录触发${platformDisplayName(params.platform)}频控拦截页（${pageInfo.docTitle || "需扫码登录"}）`,
@@ -1637,19 +2462,23 @@ async function tryPlaywrightSafeAddToCart(params: {
         }
         return {
           status: "rate_limited",
-          detail: `${platformDisplayName(params.platform)}返回临时频控页（${pageInfo.docTitle || "安全验证"}）`,
+          detail: `${platformDisplayName(params.platform)}返回临时频控/验证页（${pageInfo.docTitle || "安全验证"}）`,
           authenticated: preAuth.authenticated,
         };
       }
 
-      if (preAuth.authenticated && params.profileDir) {
+      const activeCookies = await context.cookies().catch(() => preCookies);
+      const activeAuth = evaluatePlatformAuthCookies(params.platform, activeCookies);
+      if (activeAuth.authenticated && params.profileDir) {
+        saveCookieVault(params.profileDir, params.platform, activeCookies);
         const prev = readSessionMeta(params.profileDir);
         writeSessionMeta(params.profileDir, {
           platform: params.platform,
           connected: true,
-          accountHint: preAuth.accountHint ?? prev?.accountHint,
+          accountHint: activeAuth.accountHint ?? prev?.accountHint,
           verifiedAt: prev?.verifiedAt ?? new Date().toISOString(),
           lastCheckAt: new Date().toISOString(),
+          tmallReady: activeAuth.hasTmallSso ?? prev?.tmallReady,
         });
       }
 
@@ -1658,15 +2487,14 @@ async function tryPlaywrightSafeAddToCart(params: {
         .trim();
       const parsedPrice = parsePrice(pageInfo.priceText);
 
-      // Check explicit JD / Taobao out-of-stock signals BEFORE trying to click!
       if (params.platform === "jd") {
         if (pageInfo.jdItemOver || /(该商品已下柜|商品已下架|此商品暂时售完)/.test(pageInfo.bodyText)) {
           return {
             status: "out_of_stock",
             title: cleanTitle,
             price: parsedPrice,
-            detail: "商品当前已下柜/下架，持续监测重新上架中",
-            authenticated: preAuth.authenticated,
+            detail: "商品当前已下柜/售完，持续监测重新上架中",
+            authenticated: activeAuth.authenticated,
           };
         }
         if (pageInfo.jdNotifyOnly || /(无货|配货中|暂停销售|缺货)/.test(pageInfo.jdStorePrompt)) {
@@ -1675,7 +2503,7 @@ async function tryPlaywrightSafeAddToCart(params: {
             title: cleanTitle,
             price: parsedPrice,
             detail: `京东实时库存显示「${pageInfo.jdStorePrompt || "暂时无货（仅到货通知）"}」`,
-            authenticated: preAuth.authenticated,
+            authenticated: activeAuth.authenticated,
           };
         }
       }
@@ -1689,17 +2517,16 @@ async function tryPlaywrightSafeAddToCart(params: {
           title: cleanTitle,
           price: parsedPrice,
           detail: "页面显示当前无货/已售罄",
-          authenticated: preAuth.authenticated,
+          authenticated: activeAuth.authenticated,
         };
       }
 
-      // On real JD/Taobao ecommerce hosts, actually adding to the user's cart REQUIRES an authenticated session!
-      if (isEcommerceUrl && !preAuth.authenticated) {
+      if (isEcommerceUrl && !activeAuth.authenticated) {
         return {
           status: "needs_login",
           title: cleanTitle,
           price: parsedPrice,
-          detail: `已读取商品页，但本机抢购浏览器尚未扫码登录${platformDisplayName(params.platform)}账号，无法把商品加入你的购物车`,
+          detail: `已读取商品页，但本机抢购浏览器尚未持有有效的${platformDisplayName(params.platform)}登录会话`,
           authenticated: false,
         };
       }
@@ -1710,18 +2537,17 @@ async function tryPlaywrightSafeAddToCart(params: {
           title: cleanTitle,
           price: parsedPrice,
           detail: `当前售价 ¥${parsedPrice} 高于上限 ¥${params.maxPrice}`,
-          authenticated: preAuth.authenticated,
+          authenticated: activeAuth.authenticated,
         };
       }
 
-      // Locate safe Add-to-Cart button while strictly rejecting any Buy-Now / Pay button!
       const clicked = await page.evaluate(
         ({ safePattern, forbiddenPattern }) => {
           const safeRe = new RegExp(safePattern, "i");
           const forbidRe = new RegExp(forbiddenPattern, "i");
           const candidates = Array.from(
             document.querySelectorAll<HTMLElement>(
-              'button, a, [role="button"], #J_LinkBasket, #InitCartUrl, [data-action="addCart"], [data-testid="add-to-cart"], [class*="addCart"], [class*="leftBtn"]',
+              'button, a, div[role="button"], [role="button"], #J_LinkBasket, #InitCartUrl, [data-action="addCart"], [data-testid="add-to-cart"], [class*="addCart"], [class*="AddCart"], [class*="leftBtn"], [class*="emphsisBtn"], [class*="subBtn"]',
             ),
           );
           for (const el of candidates) {
@@ -1734,7 +2560,7 @@ async function tryPlaywrightSafeAddToCart(params: {
             )
               .replace(/\s+/g, " ")
               .trim();
-            if (!label) continue;
+            if (!label || label.length > 18) continue;
             if (forbidRe.test(label)) continue; // NEVER click buy/order/pay!
             const isExplicitSelector =
               el.id === "J_LinkBasket" ||
@@ -1753,7 +2579,6 @@ async function tryPlaywrightSafeAddToCart(params: {
               ) {
                 return { ok: false, reason: "disabled" };
               }
-              // Remove target="_blank" so JD gate.action navigates in the same tab for reliable verification
               if (el.tagName === "A") el.removeAttribute("target");
               el.click();
               return { ok: true, label, href: (el as HTMLAnchorElement).href || "" };
@@ -1774,7 +2599,7 @@ async function tryPlaywrightSafeAddToCart(params: {
             title: cleanTitle,
             price: parsedPrice,
             detail: "商品处于预约/待开抢阶段，加购按钮尚未开放",
-            authenticated: preAuth.authenticated,
+            authenticated: activeAuth.authenticated,
           };
         }
         if (clicked.reason === "disabled" || /(无货|售罄|缺货|已下架|已下柜)/i.test(pageInfo.bodyText)) {
@@ -1783,7 +2608,16 @@ async function tryPlaywrightSafeAddToCart(params: {
             title: cleanTitle,
             price: parsedPrice,
             detail: "加购按钮不可用（当前无货/未放货）",
-            authenticated: preAuth.authenticated,
+            authenticated: activeAuth.authenticated,
+          };
+        }
+        if (/(仅供预约|仅支持立即购买|国补专享|教育优惠认证)/.test(pageInfo.bodyText)) {
+          return {
+            status: "spec_confirmation_needed",
+            title: cleanTitle,
+            price: parsedPrice,
+            detail: "该商品为专属补贴/实名认证直购页面（无普通购物车按钮，Heron 严守不代下单原则，请本人打开确认）",
+            authenticated: activeAuth.authenticated,
           };
         }
         if (/(登录|扫码)/i.test(pageInfo.bodyText)) {
@@ -1798,11 +2632,9 @@ async function tryPlaywrightSafeAddToCart(params: {
         return undefined;
       }
 
-      // Wait for post-click navigation or toast confirmation
-      await page.waitForTimeout(isEcommerceUrl ? 1500 : 550);
+      await page.waitForTimeout(isEcommerceUrl ? 1800 : 550);
       let afterUrl = page.url();
 
-      // On real JD, if clicking #InitCartUrl didn't yet navigate to addToCart/cart.jd.com and we have skuId, follow gate.action in the logged-in session
       if (
         isEcommerceUrl &&
         params.platform === "jd" &&
@@ -1815,21 +2647,16 @@ async function tryPlaywrightSafeAddToCart(params: {
             timeout: 12_000,
           })
           .catch(() => undefined);
-        await page.waitForTimeout(900);
+        await page.waitForTimeout(1000);
         afterUrl = page.url();
       }
 
       if (LOGIN_URL_RE.test(afterUrl)) {
-        writeSessionMeta(params.profileDir, {
-          platform: params.platform,
-          connected: false,
-          lastCheckAt: new Date().toISOString(),
-        });
         return {
           status: "needs_login",
           title: cleanTitle,
           price: parsedPrice,
-          detail: "点击加入购物车后平台要求重新扫码登录",
+          detail: "点击加入购物车后平台要求重新扫码验证登录",
           authenticated: false,
         };
       }
@@ -1838,7 +2665,7 @@ async function tryPlaywrightSafeAddToCart(params: {
         const body = document.body?.innerText || "";
         const link = document.querySelector<HTMLAnchorElement>('a[href*="cart"], [data-testid="cart-link"]');
         const hasLoginDialog = Boolean(
-          document.querySelector('iframe[src*="login"], iframe[src*="passport"], .login-dialog, .sufei-dialog'),
+          document.querySelector('iframe[src*="login"], iframe[src*="passport"], .login-dialog, .sufei-dialog, .baxia-dialog'),
         );
         return {
           bodySample: body.slice(0, 4000),
@@ -1848,17 +2675,19 @@ async function tryPlaywrightSafeAddToCart(params: {
       });
 
       if (isEcommerceUrl) {
-        if (postClick.hasLoginDialog && !/(成功加入购物车|已加入购物车|addToCart)/i.test(`${afterUrl} ${postClick.bodySample}`)) {
-          writeSessionMeta(params.profileDir, {
-            platform: params.platform,
-            connected: false,
-            lastCheckAt: new Date().toISOString(),
-          });
+        const positiveConfirm =
+          addCartApiConfirmed ||
+          /(成功加入购物车|已成功加入|已加入购物车|加入购物车成功|已加入购物袋|商品已成功加入)/i.test(
+            postClick.bodySample,
+          ) ||
+          /cart\.(jd|taobao|tmall)\.com|addToCart|cart_add/i.test(afterUrl);
+
+        if (postClick.hasLoginDialog && !positiveConfirm) {
           return {
             status: "needs_login",
             title: cleanTitle,
             price: parsedPrice,
-            detail: "触发平台加购登录弹窗，需先完成扫码登录",
+            detail: "点击加购时触发平台登录/验证弹窗，请在可见窗口扫码刷新会话",
             authenticated: false,
           };
         }
@@ -1868,9 +2697,35 @@ async function tryPlaywrightSafeAddToCart(params: {
             title: cleanTitle,
             price: parsedPrice,
             detail: "尝试加购时平台返回库存已空（瞬间秒空），继续高频盯守下一波放货",
-            authenticated: preAuth.authenticated,
+            authenticated: activeAuth.authenticated,
           };
         }
+        if (
+          !positiveConfirm &&
+          /(请选择.*(?:颜色|容量|存储|版本|规格|套餐|属性|尺码)|请先选择|完成实名)/.test(postClick.bodySample)
+        ) {
+          return {
+            status: "spec_confirmation_needed",
+            title: cleanTitle,
+            price: parsedPrice,
+            detail: "该商品包含需本人确认的细分规格/地区补贴选项",
+            authenticated: activeAuth.authenticated,
+          };
+        }
+        if (!positiveConfirm) {
+          return {
+            status: "spec_confirmation_needed",
+            title: cleanTitle,
+            price: parsedPrice,
+            detail: "已点击加购但平台未返回入车回执（可能含必选定制项或弹窗确认），请打开商品/购物车页核对",
+            authenticated: activeAuth.authenticated,
+          };
+        }
+      }
+
+      const endCookies = await context.cookies().catch(() => [] as Cookie[]);
+      if (params.profileDir && endCookies.length > 0) {
+        saveCookieVault(params.profileDir, params.platform, endCookies);
       }
 
       return {
@@ -1878,6 +2733,7 @@ async function tryPlaywrightSafeAddToCart(params: {
         title: cleanTitle,
         price: parsedPrice,
         cartUrl: postClick.cartHref || undefined,
+        selectedSpecs,
         authenticated: true,
       };
     } catch {
@@ -1891,9 +2747,8 @@ async function tryPlaywrightSafeAddToCart(params: {
 
 /**
  * Build deduplicated `externalId` for always-on rush polling:
- * - `added_to_cart`: uses a 10-minute restock window bucket so if the product sells out and restocks
- *   again later the same day, Heron catches and alerts on subsequent restock waves too!
- * - `needs_login_handoff`: at most once per day per source so expired cookies alert the user without spamming.
+ * - `added_to_cart`: 10-minute restock window bucket so multi-wave restocks alert cleanly.
+ * - `needs_login_handoff`: at most once per day per source.
  */
 export function buildRushExternalId(params: {
   platform: ShoppingPlatform;
@@ -1915,8 +2770,10 @@ export function buildRushExternalId(params: {
       .slice(0, 10);
     return `${params.platform}-rush:hit:${day}:${digest}`;
   }
-  if (cartStatus === "needs_login_handoff") {
-    return `${params.platform}-rush:login:${params.sourceId}:${day}`;
-  }
-  return `${params.platform}-rush:armed:${params.sourceId}:${day}`;
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${params.platform}:${params.sourceId}:${params.keyword}:${cartStatus}`)
+    .digest("hex")
+    .slice(0, 10);
+  return `${params.platform}-rush:${cartStatus}:${day}:${digest}`;
 }

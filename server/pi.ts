@@ -22,6 +22,7 @@ import type {
 import { ownerPromptLine } from "./identity.js";
 import { describeMonitor, summaryLimitFromIntent } from "./core.js";
 import { assertPublicUrlSyntax, safeFetchText, stripHtml } from "./net.js";
+import { evaluateSessionTaskSwitchGuard } from "./task-switch-guard.js";
 import { sanitizeShoppingProductUrl } from "./plugins/builtin/life/shopping-rush.js";
 import { SECURITY_PROMPT_LINES } from "./redact.js";
 import { connectorById, connectorSummary, isPushSourceType } from "./connectors.js";
@@ -112,6 +113,11 @@ export interface ChatToolContext {
   removeSource?(id: string): { removed: boolean; detachedMonitors: string[]; pausedMonitors: string[] };
   /** The current user turn, used to gate user-confirmation-only actions. */
   userMessage?: string;
+  /** Active chat session metadata used by the cross-task switch confirmation guardrail. */
+  sessionId?: string;
+  sessionAutomationId?: string;
+  priorHistory?: ChatMessage[];
+  turnStartedAtMs?: number;
   listPendingApprovals(): Array<{ id: string; title: string; channel: string; body: string; createdAt: string }>;
   decideApproval(id: string, approve: boolean): { id: string; status: string } | undefined;
   readProfile(): { profile: string };
@@ -241,6 +247,8 @@ export interface ChatPromptExtras {
   now?: Date;
   /** Turn-local security note (e.g. prompt-extraction attempt detected). */
   securityNote?: string;
+  /** Active enabled tasks currently associated with this chat session. */
+  activeSessionTasks?: Array<{ id: string; name: string; kind: "monitor" | "schedule" }>;
 }
 
 function formatChatNow(now: Date): string {
@@ -533,6 +541,12 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     "2. 【旗舰店常驻抢购任务（如“在悦荔官方旗舰店抢购一瓶荔枝冰酒”）】：注意抢购不是普通采购——目标单品经常长期处于无货/售罄/待开抢状态，核心价值是『连接用户平台会话 -> 锁定单品 -> 持续每 30 秒高频盯加货 -> 放货瞬间自动加入用户购物车并弹窗提醒本人付款』！按以下闭环执行：(a) 先调用 jd_browser_login(checkOnly=true) 与 taobao_browser_login(checkOnly=true) 检查本机抢购浏览器登录态，同时调用 create_monitor 创建 mode='rush'（pollSeconds: 30, autoAddToCart: true）的常驻盯加货任务（tools 含 taobao_rush_cart / jd_rush_cart / notify_user）；(b) 严禁误导用户去申请「京东联盟 / 淘宝客 appKey/appSecret」（抢购和搜单品完全不需要联盟开发者密钥！）；若检测到尚未扫码登录，直接明确询问用户主攻京东还是淘宝/天猫（或直接调用 jd_browser_login / taobao_browser_login 为用户弹出本机可见浏览器扫码窗口，也可提示用户在『插件 → 京东/淘宝』或当前任务页一键点击『🔑 扫码登录』）；(c) 一旦已连接登录态（或用户发来商品链接），立即用 jd_search / taobao_search 免密钥自动搜出旗舰店单品链接并用 jd_rush_cart / taobao_rush_cart（或 update_source 写入 config.productUrl）锁定单品执行巡检；若当前无货，明确告知已锁定单品并进入每 30 秒静默高频盯加货状态；履约红线：严格止步于加入购物车后立即提醒用户本人付款，绝不提交订单或扣款。",
     "3. 【脉脉 / BOSS直聘常驻求职盯岗与投递辅助】：强制前置条件——必须先调用 resume_status 检查是否已存有用户的简历档案！若尚未录入简历，本轮严禁调用 create_monitor，必须先与用户交互索要简历（引导用户直接粘贴简历文本，或点击输入框下方「📎 上传文件/简历」上传 PDF/Word/Markdown 简历，并确认意向城市与薪资）；待用户提供简历后，先调用 resume_save（或 read_file + resume_save）解析入库，再调用 boss_resume_match / maimai_resume_match 输出首批高匹配岗位与定制打招呼话术，最后调用 create_monitor 创建 boss + maimai 常驻盯岗任务。",
     "4. 【全场景操作抓取、本地文件/新建 PPT 感知与类 git diff 日报/周报】：调用 list_activities 与 daily_digest / weekly_report，将用户在 Heron 内部应用（在线文档/表格/演示、专业工作台、任务、记忆、插件、对话）的操作、工作区文本与代码的类 git diff（+新增/-删除行数与变更章节），以及未接入飞书时在本机桌面/文档/最近使用中新建或修改的本地 PPT（页数变化与新增页面标题）和 Office 文档完整汇总进日报或周报。",
+    "5. 【跨任务切换确认铁律 & 精准旗舰店核验】：(a) 当本对话正处于某个运行中任务的上下文中（例如正在讨论或盯守某个常驻任务 A），而用户中途提及启动或执行另一项不同任务 B（例如在荔枝冰酒抢购会话中突然让去买 iPhone 18 Pro，或另起新监控）时，首轮严禁直接启动新任务或改写原任务来源！必须先向用户明确确认两点：① 是否确认开启这项新任务？② 原有任务是继续在后台保持执行，还是暂停/停止？待用户回复确认后再按其意愿保留或暂停原任务并执行新任务。(b) 搜索电商商品时若未命中『官方店铺 + 目标型号』完全一致的在架单品，严禁跨店铺或错型号（如把 Pro Max 或配件壳当成 Pro，或把其它酒行当成目标旗舰店）自动加购，必须列出差异请用户确认。",
+    ...(extras.activeSessionTasks?.length
+      ? [
+          `当前本对话已关联的运行中任务：${extras.activeSessionTasks.map((t) => `「${t.name}」`).join("、")}（若用户在本轮提及启动其它不同任务，请严格遵循第 5 条先确认“是否开启新任务”及“原任务是否继续执行”）。`,
+        ]
+      : []),
     "",
     "记忆（只记长期稳定的五类）：",
     "- 身份与场景、长期目标与项目、关注领域与信息源、输出偏好、边界与约束。用 update_profile 写入对应维度。",
@@ -563,6 +577,34 @@ export function chatSystemPrompt(state: AppState, extras: ChatPromptExtras = {})
     .join("\n");
 }
 
+function runTaskSwitchGuard(
+  ctx: ChatToolContext,
+  toolName: string,
+  toolArgs: Record<string, unknown>,
+) {
+  return evaluateSessionTaskSwitchGuard({
+    state: ctx.getState(),
+    sessionId: ctx.sessionId,
+    sessionAutomationId: ctx.sessionAutomationId,
+    priorHistory: ctx.priorHistory,
+    currentUserMessage: ctx.userMessage,
+    turnStartedAtMs: ctx.turnStartedAtMs,
+    toolName,
+    toolArgs,
+    onPauseMonitor: (monitorId) => {
+      ctx.updateMonitor(monitorId, { enabled: false });
+    },
+    onCancelSchedule: (scheduleId) => {
+      ctx.removeSchedule?.(scheduleId);
+    },
+  });
+}
+
+function formatPausedOldPrefix(pausedOldTasks?: string[]): string {
+  if (!pausedOldTasks || pausedOldTasks.length === 0) return "";
+  return `（已按用户确认暂停原有任务：${pausedOldTasks.map((n) => `「${n}」`).join("、")}）\n`;
+}
+
 function gatewayChatTool(
   name: string,
   label: string,
@@ -572,8 +614,14 @@ function gatewayChatTool(
 ): AgentTool<any> {
   return tool(name, label, description, parameters, async (_id, params: any) => {
     if (!ctx.runGatewayTool) return textResult("这个工具当前不可用。", true);
-    const result = await ctx.runGatewayTool(name, (params ?? {}) as Record<string, unknown>);
-    return textResult(result.text, result.isError);
+    const args = (params ?? {}) as Record<string, unknown>;
+    const switchGuard = runTaskSwitchGuard(ctx, name, args);
+    if (switchGuard.blocked) {
+      return textResult(switchGuard.message!, true);
+    }
+    const result = await ctx.runGatewayTool(name, args);
+    const prefix = formatPausedOldPrefix(switchGuard.pausedOldTasks);
+    return textResult(`${prefix}${result.text}`, result.isError);
   });
 }
 
@@ -977,6 +1025,11 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (!monitorName) return textResult("创建失败：需要关注任务名称 name。", true);
         if (!intent) return textResult("创建失败：需要判断标准 intent。", true);
 
+        const switchGuard = runTaskSwitchGuard(ctx, "create_monitor", (params ?? {}) as Record<string, unknown>);
+        if (switchGuard.blocked) {
+          return textResult(switchGuard.message!, true);
+        }
+
         let validatedTools: string[] | undefined;
         if (params.tools !== undefined) {
           if (!Array.isArray(params.tools) || !params.tools.every((item: unknown) => typeof item === "string")) {
@@ -1096,8 +1149,10 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         });
         const latest = ctx.getState();
         const lines = describeMonitor(monitor, latest.sources);
+        const pausedNote = formatPausedOldPrefix(switchGuard.pausedOldTasks).trim();
         return textResult(
           [
+            pausedNote,
             `已创建关注任务「${monitor.name}」，已开始关注。`,
             ...lines,
             monitor.volume.mode === "immediate"
@@ -1385,6 +1440,10 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         if (!ctx.createTask) return textResult("一次性任务当前不可用。", true);
         const instruction = String(params?.instruction ?? "").trim();
         if (!instruction) return textResult("需要 instruction", true);
+        const switchGuard = runTaskSwitchGuard(ctx, "create_task", (params ?? {}) as Record<string, unknown>);
+        if (switchGuard.blocked) {
+          return textResult(switchGuard.message!, true);
+        }
         const title = typeof params?.title === "string" && params.title.trim() ? params.title.trim().slice(0, 80) : undefined;
         const url = String(params?.url ?? "").trim();
         if (url && !/^https?:\/\//i.test(url)) {
@@ -1392,7 +1451,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
         }
         try {
           const task = ctx.createTask({ title, instruction, url: url || undefined });
-          return textResult(`已排入队列：${task.title}。跑完会出现在结果列表里。`);
+          return textResult(`${formatPausedOldPrefix(switchGuard.pausedOldTasks)}已排入队列：${task.title}。跑完会出现在结果列表里。`);
         } catch (error) {
           return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);
         }
@@ -1419,6 +1478,10 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
       },
       async (_id, params: any) => {
         if (!ctx.addSchedule) return textResult("计划任务当前不可用。", true);
+        const switchGuard = runTaskSwitchGuard(ctx, "schedule_task", (params ?? {}) as Record<string, unknown>);
+        if (switchGuard.blocked) {
+          return textResult(switchGuard.message!, true);
+        }
         try {
           const schedule = ctx.addSchedule({
             instruction: String(params?.instruction ?? ""),
@@ -1428,7 +1491,7 @@ export function chatTools(ctx: ChatToolContext): AgentTool<any>[] {
           });
           const next = new Date(schedule.nextAt);
           return textResult(
-            `已创建计划：${schedule.instruction.slice(0, 40)}；${schedule.timeOfDay}，${schedule.frequency}；下次 ${next.toLocaleString("zh-CN")}。`,
+            `${formatPausedOldPrefix(switchGuard.pausedOldTasks)}已创建计划：${schedule.instruction.slice(0, 40)}；${schedule.timeOfDay}，${schedule.frequency}；下次 ${next.toLocaleString("zh-CN")}。`,
           );
         } catch (error) {
           return textResult(`创建失败：${error instanceof Error ? error.message : String(error)}`, true);

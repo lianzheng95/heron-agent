@@ -11,7 +11,7 @@
  * 3. `handoff` (免凭据每日比价提醒): scheduled daily official search/cart handoff.
  */
 import type { Store } from "../../store.js";
-import { pullForwardSourceTimer } from "../../timers.js";
+import { assertPublicUrlSyntax } from "../../net.js";
 import type { Source } from "../../types.js";
 import type { PluginManifest } from "../types.js";
 import {
@@ -32,7 +32,9 @@ import {
   type TaobaoCredentials,
 } from "./life/kit.js";
 import {
+  assertNotCheckoutOrPaymentUrl,
   buildRushExternalId,
+  evaluateProductCandidate,
   extractProductIdFromUrl,
   getShoppingSessionStatus,
   inspectAndRushAddToCart,
@@ -88,10 +90,18 @@ function productsToItems(products: LifeProduct[], source: Source): ReturnType<ty
     );
 }
 
+function keywordsCompatible(sourceKeyword: string, callKeyword: string): boolean {
+  const a = sourceKeyword.trim().toLowerCase().replace(/\s+/g, "");
+  const b = callKeyword.trim().toLowerCase().replace(/\s+/g, "");
+  if (!a || !b) return false;
+  return a === b || a.includes(b) || b.includes(a);
+}
+
 function autoBindTaobaoRushSource(
   store: Store | undefined,
   params: {
     sourceId?: string;
+    isBackgroundSourcePoll?: boolean;
     keyword: string;
     shopName?: string;
     productUrl?: string;
@@ -107,19 +117,29 @@ function autoBindTaobaoRushSource(
   if (!store) return;
   const sources = store.listSources().filter((s) => s.type === "taobao" && str(s.config.mode) === "rush");
   if (!sources.length) return;
-  const target =
-    (params.sourceId ? sources.find((s) => s.id === params.sourceId) : undefined) ??
-    sources.find(
-      (s) =>
-        str(s.config.keyword) === params.keyword &&
-        (!params.shopName || !str(s.config.shopName) || str(s.config.shopName) === params.shopName),
-    ) ??
-    (sources.length === 1 ? sources[0] : undefined);
+  // STRICT ISOLATION: Never fall back to `sources[0]` when testing or buying an unrelated product!
+  const target = params.isBackgroundSourcePoll
+    ? sources.find((s) => s.id === params.sourceId)
+    : params.sourceId
+      ? sources.find((s) => s.id === params.sourceId && keywordsCompatible(str(s.config.keyword), params.keyword))
+      : sources.find(
+          (s) =>
+            str(s.config.keyword).trim().toLowerCase() === params.keyword.trim().toLowerCase() &&
+            (!params.shopName ||
+              !str(s.config.shopName) ||
+              str(s.config.shopName).trim().toLowerCase() === params.shopName.trim().toLowerCase()),
+        );
   if (!target) return;
 
   const cleanUrl = params.productUrl ? sanitizeShoppingProductUrl("taobao", params.productUrl) : undefined;
   const itemId = params.itemId || (cleanUrl ? extractProductIdFromUrl("taobao", cleanUrl) : undefined);
   const nextCount = (Number(target.config.rushCheckCount) || 0) + 1;
+  const isRateLimited = params.stockState === "rate_limited";
+  const consecutiveRateLimits = isRateLimited ? (Number(target.config.consecutiveRateLimits) || 0) + 1 : 0;
+  const rateLimitCooldownMs = isRateLimited
+    ? Math.min(20 * 60_000, 3 * 60_000 * Math.pow(2, Math.min(consecutiveRateLimits - 1, 4)))
+    : 0;
+
   const patchConfig: Record<string, unknown> = {
     ...(cleanUrl && /^https?:\/\/(item\.taobao\.com|detail\.tmall\.com)\//i.test(cleanUrl)
       ? { productUrl: cleanUrl }
@@ -127,7 +147,13 @@ function autoBindTaobaoRushSource(
     ...(itemId ? { itemId } : {}),
     rushCheckCount: nextCount,
     lastRushCheckAt: new Date().toISOString(),
-    ...(params.stockState ? { lastRushStockState: params.stockState } : {}),
+    ...(params.stockState
+      ? {
+          lastRushStockState: params.stockState,
+          consecutiveRateLimits,
+          rateLimitCooldownMs,
+        }
+      : {}),
     ...(params.cartStatus ? { lastRushCartStatus: params.cartStatus } : {}),
     ...(params.title ? { lastRushTitle: params.title } : {}),
     ...(params.price !== undefined ? { lastRushPrice: params.price } : {}),
@@ -180,24 +206,58 @@ export async function fetchTaobaoSource(
       const sess = getShoppingSessionStatus(userDir, "taobao", cookieHeader);
       if (sess.connected && !rushOptions.disableBrowser) {
         const searched = await searchShoppingProducts(
-          { platform: "taobao", keyword, shopName, maxPrice, limit: 3 },
-          { browserProfileDir: profileDir, cookieHeader, skipPublicUrlCheck: rushOptions.skipPublicUrlCheck },
+          { platform: "taobao", keyword, shopName, maxPrice, limit: 6 },
+          {
+            browserProfileDir: profileDir,
+            cookieHeader,
+            skipPublicUrlCheck: rushOptions.skipPublicUrlCheck,
+            headlessOverride: rushOptions.headlessOverride,
+          },
         );
-        if (searched.ok && searched.hits.length > 0) {
-          const top = searched.hits[0]!;
+        if (searched.status === "rate_limited") {
+          autoBindTaobaoRushSource(store, {
+            sourceId: source.id,
+            isBackgroundSourcePoll: true,
+            keyword,
+            shopName,
+            stockState: "rate_limited",
+            cartStatus: "rate_limited",
+            detail: searched.message,
+            sessionConnected: true,
+          });
+          return [];
+        }
+        if (searched.ok && searched.exactHits.length > 0) {
+          const top = searched.exactHits[0]!;
           productUrl = top.productUrl;
           itemId = top.id;
+        } else if (searched.ok && searched.exactHits.length === 0) {
+          autoBindTaobaoRushSource(store, {
+            sourceId: source.id,
+            isBackgroundSourcePoll: true,
+            keyword,
+            shopName,
+            stockState: "out_of_stock",
+            cartStatus: "out_of_stock",
+            detail: shopName
+              ? `已在淘宝/天猫检索「${shopName} ${keyword}」，官方店铺当前暂未上架该单品（无货未开放搜索），持续蹲守上架中`
+              : `已在淘宝/天猫检索「${keyword}」，暂未匹配到完全一致的在架型号，持续蹲守上架中`,
+            sessionConnected: true,
+          });
+          return [];
         }
       } else if (credentials?.adzoneId) {
         try {
           const fullQuery = [shopName, keyword].filter(Boolean).join(" ");
           const tbkHits = await searchTaobaoTbk({ keyword: fullQuery, maxPrice, pageSize: 6 }, credentials);
-          const shopFiltered = shopName
-            ? tbkHits.filter((p) => !p.shop || p.shop.includes(shopName.replace(/官方|旗舰店/g, "")))
-            : tbkHits;
-          if (shopFiltered[0]) {
-            productUrl = shopFiltered[0].url;
-            itemId = shopFiltered[0].id;
+          const exactTbkHit = tbkHits.find(
+            (p) =>
+              evaluateProductCandidate({ keyword, shopName }, { title: p.title, shopName: p.shop, price: p.price })
+                .exactTargetMatched,
+          );
+          if (exactTbkHit) {
+            productUrl = exactTbkHit.url;
+            itemId = exactTbkHit.id;
           }
         } catch {
           // fall through
@@ -225,6 +285,7 @@ export async function fetchTaobaoSource(
 
     autoBindTaobaoRushSource(store, {
       sourceId: source.id,
+      isBackgroundSourcePoll: true,
       keyword,
       shopName,
       productUrl: rush.inspection.productUrl,
@@ -302,7 +363,7 @@ export const taobaoPlugin: PluginManifest = {
     "支持本机一键扫码连接淘宝/天猫抢购浏览器、免淘宝客密钥搜索旗舰店单品、30 秒高频盯无货加货并在放货瞬间自动加入购物车 + 立即弹窗提醒付款（严禁自动提交订单或扣款）。",
   icon: "🧾",
   category: "source",
-  version: "1.0.7",
+  version: "1.0.8",
   defaultEnabled: true,
   value: "持续紧盯常年无货/秒空的旗舰店稀缺单品（如悦荔官方旗舰店荔枝冰酒），一旦加货上架立即自动加入购物车并弹窗提醒你本人确认付款。",
   setupHint:
@@ -369,6 +430,11 @@ export const taobaoPlugin: PluginManifest = {
             type: "number",
             description: "How many seconds to wait for user QR scan before timing out (default 120, range 15-300).",
           },
+          targetUrl: {
+            type: "string",
+            description:
+              "Optional Taobao/Tmall search or item URL to open directly in the visible desktop browser when completing verification or syncing Tmall login.",
+          },
         },
         additionalProperties: false,
       },
@@ -382,16 +448,33 @@ export const taobaoPlugin: PluginManifest = {
               : `⚠️ 本机淘宝/天猫抢购浏览器尚未登录（浏览器可用：${status.browserAvailable ? "是" : "否"}）。请调用 taobao_browser_login（不传 checkOnly 或传 checkOnly: false）直接为用户弹出淘宝/天猫官方扫码窗口。`,
           );
         }
+        const rawTargetUrl = str(args.targetUrl) || undefined;
+        if (rawTargetUrl) {
+          try {
+            assertPublicUrlSyntax(rawTargetUrl);
+            assertNotCheckoutOrPaymentUrl(rawTargetUrl);
+          } catch (err) {
+            return toolFail(err instanceof Error ? err.message : String(err));
+          }
+        }
         const waitMs = clampInt(args.waitSeconds, 120, 15, 300) * 1000;
         const loginRes = await openShoppingPlatformLogin({
           platform: "taobao",
           userDir: context.store?.dir,
+          targetUrl: rawTargetUrl,
           waitForLoginMs: waitMs,
         });
         if (loginRes.connected && context.store) {
+          const { pullForwardSourceTimer } = await import("../../timers.js");
           const now = new Date();
           for (const s of context.store.listSources()) {
-            if (s.type === "taobao") pullForwardSourceTimer(context.store, s.id, now);
+            if (s.type === "taobao") {
+              context.store.updateSource(s.id, {
+                config: { consecutiveRateLimits: 0, rateLimitCooldownMs: 0 },
+                resetHealth: false,
+              });
+              pullForwardSourceTimer(context.store, s.id, now);
+            }
           }
         }
         return loginRes.connected ? toolOk(loginRes.message) : toolOk(`⚠️ ${loginRes.message}`);
@@ -454,7 +537,7 @@ export const taobaoPlugin: PluginManifest = {
               browserSearch.hits
                 .map(
                   (h, idx) =>
-                    `${idx + 1}. ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · ${h.shopName}` : ""} · ${h.inStockHint === false ? "当前无货" : "在架"} (ID: ${h.id})\n   商品链接：${h.productUrl}`,
+                    `${idx + 1}. ${h.exactTargetMatched ? "[✓ 店铺与型号精准匹配]" : `[⚠️ 差异: ${h.mismatchReason || "需人工核对"}]`} ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""} · ${h.inStockHint === false ? "当前无货" : "在架"} (ID: ${h.id})\n   商品链接：${h.productUrl}`,
                 )
                 .join("\n"),
           );
@@ -498,12 +581,34 @@ export const taobaoPlugin: PluginManifest = {
             const sess = getShoppingSessionStatus(context.store?.dir, "taobao", cookieHeader);
             if (sess.connected) {
               const found = await searchShoppingProducts(
-                { platform: "taobao", keyword, shopName, maxPrice, limit: 3 },
+                { platform: "taobao", keyword, shopName, maxPrice, limit: 6 },
                 { browserProfileDir: profileDir, cookieHeader },
               );
-              if (found.ok && found.hits[0]) {
-                productUrl = found.hits[0].productUrl;
-                itemId = found.hits[0].id;
+              if (found.status === "rate_limited" || found.status === "needs_login") {
+                return toolOk(
+                  `⚠️ ${found.message}\n` +
+                    `- 官方搜索页：${found.searchUrl}\n` +
+                    `- 淘宝购物车：${taobaoCartUrl()}`,
+                );
+              }
+              if (found.ok && found.exactHits[0]) {
+                productUrl = found.exactHits[0].productUrl;
+                itemId = found.exactHits[0].id;
+              } else if (found.ok) {
+                const candidateLines = found.hits
+                  .slice(0, 4)
+                  .map(
+                    (h, i) =>
+                      `  ${i + 1}. ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""}（差异：${h.mismatchReason || "店铺或型号不完全一致"}）\n     链接：${h.productUrl}`,
+                  )
+                  .join("\n");
+                return toolOk(
+                  `⚠️ 在淘宝/天猫暂未检索到${shopName ? `「${shopName}」` : ""}完全匹配「${keyword}」的在架单品（官方旗舰店该款可能正处于无货下架状态，为防止加错其它店铺或错误型号，Heron 已拒绝盲目自动加购）。\n` +
+                    (candidateLines ? `\n当前搜索到的相近候选（仅供参考，尚未加购）：\n${candidateLines}\n` : "") +
+                    `\n建议下一步：\n` +
+                    `1. 若需蹲守官方正品补货：常驻抢购任务会继续后台监测，你也随时可从手机淘宝/天猫 App 复制该单品分享链接粘贴绑定；\n` +
+                    `2. 若你确认需要加购上方某个候选链接，请告知具体序号或链接后再执行加购。`,
+                );
               }
             }
           }

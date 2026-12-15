@@ -653,13 +653,19 @@ export function AutomationWorkspace({
                     <div className="shopping-session-actions">
                       <button
                         type="button"
-                        className={isConnected ? "ghost-btn small" : "primary-btn small"}
+                        className={
+                          !isConnected || src.config.lastRushStockState === "rate_limited"
+                            ? "primary-btn small"
+                            : "ghost-btn small"
+                        }
                         data-testid={`monitor-rush-login-btn-${platform}`}
                         disabled={rushBusy !== ""}
                         onClick={() => {
                           if (rushBusy) return;
                           setRushBusy(`login:${platform}`);
-                          void loginShoppingSession(platform, 120_000)
+                          const verifyTarget =
+                            src.config.lastRushStockState === "rate_limited" ? safeProductHref : undefined;
+                          void loginShoppingSession(platform, 120_000, verifyTarget)
                             .then(async (res) => {
                               setShoppingSessions(res.sessions);
                               flash(res.message, !res.connected);
@@ -672,10 +678,12 @@ export function AutomationWorkspace({
                         }}
                       >
                         {rushBusy === `login:${platform}`
-                          ? "⏳ 请在弹出窗口扫码…"
-                          : isConnected
-                            ? "🔄 重新扫码"
-                            : `🔑 扫码登录${platform === "jd" ? "京东" : "淘宝"}`}
+                          ? "⏳ 请在弹出窗口完成扫码/验证…"
+                          : src.config.lastRushStockState === "rate_limited"
+                            ? "🛡️ 打开网页手动验证恢复"
+                            : isConnected
+                              ? "🔄 重新扫码"
+                              : `🔑 扫码登录${platform === "jd" ? "京东" : "淘宝"}`}
                       </button>
                       <button
                         type="button"

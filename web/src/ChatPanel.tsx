@@ -207,8 +207,17 @@ export function nextTurnSuggestion(
 
   let text = "";
 
-  // 1. Recruiting / Resume prerequisite & job matching
+  // 0. Cross-task switch confirmation prompt (confirming new task + whether old task keeps running)
   if (
+    /(?:是否(?:确认)?\s*(?:开启|启动|创建|新建|执行)[^。！？\n]{0,28}(?:新任务|这项任务|另一项任务|新盯盘|加购任务))/.test(
+      lastAssistant.text,
+    ) &&
+    /(?:原有?任务|旧任务|当前任务|原任务)[^。！？\n]{0,40}(?:继续|保持|后台|暂停|停止)/.test(lastAssistant.text)
+  ) {
+    text = "确认开启这项新任务，原有任务继续在后台保持执行";
+  }
+  // 1. Recruiting / Resume prerequisite & job matching
+  else if (
     /(?:尚未录入.*简历|还没有.*简历|先提供.*简历|上传.*简历|粘贴.*简历)/.test(lastAssistant.text) &&
     !toolNames.has("resume_save")
   ) {

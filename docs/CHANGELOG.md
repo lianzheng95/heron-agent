@@ -3,10 +3,37 @@
 本项目所有值得记录的变更都写在这里。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/)。
 
-**当前版本 v1.0.7**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
+**当前版本 v1.0.8**；v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
 在 1.x 内不做破坏性变更；破坏性变更只会出现在新的主版本中。
 
 This file is the single authoritative release list.
+
+## 1.0.8 — 2026-12-15
+
+针对真实电商抢购与加购实测中的五大核心痛点完成全方位根因治理与架构升级，全面打通**原生浏览器指纹对齐与频控指数退避**、**淘宝+天猫双域会话级 Cookie 持久化保险库与扫码窗口防闪退**、**官方旗舰店别名解析与多维 SKU 精准加购**、**常驻抢购源隔离自愈**，以及**对话中途跨任务切换的双重确认护栏**。
+
+### 1. 原生浏览器指纹对齐、零 `HeadlessChrome` 泄露与频控指数退避
+
+- **消除伪造 UA 与无头特征冲突**：移除旧版硬编码 `Chrome/131.0.0.0` UA，改为动态探测并缓存本机已安装 Chrome / Edge 的真实版本号，后台巡检采用 `--headless=new` 搭配 CDP `Emulation.setUserAgentOverride` 精确对齐 `User-Agent` 与 `Sec-CH-UA-Full-Version-List`（无 `HeadlessChrome` 标识、后台巡检零任务栏闪烁与零焦点抢占）。
+- **京东搜索 XHR 被动捕获与频控指数退避冷却**：支持被动解析京东搜索 `api.m.jd.com` XHR 商品列表并精准识别 HTTP `403` / `抱歉由于访问频繁导致无法搜索` 为 `rate_limited`（绝不误判为商品无结果）；触发平台频控时自动进入 **`3 分钟 → 6 分钟 → 12 分钟 → 最高 20 分钟`** 指数退避冷却（恢复正常后立即切回 30 秒高频巡检），同时支持在抢购面板或登录工具传入 `targetUrl` 一键打开可见浏览器完成验证立即解除限流。
+
+### 2. 淘宝+天猫双域会话级 Cookie 持久化保险库与防「2 秒闪退」
+
+- **会话级 Cookie 本地加密落盘（`heron-cookies.json`）**：针对淘宝 `cookie2`、`unb`、`_tb_token_`、`uc1` 及京东 `thor` 等 `expires: -1` 会话级 Cookie 关闭浏览器即丢失的问题，新增本机 `0600` 权限会话保险库，在上下文关闭前自动持久化并在每次巡检启动时完整恢复，同时将核心阿里 SSO 凭证同步镜像至 `.taobao.com` 与 `.tmall.com` 双域。
+- **防 2 秒闪退与天猫 SSO 自动握手**：收紧 `evaluatePlatformAuthCookies`（拒绝把残留 `sgcookie` 误判为有效登录态）；`openShoppingPlatformLogin` 在页面仍处于登录页或风控验证页期间绝不提前自动关闭窗口，淘宝扫码完成后自动跳转 `www.tmall.com` 完成天猫域 SSO 同步后再落盘收起。
+
+### 3. 官方旗舰店别名映射、淘宝 Simba 品牌卡提纯与多维多行 SKU 精准加购
+
+- **品牌官方店别名映射与 Simba 真实 ID 提取**：内置官方直营旗舰店别名映射（如「苹果官方旗舰店」在天猫自动对齐 `Apple Store 官方旗舰店`、在京东对齐 `Apple产品京东自营旗舰店`）；支持从淘宝置顶 `click.simba.taobao.com` 品牌卡片的 `data-spm-act-id` / `id="item_id_*"` 提取真实商品 ID，并严格从专属 DOM 节点提取纯净店铺名与整数+小数价格（彻底杜绝从标题误提取“旗舰店”或将销量数字拼入价格）。
+- **型号防混淆、防引流链接与多维规格选配**：`evaluateProductCandidate` 严格区分 `Pro` 与 `Pro Max` / `Plus` / 基础款，自动剔除保护壳/钢化膜等配件及 `[非荔枝冰酒]` 等引流商品；仅当 `exactTargetMatched === true` 时才自动锁定加购，未命中精准单品时拒绝跨店/错款盲加购并清晰列出候选差异供用户确认；支持按规格行逐组自动选配多维 SKU（如颜色 + 存储容量 + 套餐）并强制校验平台正向入车回执。
+
+### 4. 常驻抢购源严格隔离、跨任务污染启动自愈与 ESM 循环依赖消除
+
+- **移除单源兜底防串写 + 启动自动自愈**：移除 `autoBindJdRushSource` / `autoBindTaobaoRushSource` 中 `sources.length === 1 ? sources[0]` 的兜底回写并校验关键词兼容性，彻底杜绝临时加购其他商品时覆盖常驻抢购源的 `productUrl`；`repairLegacySourceUrls` 在启动时自动检测并清理历史跨任务污染源；同时消除 `jd.ts / taobao.ts ↔ timers.ts ↔ connectors.ts` 的模块顶层静态循环引用。
+
+### 5. 任务中途切换的「跨任务切换确认护栏」
+
+- **Harness 确定性拦截与双项确认**：新增 `server/task-switch-guard.ts` 并接入 `create_monitor`、`create_task`、`schedule_task` 及电商/量化/招聘执行工具；当当前对话已关联或正在管理某项运行中任务，而用户中途提及启动另一项不同任务时，首轮确定性拦截直接执行，要求先向用户确认 **① 是否确认开启新任务** 与 **② 原有任务是否继续在后台执行（或暂停）**；前端输入框同步提供一键确认建议，用户确认后按其选择保留或自动暂停旧任务并独立执行新任务。
 
 ## 1.0.7 — 2026-12-15
 

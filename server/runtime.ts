@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildHistoryMessagesForAgent, createChatAgent, getModels, resolveModel } from "./pi.js";
+import { resolveActiveSessionTasks } from "./task-switch-guard.js";
 import { isPushSourceType } from "./connectors.js";
 import { NO_OUTBOUND_NOTIFICATION_NOTICE, needsNotificationNotice } from "./notifications.js";
 import { findProvider, getProvider, providerModels } from "./providers.js";
@@ -2011,6 +2012,15 @@ export class Runtime {
           .join("\n")
       : "";
 
+    const turnStartedAtMs = Date.now();
+    const activeSessionTasks = resolveActiveSessionTasks({
+      state: this.store.state,
+      sessionId,
+      sessionAutomationId: session?.automationId,
+      priorHistory: prior,
+      turnStartedAtMs,
+    });
+
     const extras = {
       profile: clipText(renderProfileForPrompt(readProfile(this.store)), MAX_PROFILE_PROMPT_CHARS),
       recalledMemory:
@@ -2027,12 +2037,17 @@ export class Runtime {
       pluginHints: this.plugins.chatHints(),
       workbenchContext,
       recentActivitiesContext,
-      now: new Date(),
+      now: new Date(turnStartedAtMs),
       securityNote: turnOptions?.securityNote,
+      activeSessionTasks: activeSessionTasks.map((t) => ({ id: t.id, name: t.name, kind: t.kind })),
     };
     const { agent } = createChatAgent({
       getState: () => this.store.state,
       ...(incoming !== undefined ? { userMessage: incoming } : {}),
+      sessionId,
+      sessionAutomationId: session?.automationId,
+      priorHistory: prior,
+      turnStartedAtMs,
       save: () => this.store.saveConfig(),
       ollamaBaseUrl: this.store.config.ollamaBaseUrl,
       createMonitor: (input) => {

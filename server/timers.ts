@@ -31,7 +31,16 @@ export function sourceIntervalMs(source: Source, base = 45_000): number {
   if ((source.type === "taobao" || source.type === "jd") && String(cfg.mode ?? "") === "rush") {
     const rawSec = Number(cfg.pollSeconds);
     const sec = Number.isFinite(rawSec) && rawSec > 0 ? Math.max(15, Math.min(600, Math.floor(rawSec))) : 30;
-    return sec * 1_000;
+    const baseMs = sec * 1_000;
+    const cooldownMs = Number(cfg.rateLimitCooldownMs);
+    if (
+      String(cfg.lastRushStockState ?? "") === "rate_limited" &&
+      Number.isFinite(cooldownMs) &&
+      cooldownMs > baseMs
+    ) {
+      return Math.min(20 * 60_000, Math.floor(cooldownMs));
+    }
+    return baseMs;
   }
   return Math.max(base, SLOW_SOURCE_INTERVALS[source.type] ?? 0);
 }
@@ -235,7 +244,9 @@ export function markTimerFired(
     return { ...timer, status: "done", lastFiredAt: now.toISOString(), firedCount };
   }
 
-  const safeInterval = normalizeIntervalMs(timer.intervalMs, 45_000);
+  const fallbackBase = normalizeIntervalMs(timer.intervalMs, 45_000);
+  const freshSource = timer.kind === "source_poll" ? sourceOfTimer(store, timer) : undefined;
+  const safeInterval = freshSource ? sourceIntervalMs(freshSource, fallbackBase) : fallbackBase;
   const fireMs = Date.parse(timer.fireAt);
   const elapsed = Number.isFinite(fireMs) ? Math.max(0, now.getTime() - fireMs) : 0;
   const missed = Math.max(0, Math.floor(elapsed / safeInterval));
@@ -248,14 +259,22 @@ export function markTimerFired(
   const next = new Date(now.getTime() + delay + safeJitter).toISOString();
 
   store.db.run(
-    "UPDATE timers SET fire_at = ?, last_fired_at = ?, fired_count = ?, missed_count = missed_count + ? WHERE id = ?",
+    "UPDATE timers SET fire_at = ?, interval_ms = ?, last_fired_at = ?, fired_count = ?, missed_count = missed_count + ? WHERE id = ?",
     next,
+    safeInterval,
     now.toISOString(),
     firedCount,
     missed,
     timer.id,
   );
-  return { ...timer, fireAt: next, lastFiredAt: now.toISOString(), firedCount, missedCount: timer.missedCount + missed };
+  return {
+    ...timer,
+    intervalMs: safeInterval,
+    fireAt: next,
+    lastFiredAt: now.toISOString(),
+    firedCount,
+    missedCount: timer.missedCount + missed,
+  };
 }
 
 export function scheduleFollowup(

@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-0f766e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 24" /></a>
-  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.7-0f766e?style=flat-square" alt="v1.0.7" /></a>
+  <a href="https://github.com/lianzheng95/heron-agent/releases"><img src="https://img.shields.io/badge/version-1.0.8-0f766e?style=flat-square" alt="v1.0.8" /></a>
   <a href="https://github.com/lianzheng95/heron-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lianzheng95/heron-agent/ci.yml?branch=main&amp;style=flat-square" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,7 +29,7 @@
 
 ## What is Heron
 
-**Current version v1.0.7** (v1.0.0 was the first stable release).
+**Current version v1.0.8** (v1.0.0 was the first stable release).
 
 Heron is an always-on personal AI agent that runs on your own computer. It watches your sources, runs tasks in the background, writes daily and weekly briefings, and remembers you over time.
 
@@ -177,6 +177,7 @@ npm run check:secrets   # scan git-tracked files for secrets
 
 | Document | Contents |
 |---|---|
+| [v1.0.8 release notes](docs/releases/v1.0.8.md) | Shopping & flash-sale reliability overhaul: native browser Client Hints & rate-limit backoff, Taobao+Tmall session-cookie vault & anti-flash-close QR login, official flagship alias & multi-row SKU precision cart add, source isolation self-healing & cross-task switching confirmation guardrail |
 | [v1.0.7 release notes](docs/releases/v1.0.7.md) | Flash-sale restock watch overhaul: 1-click local browser QR login, keyless flagship search & URL auto-binding, 30s out-of-stock watch & instant safe auto-add-to-cart |
 | [v1.0.6 release notes](docs/releases/v1.0.6.md) | 4 flagship always-on capabilities (A-share quant watch, flash-sale safe auto-cart, resume-first BOSS/Maimai matching, zero-Feishu local PPT/file diff perception) & default tips |
 | [v1.0.5 release notes](docs/releases/v1.0.5.md) | Full Feishu-parity Office Suite upgrade & internal app activity perception for briefings |
@@ -185,7 +186,7 @@ npm run check:secrets   # scan git-tracked files for secrets
 | [v1.0.2 release notes](docs/releases/v1.0.2.md) | Icon, faster updates, shell/visual polish, model fix |
 | [v1.0.1 release notes](docs/releases/v1.0.1.md) | UX fixes, briefing rebuild and pet animations 50/50 |
 | [v1.0.0 release notes](docs/releases/v1.0.0.md) | First stable release, installer and checksum |
-| [Changelog](docs/CHANGELOG.md) | 1.0.7 – 1.0.0 and historical changes |
+| [Changelog](docs/CHANGELOG.md) | 1.0.8 – 1.0.0 and historical changes |
 | [Architecture](docs/architecture.md) | Control plane / task plane and data flow |
 | [Sources](docs/sources.md) | 60 plugins and 230 tools |
 | [Plugin SDK](docs/plugins.md) | Writing your own plugin |

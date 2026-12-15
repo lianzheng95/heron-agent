@@ -592,10 +592,11 @@ export async function getShoppingSessions(): Promise<ShoppingSessionsMap> {
 export async function loginShoppingSession(
   platform: ShoppingPlatform,
   waitForLoginMs = 120_000,
+  targetUrl?: string,
 ): Promise<ShoppingLoginResponse> {
   return request<ShoppingLoginResponse>(`/api/shopping/sessions/${encodeURIComponent(platform)}/login`, {
     method: "POST",
-    body: JSON.stringify({ waitForLoginMs }),
+    body: JSON.stringify({ waitForLoginMs, ...(targetUrl ? { targetUrl } : {}) }),
   });
 }
 

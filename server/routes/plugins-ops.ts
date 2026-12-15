@@ -15,6 +15,7 @@ import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { buildArxivSearchQuery } from "../gateway.js";
 import { assertPublicUrlSyntax } from "../net.js";
 import {
+  assertNotCheckoutOrPaymentUrl,
   clearShoppingSession,
   getShoppingSessionStatus,
   openShoppingPlatformLogin,
@@ -85,10 +86,20 @@ export function registerPluginOpsRoutes(
     const waitForLoginMs = Number.isFinite(rawWait)
       ? Math.max(5_000, Math.min(180_000, Math.trunc(rawWait)))
       : 120_000;
+    const rawTargetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
+    if (rawTargetUrl) {
+      try {
+        assertPublicUrlSyntax(rawTargetUrl);
+        assertNotCheckoutOrPaymentUrl(rawTargetUrl);
+      } catch (err) {
+        return fail(res, 400, "invalid_target_url", err instanceof Error ? err.message : String(err));
+      }
+    }
     try {
       const result = await openShoppingPlatformLogin({
         platform,
         userDir: store.dir,
+        targetUrl: rawTargetUrl || undefined,
         waitForLoginMs,
       });
       if (result.connected) {
@@ -110,7 +121,13 @@ export function registerPluginOpsRoutes(
         const matchingSources = store
           .listSources()
           .filter((source) => source.type === platform)
-          .map((source) => source.id);
+          .map((source) => {
+            store.updateSource(source.id, {
+              config: { consecutiveRateLimits: 0, rateLimitCooldownMs: 0 },
+              resetHealth: false,
+            });
+            return source.id;
+          });
         if (matchingSources.length) runtime.wake(matchingSources);
       }
       runtime.events.emit("bootstrap_dirty", { reason: "shopping_session_login", platform });
