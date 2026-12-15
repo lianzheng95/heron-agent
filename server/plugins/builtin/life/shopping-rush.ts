@@ -10,7 +10,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
 import { assertPublicUrl } from "../../../net.js";
 import { fetchWithSafeRedirects } from "../../http-kit.js";
 import {
@@ -508,8 +508,15 @@ async function tryPlaywrightSafeAddToCart(params: {
   const executablePath = findLocalChromiumExecutable();
   if (!executablePath) return undefined;
 
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
-  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+  let chromium: typeof import("playwright-core").chromium;
+  try {
+    ({ chromium } = await import("playwright-core"));
+  } catch {
+    return undefined;
+  }
+
+  let browser: Browser | undefined;
+  let context: BrowserContext | undefined;
   try {
     if (params.profileDir) {
       fs.mkdirSync(params.profileDir, { recursive: true });

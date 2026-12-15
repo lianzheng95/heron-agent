@@ -20,8 +20,10 @@
  * 6. Verifies final binary sizes (`>= 30 MB`) AND executes a live smoke check on `Heron.exe`
  *    (`ELECTRON_RUN_AS_NODE=1`) to prove the packaged binary actually runs before exiting `0`.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -268,6 +270,85 @@ try {
           `Heron.exe 可执行性自检未通过（退出码 ${smoke.status ?? "unknown"}）：${(smoke.stderr || smoke.stdout || "").trim()}`,
         );
       }
+
+      // Live packaged backend boot & /api/health gate: ensures every production
+      // runtime module in `resources/app/dist/server/index.js` resolves cleanly
+      // from the packaged `resources/app/node_modules` tree before shipping Setup.exe!
+      const unpackedRoot = path.dirname(unpackedWinExe);
+      const packedServerEntry = path.join(unpackedRoot, "resources", "app", "dist", "server", "index.js");
+      if (!fs.existsSync(packedServerEntry)) {
+        throw new Error(`打包目录缺失服务端入口文件：${packedServerEntry}`);
+      }
+      const freePort = await new Promise((resolve, reject) => {
+        const probe = http.createServer();
+        probe.on("error", reject);
+        probe.listen(0, "127.0.0.1", () => {
+          const p = probe.address().port;
+          probe.close(() => resolve(p));
+        });
+      });
+      const smokeWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "heron-pack-smoke-"));
+      let serverOut = "";
+      const srv = spawn(unpackedWinExe, [packedServerEntry], {
+        cwd: path.join(unpackedRoot, "resources", "app"),
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: "1",
+          PORT: String(freePort),
+          HERON_WORKSPACE_ROOT: path.join(smokeWorkspace, "ws"),
+          HERON_LEGACY_DATA_DIR: path.join(smokeWorkspace, "legacy"),
+          AUTO_BACKUP: "0",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      srv.stdout.on("data", (d) => {
+        serverOut += d.toString();
+      });
+      srv.stderr.on("data", (d) => {
+        serverOut += d.toString();
+      });
+      try {
+        let healthy = false;
+        const deadline = Date.now() + 25_000;
+        while (Date.now() < deadline) {
+          if (srv.exitCode !== null) {
+            throw new Error(
+              `打包后台服务进程提前终止（exit=${srv.exitCode}）：\n${serverOut.slice(-1800)}`,
+            );
+          }
+          try {
+            const res = await fetch(`http://127.0.0.1:${freePort}/api/health`);
+            if (res.ok) {
+              const body = await res.json();
+              if (body && body.degraded === false) {
+                healthy = true;
+                break;
+              }
+            }
+          } catch {
+            // wait for listen
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!healthy) {
+          throw new Error(`打包后台服务在 25s 内未通过 /api/health 自检：\n${serverOut.slice(-1800)}`);
+        }
+        console.log(`[desktop-build] ✔ 打包产物后台服务真实拉起与 /api/health 健康自检通过 (port=${freePort})`);
+      } finally {
+        try {
+          srv.kill();
+        } catch {
+          // ignore
+        }
+        await new Promise((r) => setTimeout(r, 350));
+        try {
+          fs.rmSync(smokeWorkspace, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+
       produced.push({ label: "免安装目录直开版 (秒开)", file: unpackedWinExe, bytes: sz });
     }
 
