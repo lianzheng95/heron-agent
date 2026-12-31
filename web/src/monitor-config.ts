@@ -36,7 +36,6 @@ const ALLOWED_KEYS = new Set(["id", "name", "enabled", "sourceIds", "intent", "c
 const VOLUME_KEYS = new Set(["mode", "minIntervalMinutes", "topK", "maxTasksPerDay"]);
 const TOOL_NAMES = new Set([
   "web_fetch",
-  "citations_lookup",
   "github_search_code",
   "github_repo_releases",
   "github_repo_issues",
@@ -47,12 +46,6 @@ const TOOL_NAMES = new Set([
   "notes_recent",
   "notes_search",
   "notes_read",
-  "youtube_channel_videos",
-  "reddit_subreddit",
-  "reddit_search",
-  "notion_search",
-  "notion_read_page",
-  "notion_query_database",
   "mail_recent",
   "mail_search",
   "weather_forecast",
@@ -78,8 +71,6 @@ const TOOL_NAMES = new Set([
   "jobs_public_search",
   "jobs_resume_match",
   "v2ex_topics",
-  "todoist_tasks",
-  "todoist_add_task",
   "fx_rates",
   "crypto_quote",
   "ashare_quote",
@@ -88,42 +79,14 @@ const TOOL_NAMES = new Set([
   "amap_route",
   "amap_search_poi",
   "amap_geocode",
-  "imap_recent",
-  "imap_search",
   "dingtalk_send",
   "dingtalk_todos",
   "dingtalk_create_todo",
   "wecom_send_message",
-  "wecom_schedules",
   "wecom_robot_send",
-  "telegram_updates",
-  "telegram_send_message",
-  "slack_history",
-  "slack_search",
-  "slack_post_message",
-  "ticktick_tasks",
-  "ticktick_add_task",
-  "yuque_search",
-  "yuque_read_doc",
-  "yuque_repo_docs",
-  "linear_issues",
-  "linear_create_issue",
-  "raindrop_bookmarks",
-  "raindrop_add_bookmark",
-  "readwise_highlights",
-  "readwise_reader_list",
-  "caldav_events",
-  "caldav_create_event",
   "package_info",
   "package_vulns",
   "uptime_check",
-  "gitlab_merge_requests",
-  "gitlab_issues",
-  "gitlab_pipelines",
-  "sentry_issues",
-  "sentry_issue_detail",
-  "jira_search",
-  "jira_issue",
   "podcast_search",
   "podcast_episodes",
   "openreview_papers",
@@ -134,10 +97,8 @@ const TOOL_NAMES = new Set([
   "health_metrics",
   "steam_app_details",
   "steam_news",
-  "steam_recent_games",
   "webpage_snapshot",
   "arxiv_search",
-  "web_search",
   "read_file",
   "list_files",
   "remember",
@@ -282,20 +243,23 @@ export function monitorConfigDocument(monitor: Monitor): MonitorConfigDocument {
 }
 
 export function formatVolumePolicy(policy: VolumePolicy): string {
-  if (policy.mode === "immediate") return `每条即时 · 每日 ≤${policy.maxTasksPerDay}`;
-  if (policy.mode === "continuous") return `有新内容就分析 · 每次最多 ${policy.topK} 条 · 每日 ≤${policy.maxTasksPerDay}`;
+  const cap = policy.maxTasksPerDay > 0 ? `每日 ≤${policy.maxTasksPerDay}` : "每日不限条数";
+  if (policy.mode === "immediate") return `每条即时 · ${cap}`;
+  if (policy.mode === "continuous") return `有新内容就分析 · 每次最多 ${policy.topK} 条 · ${cap}`;
   const interval =
     policy.minIntervalMinutes >= 60
       ? `${Math.round((policy.minIntervalMinutes / 60) * 10) / 10}h`
       : `${policy.minIntervalMinutes}m`;
-  return `每 ${interval} 最多 ${policy.topK} 条 · 每日 ≤${policy.maxTasksPerDay}`;
+  return `每 ${interval} 最多 ${policy.topK} 条 · ${cap}`;
 }
 
 const COST_PER_ITEM = 0.003;
 
 export function formatCostEstimate(policy: VolumePolicy): string {
   const batch = Math.max(1, policy.topK) * COST_PER_ITEM;
-  const daily = Math.max(1, policy.maxTasksPerDay) * COST_PER_ITEM;
+  if (!policy.maxTasksPerDay) return `每篇约 $${COST_PER_ITEM.toFixed(3)}` +
+    (policy.mode === "immediate" ? "" : `，每批最多 ${policy.topK} 篇（约 $${batch.toFixed(3)}）`);
+  const daily = policy.maxTasksPerDay * COST_PER_ITEM;
   return `每篇约 $${COST_PER_ITEM.toFixed(3)} · 每次约 $${batch.toFixed(3)} · 每天上限 $${daily.toFixed(2)}`;
 }
 
@@ -406,7 +370,7 @@ export function parseMonitorConfig(
   }
 
   const volumeResult =
-    object.volume === undefined ? ({ ok: true, volume: current.volume } as const) : parseVolume(object.volume);
+    object.volume === undefined ? ({ ok: true, volume: current.volume } as const) : parseVolume(object.volume, current.volume.maxTasksPerDay);
   if (!volumeResult.ok) return volumeResult;
 
   const toolsResult = parseTools(object.tools);
@@ -484,7 +448,7 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
   };
 }
 
-function parseVolume(input: unknown): { ok: true; volume: VolumePolicy } | { ok: false; error: string } {
+function parseVolume(input: unknown, currentCap: number): { ok: true; volume: VolumePolicy } | { ok: false; error: string } {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     return { ok: false, error: "volume 必须是一个 JSON object。" };
   }
@@ -504,9 +468,9 @@ function parseVolume(input: unknown): { ok: true; volume: VolumePolicy } | { ok:
   if (typeof topK !== "number" || !Number.isFinite(topK) || topK < 1 || topK > 50) {
     return { ok: false, error: "volume.topK 必须在 1-50 之间。" };
   }
-  const maxTasksPerDay = value.maxTasksPerDay;
-  if (typeof maxTasksPerDay !== "number" || !Number.isFinite(maxTasksPerDay) || maxTasksPerDay < 1 || maxTasksPerDay > 200) {
-    return { ok: false, error: "volume.maxTasksPerDay 必须在 1-200 之间。" };
+  const maxTasksPerDay = value.maxTasksPerDay === undefined ? currentCap : value.maxTasksPerDay;
+  if (typeof maxTasksPerDay !== "number" || !Number.isFinite(maxTasksPerDay) || maxTasksPerDay < 0 || maxTasksPerDay > 200) {
+    return { ok: false, error: "volume.maxTasksPerDay 填 1-200，0 表示不限。" };
   }
   return {
     ok: true,

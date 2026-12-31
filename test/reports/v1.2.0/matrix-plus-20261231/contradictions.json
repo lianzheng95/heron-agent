@@ -1,0 +1,58 @@
+{
+  "source": "038fc2901f41c4c21f3868f631bf6bdc8d6f21eeba383a2150c75dd4a5fb6218",
+  "total": 1053,
+  "detected": 1053,
+  "falseAlarms": 0,
+  "byTopic": {
+    "amount": {
+      "n": 162,
+      "detected": 162,
+      "falseAlarms": 0
+    },
+    "direction": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "saving": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "authority": {
+      "n": 162,
+      "detected": 162,
+      "falseAlarms": 0
+    },
+    "revision": {
+      "n": 162,
+      "detected": 162,
+      "falseAlarms": 0
+    },
+    "duration": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "slots": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "slack": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "limit": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    },
+    "elapsed": {
+      "n": 81,
+      "detected": 81,
+      "falseAlarms": 0
+    }
+  }
+}

@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { upgradeSqlite, type SqliteUpgradeResult } from "./sqlite-upgrade.js";
 
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 27;
 
 /**
  * Operational state lives in SQLite (WAL) so that a crash, an OS sleep, or a
@@ -11,6 +11,30 @@ export const SCHEMA_VERSION = 22;
  * contains secrets (API keys) stays in `config.json`, outside the database.
  */
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS task_contracts (
+  id TEXT NOT NULL, revision INTEGER NOT NULL, parent_id TEXT, session_id TEXT,
+  task_id TEXT, run_id TEXT, spec TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(id, revision)
+);
+CREATE INDEX IF NOT EXISTS contract_session ON task_contracts(session_id,created_at);
+CREATE INDEX IF NOT EXISTS contract_run ON task_contracts(run_id);
+CREATE TABLE IF NOT EXISTS task_evidence (
+  seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, contract_id TEXT NOT NULL,
+  revision INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
+  FOREIGN KEY(contract_id,revision) REFERENCES task_contracts(id,revision)
+);
+CREATE INDEX IF NOT EXISTS evidence_contract ON task_evidence(contract_id,revision,seq);
+CREATE TABLE IF NOT EXISTS interaction_requests (
+  id TEXT PRIMARY KEY, contract_id TEXT NOT NULL, revision INTEGER NOT NULL, category TEXT NOT NULL,
+  subject TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT,
+  FOREIGN KEY(contract_id,revision) REFERENCES task_contracts(id,revision)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS open_question ON interaction_requests(contract_id,revision,category,subject) WHERE state='pending';
+CREATE TABLE IF NOT EXISTS action_receipts (
+  action_id TEXT PRIMARY KEY, contract_id TEXT NOT NULL, revision INTEGER NOT NULL,
+  state TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY(contract_id,revision) REFERENCES task_contracts(id,revision)
+);
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -197,6 +221,16 @@ CREATE TABLE IF NOT EXISTS outbox (
 
 CREATE INDEX IF NOT EXISTS outbox_status_created ON outbox (status, created_at);
 
+-- A single digest can include several task results. Historical task_id
+-- only identifies the last contributor, and does not say what was sent.
+CREATE TABLE IF NOT EXISTS outbox_task_links (
+  outbox_id TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('notice','result')),
+  PRIMARY KEY (outbox_id, task_id, kind)
+);
+CREATE INDEX IF NOT EXISTS outbox_links_task ON outbox_task_links(task_id, outbox_id);
+
 CREATE TABLE IF NOT EXISTS tool_calls (
   id           TEXT PRIMARY KEY,
   run_id       TEXT,
@@ -220,6 +254,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   workspace_dir TEXT,
   automation_id TEXT,
   parent_session_id TEXT,
+  fork_workbench_id TEXT,
   forked_from_message_id TEXT,
   forked_from_title TEXT,
   forked_at     TEXT,
@@ -345,6 +380,7 @@ CREATE TABLE IF NOT EXISTS workbenches (
   scenario_id     TEXT NOT NULL,
   instructions    TEXT NOT NULL DEFAULT '',
   skill_ids_json  TEXT NOT NULL DEFAULT '[]',
+  plugin_ids_json TEXT,
   chat_session_id TEXT,
   workspace_dir   TEXT,
   pinned          INTEGER NOT NULL DEFAULT 0,
@@ -402,6 +438,18 @@ CREATE TABLE IF NOT EXISTS schedules (
 );
 
 CREATE INDEX IF NOT EXISTS schedules_due ON schedules (enabled, next_at);
+
+-- One immutable grant per chat delegation. Child events share their
+-- monitor's or schedule's grant. Deletion follows the owning object.
+CREATE TABLE IF NOT EXISTS delegated_tools (
+  task_id TEXT UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+  monitor_id TEXT UNIQUE REFERENCES monitors(id) ON DELETE CASCADE,
+  schedule_id TEXT UNIQUE REFERENCES schedules(id) ON DELETE CASCADE,
+  tools_json TEXT NOT NULL,
+  limited_office INTEGER NOT NULL CHECK (limited_office IN (0, 1)),
+  new_workbooks_only INTEGER NOT NULL CHECK (new_workbooks_only IN (0, 1) AND new_workbooks_only <= limited_office),
+  CHECK ((task_id IS NOT NULL) + (monitor_id IS NOT NULL) + (schedule_id IS NOT NULL) = 1)
+);
 
 CREATE TABLE IF NOT EXISTS custom_skills (
   id               TEXT PRIMARY KEY,
@@ -782,6 +830,23 @@ CREATE INDEX IF NOT EXISTS activity_logs_kind_target ON activity_logs (kind, tar
     this.addColumnIfMissing("intent_history", "snapshot_json", "TEXT");
     // Per-session API connection binding so different sessions & nodes can use distinct APIs (v1.0.4).
     this.addColumnIfMissing("chat_sessions", "api_connection_id", "TEXT");
+    if (version < 25) {
+      // Keep a branch scoped even after an intermediate parent or the workbench
+      // is deleted. Only backfill proven ancestry. UNION terminates on cycles.
+      this.addColumnIfMissing("chat_sessions", "fork_workbench_id", "TEXT");
+      this.handle.exec(`
+        WITH RECURSIVE owners(session, owner) AS (
+          SELECT chat_session_id, id FROM workbenches WHERE chat_session_id IS NOT NULL
+          UNION
+          SELECT c.id, o.owner FROM chat_sessions c JOIN owners o ON c.parent_session_id = o.session
+        )
+        UPDATE chat_sessions AS branch
+           SET fork_workbench_id = (SELECT owner FROM owners WHERE session = branch.id)
+         WHERE parent_session_id IS NOT NULL AND fork_workbench_id IS NULL
+           AND id IN (SELECT session FROM owners);
+      `);
+    }
+    if (version < 27) this.addColumnIfMissing("workbenches", "plugin_ids_json", "TEXT");
     // Backend registry of all 50 pet animation usage scenarios and motion generation prompts (v1.0.4).
     this.handle.exec(`
       CREATE TABLE IF NOT EXISTS pet_animation_scenes (

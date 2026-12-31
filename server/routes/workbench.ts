@@ -4,7 +4,8 @@ import type { Runtime } from "../runtime.js";
 import type { Store } from "../store.js";
 import { findArtifactKind, findScenario, normalizeSkillIds } from "../workbench/catalog.js";
 import { buildWorkbenchInstruction } from "../workbench/prompt.js";
-import { WorkbenchService } from "../workbench/service.js";
+import { scenarioFor, WorkbenchService } from "../workbench/service.js";
+import { scopedTags, workbenchScope } from "../workbench/scope.js";
 import { emitActivityEvent, recordActivity } from "../activity-journal.js";
 import { recordMemoryItem } from "../memory-rsi.js";
 import { validateWorkspaceDir } from "../workspace.js";
@@ -35,7 +36,8 @@ export function registerWorkbenchRoutes(
   const workbenches = new WorkbenchService(store);
 
   app.get("/api/workbench/catalog", (_req, res) => {
-    res.json({ ok: true, catalog: workbenches.catalog() });
+    const plugins = runtime.plugins.all().map(({id,name})=>({id,name,enabled:runtime.plugins.enabled(id)}));
+    res.json({ ok: true, catalog: {...workbenches.catalog(),plugins} });
   });
 
   app.get("/api/workbench", (_req, res) => {
@@ -61,6 +63,7 @@ export function registerWorkbenchRoutes(
         name: name || undefined,
         instructions: instructions || undefined,
         skillIds: Array.isArray(skillIds) ? skillIds.map(String) : undefined,
+        pluginIds: req.body?.pluginIds,
         workspaceDir,
       });
       const scenarioInfo = findScenario(scenarioId);
@@ -86,7 +89,12 @@ export function registerWorkbenchRoutes(
   app.get("/api/workbench/:id", (req, res) => {
     const detail = workbenches.detail(req.params.id);
     if (!detail) return fail(res, 404, "not_found", "工作台不存在");
-    res.json({ ok: true, ...detail });
+    const scope = workbenchScope(detail.scenario, runtime.plugins);
+    const plugins = scope.pluginIds.map(id => ({
+      id, name: runtime.plugins.get(id)?.name ?? id,
+      tools: scope.tools.filter(tool => runtime.plugins.toolOwner(tool)?.id === id),
+    }));
+    res.json({ ok: true, ...detail, scope: { ...scope, plugins } });
   });
 
   app.patch("/api/workbench/:id", (req, res) => {
@@ -94,6 +102,7 @@ export function registerWorkbenchRoutes(
     if (req.body?.name !== undefined) patch.name = req.body.name;
     if (req.body?.instructions !== undefined) patch.instructions = req.body.instructions;
     if (req.body?.skillIds !== undefined) patch.skillIds = req.body.skillIds;
+    if (req.body?.pluginIds !== undefined) patch.pluginIds = req.body.pluginIds;
     if (req.body?.pinned !== undefined) patch.pinned = Boolean(req.body.pinned);
     if (req.body?.workspaceDir !== undefined) {
       if (req.body.workspaceDir === null || req.body.workspaceDir === "") {
@@ -178,7 +187,7 @@ export function registerWorkbenchRoutes(
   app.post("/api/workbench/:id/runs", (req, res) => {
     const workbench = workbenches.get(req.params.id);
     if (!workbench) return fail(res, 404, "not_found", "工作台不存在");
-    const scenario = findScenario(workbench.scenarioId);
+    const scenario = scenarioFor(workbench);
     if (!scenario) return fail(res, 400, "bad_scenario", "工作台场景不存在");
     const prompt = clean(req.body?.prompt, MAX_PROMPT);
     if (!prompt) return fail(res, 400, "bad_request", "请先写下要完成的任务");
@@ -202,7 +211,7 @@ export function registerWorkbenchRoutes(
         title: `${scenario.name} · ${prompt.replace(/\s+/g, " ").slice(0, 40)}`,
         triggerKind: "manual",
         workspaceDir: workbench.workspaceDir,
-        provenanceTags: ["workbench", workbench.id, scenario.id],
+        provenanceTags: instruction === prompt ? [...scopedTags(workbench), "workbench:request"] : scopedTags(workbench),
       });
       const run = workbenches.createRun(workbench.id, { prompt, skillIds, taskId: task.id });
       emitActivityEvent(

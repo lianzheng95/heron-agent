@@ -300,7 +300,7 @@ function maybeCreateWatch(
       name: "第一件要盯的事",
       intent: `关注「${url}」里值得我看的内容，用中文说明它是什么、为什么值得看。`,
       sourceIds: [source.id],
-      volume: { mode: "continuous", topK: 5, maxTasksPerDay: 50 },
+      volume: { mode: "continuous", topK: 5, maxTasksPerDay: 0 },
     });
     options.wake?.([source.id]);
     return;
@@ -317,7 +317,7 @@ function maybeCreateWatch(
     name: "第一件要盯的事",
     intent: `关注「${keyword}」里值得我看的内容，用中文说明它是什么、为什么值得看。`,
     sourceIds: [source.id],
-    volume: { mode: "continuous", topK: 5, maxTasksPerDay: 50 },
+    volume: { mode: "continuous", topK: 5, maxTasksPerDay: 0 },
   });
   options.wake?.([source.id]);
 }

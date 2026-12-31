@@ -7,8 +7,7 @@
  *
  * 存储：`<user>/files/office-uploads/<id>.<ext>`，只在该目录内读写（绝不把绝对
  * 路径回给客户端）。读取端点 `/api/office/files/:name` 挂在每用户 router 上，
- * 天然继承 `x-user` 隔离；文件名做白名单 + 目录逃逸双校验，并返回长缓存头
- * （内容按 id 命名，天然不可变）。
+ * 继承 `x-user` 隔离。校验文件名与实际路径，禁止缓存用户上传的内容。
  *
  * 大小/类型：仅 png/jpeg/webp/gif，解码后 ≤ 8MB，且内容 magic 必须与声明类型
  * 一致（防止把任意文件伪装成图片存进用户目录）。
@@ -296,12 +295,12 @@ export function readUploadedImageDataUrl(
   };
 }
 
-/** 本地图片响应的缓存头：文件名含随机 id，内容不可变，可长缓存。 */
+/** 图片和附件属于当前档案，切换档案后不复用浏览器缓存。 */
 export function uploadHeaders(name: string, mime: string, size: number): Record<string, string> {
   return {
     "Content-Type": mime,
     "Content-Length": String(size),
-    "Cache-Control": "private, max-age=31536000, immutable",
+    "Cache-Control": "private, no-store",
     "Content-Disposition": `inline; filename="${name.replace(/"/g, "")}"`,
   };
 }
@@ -530,7 +529,7 @@ export function fileHeaders(name: string, mime: string, size: number): Record<st
   return {
     "Content-Type": mime,
     "Content-Length": String(size),
-    "Cache-Control": "private, max-age=31536000, immutable",
+    "Cache-Control": "private, no-store",
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${name.replace(/"/g, "")}"`,
     // 用户上传内容一律不在应用域名下执行脚本（下载/预览安全）。
     "X-Content-Type-Options": "nosniff",

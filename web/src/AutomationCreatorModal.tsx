@@ -126,7 +126,7 @@ export function AutomationCreatorModal({
             mode: volumeMode,
             minIntervalMinutes: computedMinutes,
             topK: volumeMode === "immediate" ? 5 : 3,
-            maxTasksPerDay: 30,
+            maxTasksPerDay: 0,
           },
           output: buildOutput(),
         });

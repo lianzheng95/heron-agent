@@ -64,6 +64,9 @@ export function conditionalFormatRuleSummaryText(rule: ConditionalFormatRule): s
       equal: "等于",
       between: "介于",
       notBetween: "不介于",
+      notEqual: "不等于",
+      lessThanOrEqual: "小于等于",
+      greaterThanOrEqual: "大于等于",
     };
     const operator = rule.operator ? operatorLabels[rule.operator] ?? rule.operator : "";
     const value2 = rule.value2 !== undefined ? ` ~ ${String(rule.value2)}` : "";

@@ -231,7 +231,7 @@ export function importMonitorBundle(store: Store, raw: unknown): { monitor: Moni
           : "continuous",
       minIntervalMinutes: Math.max(1, Math.min(1_440, Number(volume.minIntervalMinutes) || 60)),
       topK: Math.max(1, Math.min(20, Number(volume.topK) || 5)),
-      maxTasksPerDay: Math.max(1, Math.min(200, Number(volume.maxTasksPerDay) || 50)),
+      maxTasksPerDay: volume.maxTasksPerDay ?? 0,
     },
     output: {
       channel,

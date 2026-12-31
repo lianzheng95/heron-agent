@@ -1128,9 +1128,10 @@ export async function getTemplates(): Promise<MonitorTemplate[]> {
   return body.templates;
 }
 
-export async function applyTemplate(id: string): Promise<{ monitor: Monitor; sourceId: string }> {
+export async function applyTemplate(id: string, workbenchId?: string): Promise<{ monitor: Monitor; sourceId: string }> {
   return request<{ monitor: Monitor; sourceId: string }>(`/api/templates/${encodeURIComponent(id)}/apply`, {
     method: "POST",
+    ...(workbenchId === undefined ? {} : { body: JSON.stringify({ workbenchId }) }),
   });
 }
 
@@ -1211,6 +1212,7 @@ export interface ChatHandlers {
   /** Final SSE event of a turn: one periodic profile question. */
   onProbe?(question: ProfileProbeQuestion): void;
   onDone(): void;
+  onWorkbenchArtifact?(value: {workbenchId: string; artifactId: string; title: string}): void;
   onError(message: string): void;
 }
 
@@ -1315,7 +1317,16 @@ export async function streamChat(
           isError: Boolean(event.isError),
           durationMs: typeof event.durationMs === "number" ? event.durationMs : undefined,
         });
-      } else if (event.type === "done") handlers.onDone();
+      } else if (event.type === "done") {
+        handlers.onDone();
+        const a = event.workbenchArtifact as Record<string, unknown> | undefined;
+        if (event.delivery === "PASS" && a?.kind === "markdown" && typeof a.workbenchId === "string" &&
+            typeof a.artifactId === "string" && /^wba_[a-f0-9]{16}$/.test(a.artifactId) &&
+            typeof a.title === "string" && a.title.trim() && typeof a.sha256 === "string" &&
+            /^[a-f0-9]{64}$/.test(a.sha256) && typeof a.bytes === "number" && a.bytes > 0) {
+          handlers.onWorkbenchArtifact?.({workbenchId: a.workbenchId, artifactId: a.artifactId, title: a.title});
+        }
+      }
       else if (event.type === "probe") {
         const question = readProbeQuestion(event.question);
         if (question) handlers.onProbe?.(question);

@@ -43,7 +43,7 @@ for (const file of tracked) {
       if (!pattern.re.test(lines[index])) continue;
       // Placeholders in docs and UI hints are short by construction; only a
       // real-looking value reaches here.
-      findings.push({ file, line: index + 1, name: pattern.name, text: lines[index].trim().slice(0, 120) });
+      findings.push({ file, line: index + 1, name: pattern.name });
     }
   }
 }
@@ -56,7 +56,6 @@ if (findings.length === 0) {
 console.error(`check:secrets — ${findings.length} suspicious line(s):\n`);
 for (const finding of findings) {
   console.error(`  ${finding.file}:${finding.line}  [${finding.name}]`);
-  console.error(`    ${finding.text}`);
 }
 console.error(
   "\nRemove the value, rotate the key if it was ever real, then re-run. " +

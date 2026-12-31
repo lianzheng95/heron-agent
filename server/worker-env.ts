@@ -50,6 +50,12 @@ export function workerEnv(
     if (value !== undefined) env[key] = value;
   }
   const provider = getProvider(providerId, customProviders);
+  if (provider.id==="deepseek" && base.HERON_TEST_MODEL_QUEUE==="1") env.HERON_TEST_MODEL_QUEUE="1";
+  if(provider.id==="deepseek" && base.HERON_TEST_CNY_LEDGER!==undefined){
+    env.HERON_TEST_CNY_LEDGER=base.HERON_TEST_CNY_LEDGER;
+    if(base.HERON_TEST_OUTPUT_LIMIT!==undefined)env.HERON_TEST_OUTPUT_LIMIT=base.HERON_TEST_OUTPUT_LIMIT;
+    env.HERON_TEST_CNY_STAGE=(base.HERON_TEST_CNY_STAGE??"main")+"-worker";
+  }
   if (overrideKey?.trim()) {
     if (provider.id === "anthropic") {
       delete env.ANTHROPIC_AUTH_TOKEN;

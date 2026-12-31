@@ -41,7 +41,7 @@ function eventFromRow(row: EventRow): EventRecord {
 
 const UNSAFE_EVENT_URL_SCHEME = /^(?:javascript|data|vbscript|blob):/i;
 
-/** Strip dangerous executable URL schemes at the central inbox ingress while preserving http(s) and benign plugin URIs (e.g. imap://). */
+/** Strip dangerous executable URL schemes at the central inbox ingress while preserving http(s) and benign plugin URIs. */
 export function sanitizeEventUrl(raw: unknown): string {
   const value = typeof raw === "string" ? raw.trim() : "";
   if (!value) return "";
@@ -54,6 +54,8 @@ function dedupeKeyFor(item: SourceItem): string {
 }
 
 export interface EventQuery {
+  /** Restricted inbox view. An empty allowlist matches nothing, including totals. */
+  sourceIds?: readonly string[];
   limit?: number;
   offset?: number;
   status?: EventStatus;
@@ -75,6 +77,12 @@ export function queryEvents(store: Store, query: EventQuery = {}): EventPage {
   const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const where: string[] = [];
   const params: unknown[] = [];
+
+  if (query.sourceIds !== undefined) {
+    if (!query.sourceIds.length) return {events:[],total:0};
+    where.push("source_id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(query.sourceIds));
+  }
 
   if (query.status) {
     where.push("status = ?");
@@ -305,9 +313,9 @@ function routeToMonitor(
   );
   if (pendingExists) return "skipped";
 
-  // maxTasksPerDay is a hard cap for every volume mode, not just batches.
+  // Skip the rolling count entirely unless the monitor has a daily cap.
   const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  if (store.countTasksForMonitorSince(monitor.id, dayAgo) >= monitor.volume.maxTasksPerDay) {
+  if (monitor.volume.maxTasksPerDay > 0 && store.countTasksForMonitorSince(monitor.id, dayAgo) >= monitor.volume.maxTasksPerDay) {
     return "capped";
   }
 
@@ -389,8 +397,8 @@ export function flushPendingMonitors(store: Store, now = new Date()): number {
     const fresh = monitor.pending.filter((item) => !existing.has(item.externalId));
     if (!fresh.length) continue;
 
-    const usedToday = store.countTasksForMonitorSince(monitor.id, dayAgo);
-    const capacity = Math.max(0, monitor.volume.maxTasksPerDay - usedToday);
+    const limit = monitor.volume.maxTasksPerDay;
+    const capacity = limit > 0 ? Math.max(0, limit - store.countTasksForMonitorSince(monitor.id, dayAgo)) : fresh.length;
     if (capacity <= 0) continue;
 
     const selected = selectBatch({ ...monitor, pending: fresh }, capacity, now);
@@ -476,7 +484,7 @@ export function routeEventsToMonitor(
   store: Store,
   eventIds: string[],
   monitorId: string,
-  options: { originChatSessionId?: string } = {},
+  options: { originChatSessionId?: string; createdTaskIds?:string[] } = {},
 ): { created: number; skipped: number; missing: number } {
   const monitor = store.getMonitor(monitorId);
   if (!monitor) throw new Error("monitor not found");
@@ -525,6 +533,7 @@ export function routeEventsToMonitor(
     const session = store.createSession({ monitorId, title: monitor.name, taskIds: createdIds });
     store.assignTasksToSession(createdIds, session.id);
     store.refreshSession(session.id);
+    options.createdTaskIds?.push(...createdIds);
   }
 
   return { created, skipped, missing };

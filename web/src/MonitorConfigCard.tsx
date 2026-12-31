@@ -27,7 +27,7 @@ function summaryParagraphs(monitor: Monitor, sources: Source[]): string[] {
         : `每 ${monitor.volume.minIntervalMinutes} 分钟最多处理 ${monitor.volume.topK} 条`;
   return [
     `「${monitor.name}」${monitor.enabled ? "正在运行" : "已暂停"}，关注 ${names.join("、") || "还没有订阅来源"}。${monitor.group ? `归在「${monitor.group}」这组里。` : ""}`,
-    `${cadence}，每天最多 ${monitor.volume.maxTasksPerDay} 条；${formatCostEstimate(monitor.volume)}。`,
+    `${cadence}，${monitor.volume.maxTasksPerDay ? `每天最多 ${monitor.volume.maxTasksPerDay} 条` : "每日不限条数"}；${formatCostEstimate(monitor.volume)}。`,
     `每条内容值不值得看，不在这里判断，而是交给一次独立处理，按这段标准来：${monitor.intent}`,
     `处理时可以用 ${monitor.tools?.length ? monitor.tools.join("、") : "全部工具"}；结果${
       channel === "webhook" ? "会发到你配置的 webhook" : channel === "feishu" ? "会发到指定的飞书会话" : "会进应用内的结果列表"

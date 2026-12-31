@@ -94,7 +94,7 @@ async function fetchMeituanSource(source: Source, config: Record<string, unknown
 function meituanSearchTool(args: Record<string, unknown>, config: Record<string, unknown>) {
   const keyword = str(args.keyword) || str(config.cuisines) || "附近美食";
   return toolOk(
-    `美团搜索「${keyword}」：\n- 外卖：${meituanWaimaiUrl()}\n- 到店：${meituanSearchUrl(keyword)}\n\n请在美团官方页面确认配送范围、满减和价格；Heron 不会代下单。`,
+    `美团检索词「${keyword}」：\n- 关键词检索：${meituanSearchUrl(keyword)}\n- 外卖首页（未带筛选条件）：${meituanWaimaiUrl()}\n\n请在美团官方页面确认配送范围、满减和价格；Heron 不会代下单。`,
   );
 }
 
@@ -159,9 +159,10 @@ export const meituanPlugin: PluginManifest = {
   tools: [
     {
       name: "meituan_search_links",
+      keywords: "美团",
       label: "生成美团外卖/到店链接",
       description:
-        "Build official Meituan delivery/search links for a keyword. Use this rather than claiming to place an order or inventing delivery fees.",
+        "美团找店、工作餐、外卖或自提的检索链接。用 keyword 同时写地区和需求，每项需求分别生成美团搜索入口。无真实配送费和库存，不能下单。",
       risk: "read",
       parameters: {
         type: "object",

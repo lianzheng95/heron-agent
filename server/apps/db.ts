@@ -22,7 +22,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Store } from "../store.js";
 import { upgradeSqlite } from "../sqlite-upgrade.js";
 
-export const OFFICE_SCHEMA_VERSION = 2;
+export const OFFICE_SCHEMA_VERSION = 3;
 
 const OFFICE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS office_folders (
@@ -108,6 +108,33 @@ CREATE TABLE IF NOT EXISTS office_slides (
 );
 CREATE INDEX IF NOT EXISTS office_slides_list ON office_slides (trashed, updated_at DESC);
 CREATE INDEX IF NOT EXISTS office_slides_folder ON office_slides (folder_id, updated_at DESC);
+
+-- Immutable exports are attachments. Resolve their folder and visibility
+-- through the live owner so moves, trash and restore cannot leave stale links.
+CREATE TABLE IF NOT EXISTS office_archives (
+  id TEXT PRIMARY KEY,
+  app TEXT NOT NULL CHECK(app IN ('docs','sheets','slides')),
+  item_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  filename TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  body BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(app,item_id,revision,sha256)
+);
+CREATE VIEW IF NOT EXISTS office_archive_owners AS
+  SELECT 'docs' AS app,id,title,folder_id,revision FROM office_docs WHERE trashed=0
+  UNION ALL SELECT 'sheets',id,title,folder_id,revision FROM office_sheets WHERE trashed=0
+  UNION ALL SELECT 'slides',id,title,folder_id,revision FROM office_slides WHERE trashed=0;
+CREATE TRIGGER IF NOT EXISTS office_docs_purge_archives AFTER DELETE ON office_docs BEGIN
+  DELETE FROM office_archives WHERE app='docs' AND item_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS office_sheets_purge_archives AFTER DELETE ON office_sheets BEGIN
+  DELETE FROM office_archives WHERE app='sheets' AND item_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS office_slides_purge_archives AFTER DELETE ON office_slides BEGIN
+  DELETE FROM office_archives WHERE app='slides' AND item_id=OLD.id;
+END;
 `;
 
 export type OfficeRow = Record<string, unknown>;
@@ -152,6 +179,7 @@ export class OfficeDb {
    * single upgrade transaction opened by `upgradeSqlite`.
    */
   private migrate(version: number): void {
+    // v3 only adds tables, a view and triggers in OFFICE_SCHEMA.
     if (version < 1) {
       // v1 is the initial schema (CREATE TABLE IF NOT EXISTS above).
     }

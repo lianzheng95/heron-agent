@@ -32,6 +32,7 @@ export interface HfDailyPaper {
   url: string;
   githubRepo?: string;
   publishedAt?: string;
+  submittedOnDailyAt?: string;
 }
 
 export interface HfHubEntry {
@@ -256,6 +257,7 @@ export function normalizeHfDailyPapers(
       url: `${baseUrl}/papers/${encodeURIComponent(id)}`,
       githubRepo: githubRepo && /^https?:\/\//i.test(githubRepo) ? githubRepo : undefined,
       publishedAt: parseIso(outer.publishedAt ?? paper.publishedAt),
+      submittedOnDailyAt: parseIso(paper.submittedOnDailyAt ?? outer.submittedOnDailyAt),
     });
   }
 
@@ -468,7 +470,9 @@ function formatPaperLine(paper: HfDailyPaper): string {
   const head = `- [▲${paper.upvotes}] ${paper.title}`;
   const links = [paper.url, paper.githubRepo ? `代码: ${paper.githubRepo}` : ""].filter(Boolean).join(" | ");
   const snippet = (paper.aiSummary ?? paper.summary).slice(0, 220);
-  return [head, `  ${links}`, snippet ? `  ${snippet}` : ""].filter(Boolean).join("\n");
+  const published=paper.publishedAt ? "  发布字段 publishedAt："+paper.publishedAt : "";
+  const submitted=paper.submittedOnDailyAt ? "  入榜字段 submittedOnDailyAt："+paper.submittedOnDailyAt : "";
+  return [head, submitted, published, `  ${links}`, snippet ? `  ${snippet}` : ""].filter(Boolean).join("\n");
 }
 
 function formatHubLine(entry: HfHubEntry): string {
@@ -609,8 +613,10 @@ export const huggingfacePlugin: PluginManifest = {
               token: resolveToken(context.config),
             },
           );
-          if (!papers.length) return toolOk("没有找到符合条件的 Hugging Face 每日论文。");
-          return toolOk(`Hugging Face 每日精选论文（共 ${papers.length} 篇）：\n${papers.map(formatPaperLine).join("\n")}`);
+          const requested=str(args.date);
+          const period=requested ? "查询日 "+requested : "当前列表，未指定查询日";
+          if (!papers.length) return toolOk("没有找到符合条件的 Hugging Face 每日论文（"+period+"）。");
+          return toolOk(`Hugging Face 每日精选论文（${period}，按票数降序，返回 ${papers.length} 篇，发布字段与榜单日期分开）：\n${papers.map(formatPaperLine).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -618,6 +624,7 @@ export const huggingfacePlugin: PluginManifest = {
     },
     {
       name: "hf_search_models",
+      keywords: "hugging face huggingface hf 模型社区 模型库 数据集 开源模型",
       label: "搜 HF 模型/数据集",
       description: "Search Hugging Face Hub models or datasets by keyword, organization, pipeline task, and sort order.",
       risk: "read",

@@ -552,6 +552,7 @@ export const webpageDiffPlugin: PluginManifest = {
   tools: [
     {
       name: "webpage_snapshot",
+      keywords: "网页快照 快照 指纹 网页变更 正文哈希 哈希 etag snapshot",
       label: "抓取网页正文快照",
       description: "Fetch a public URL with SSRF protection, returning title, SHA-256 content hash, ETag, and clean readable text preview.",
       risk: "read",
@@ -577,14 +578,21 @@ export const webpageDiffPlugin: PluginManifest = {
             },
             { userAgent: str(context.config.userAgent) || undefined },
           );
+          context.onPageLimits?.([
+            ...(snapshot.truncated?["response" as const]:[]),
+            ...(snapshot.text.length>2000?["text" as const]:[]),
+          ]);
           const lines = [
             `网页快照：${snapshot.title || snapshot.url}`,
             `- URL：${snapshot.url}`,
+            `- 抓取完成时间：${new Date().toISOString()}`,
+            `- 提取条件：${str(args.focusKeyword) ? "关键词 " + JSON.stringify(str(args.focusKeyword)) : "无关键词"}，忽略数字：${Boolean(args.ignoreNumbers) ? "是" : "否"}`,
             `- SHA-256 指纹：${snapshot.contentHash}`,
             `- Dedupe ID：${snapshot.externalId}`,
             snapshot.etag ? `- ETag：${snapshot.etag}` : "",
             snapshot.lastModified ? `- Last-Modified：${snapshot.lastModified}` : "",
             snapshot.truncated ? "- 注意：响应体超过 512 KB，已截断处理。" : "",
+            snapshot.text?.length>2000 ? "- 仅展示提取文本的前 2000 字，不能据此断言整页没有某项内容。" : "",
             "",
             snapshot.text ? snapshot.text.slice(0, 2_000) : "（未提取到正文内容）",
           ].filter((line, i) => line !== "" || i > 0);

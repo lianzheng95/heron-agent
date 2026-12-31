@@ -1,0 +1,41 @@
+{
+  "version": "1.0.0",
+  "staging": {
+    "18B":"staging/北岸发布单.md",
+    "18C":"staging/北岸缺陷表.csv",
+    "18D":"staging/北岸排期.csv"
+  },
+  "constants": {
+    "podcast": "https://api.substack.com/feed/podcast/1084089.rss"
+  },
+  "fixtures": {
+    "11": "test/scenarios/S07-personal/fixtures/obsidian-vault",
+    "15": "test/scenarios/S07-personal/fixtures/mail-archive",
+    "17": "test/scenarios/S07-personal/fixtures/wechat",
+    "22": "test/scenarios/S07-personal/fixtures/calendar/s07-test-calendar.ics",
+    "27A": "test/atomic/v1/samples/WeChat.csv",
+    "27B": "test/atomic/v1/samples/Ledger.bean",
+    "28": "test/atomic/v1/samples/Alipay.csv",
+    "37": "test/atomic/v1/samples/export.xml",
+    "40A": "test/atomic/v1/samples/RESUME.md"
+  },
+  "access": {
+    "04":"github.token", "30":"amap.key", "22":"calendar.s07IcsUrl",
+    "12":"Notion 专用测试空间与北岸手册、缺陷库", "13":"语雀测试库、北岸规范和演练文档",
+    "14A":"Readwise 测试库", "14B":"Reader 测试库",
+    "16":"IMAP 测试账号及 AT-北岸 邮件", "18A":"feishu.groups.s05Eng",
+    "18B":"飞书测试文档北岸发布单授权", "18C":"飞书北岸缺陷表授权", "18D":"飞书电子表格北岸排期授权",
+    "19A":"钉钉测试账号及北岸待办","20A":"企业微信专用日历","21":"Telegram 专用测试机器人",
+    "23":"CalDAV 专用日历","24":"滴答测试项目",
+    "35A":"京东专用测试浏览器会话","35B":"京东联盟只读接口",
+    "36A":"淘宝专用测试浏览器会话","36B":"淘宝客只读接口",
+    "38A":"BOSS 直聘测试登录会话","39A":"脉脉测试登录会话","43C":"Steam 测试玩家与 Web API 授权",
+    "47C":"Brave Search 专用密钥"
+  },
+  "gaps": {
+    "26B":"当前仅在腾讯查询失败后访问东方财富，无法独立指定",
+    "26C":"当前只有内部 K 线取数分支，没有独立工具",
+    "40B":"jobs_public_search 并发读取两家职位库，无法仅选 Remotive",
+    "40C":"jobs_public_search 并发读取两家职位库，无法仅选 Arbeitnow"
+  }
+}

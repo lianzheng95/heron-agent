@@ -1,14 +1,16 @@
 /**
  * 京东商品搜索、常驻抢购盯加货、本机扫码连接与安全自动加购订阅 (`jd.ts`).
  *
- * Supports three modes:
+ * Supports two modes:
  * 1. `rush` (Always-On 抢购盯加货 + 自动加购并提醒付款): polls stock & restocks every 30s,
  *    auto-discovers flagship product URL via logged-in browser session when needed,
  *    silently watches while out-of-stock (`无货 / 预约`), automatically adds to cart on
  *    restock (`加入购物车`), NEVER submits orders or pays, and immediately alerts the user.
- * 2. `api` (京东联盟开放平台): optional signed `jd.union.open.goods.query` price watch.
- * 3. `handoff` (免凭据每日比价提醒): scheduled daily official search/cart handoff.
+ * 2. `handoff`: scheduled daily official search/cart handoff.
  */
+import {productSample} from "../../bound-observation.js";
+import {blockSearch,searchBlocked} from "./life/search-cooldown.js";
+import { cartCheck } from "../../cart-approval.js";
 import type { Store } from "../../store.js";
 import { assertPublicUrlSyntax } from "../../net.js";
 import type { Source } from "../../types.js";
@@ -20,21 +22,16 @@ import {
   jdCartUrl,
   jdItemUrl,
   jdSearchUrl,
-  money,
   parseClock,
   parsePrice,
-  searchJdUnion,
   shanghaiDay,
   str,
   toolFail,
   toolOk,
-  type JdCredentials,
-  type LifeProduct,
 } from "./life/kit.js";
 import {
   assertNotCheckoutOrPaymentUrl,
   buildRushExternalId,
-  evaluateProductCandidate,
   extractProductIdFromUrl,
   getShoppingSessionStatus,
   inspectAndRushAddToCart,
@@ -46,48 +43,11 @@ import {
   type ShoppingRushOptions,
 } from "./life/shopping-rush.js";
 
-function credentialsOf(config: Record<string, unknown>): JdCredentials | undefined {
-  const appKey = str(config.appKey);
-  const appSecret = str(config.appSecret);
-  if (!appKey || !appSecret) return undefined;
-  return {
-    appKey,
-    appSecret,
-    unionId: str(config.unionId) || undefined,
-    apiBase: str(config.apiBase) || undefined,
-  };
-}
-
-function productsToItems(products: LifeProduct[], source: Source): ReturnType<typeof buildSourceItem>[] {
-  const maxPrice = parsePrice(source.config.maxPrice);
-  const minPrice = parsePrice(source.config.minPrice);
-  return products
-    .filter((product) => {
-      if (product.price === undefined) return false;
-      if (minPrice !== undefined && product.price < minPrice) return false;
-      if (maxPrice !== undefined && maxPrice > 0 && product.price > maxPrice) return false;
-      return true;
-    })
-    .slice(0, 8)
-    .map((product) =>
-      buildSourceItem({
-        externalId: `jd:${product.id}:${product.price}:${product.coupon ?? 0}`,
-        title: `[京东降价] ${product.title} ${money(product.price)}${product.coupon ? `（券 ¥${product.coupon}）` : ""}`,
-        url: product.url,
-        abstract: [
-          `价格：${money(product.price)}${product.originalPrice ? `（原价 ${money(product.originalPrice)}）` : ""}`,
-          product.coupon ? `优惠券：¥${product.coupon}` : "",
-          product.shop ? `店铺：${product.shop}` : "",
-          product.id ? `一键加入京东购物车：${jdAddToCartGateUrl(product.id, 1)}` : "",
-          `订阅条件：${str(source.config.keyword)}${maxPrice ? ` · 预算 ≤ ¥${maxPrice}` : ""}`,
-          "",
-          "价格来自京东联盟开放平台，可能随优惠券/会员价变化；下单前请以京东商品页为准。Heron 不会自动下单或扣款。",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        publishedAt: new Date().toISOString(),
-      }),
-    );
+// Only the host can lend a signed-in browser to a separate store. Never accept
+// profile paths from tool arguments or persist them in plugin settings.
+const searchProfiles = new WeakMap<Store, () => string>();
+export function bindJdSearchProfile(store: Store, resolveProfile: () => string): void {
+  searchProfiles.set(store, resolveProfile);
 }
 
 function keywordsCompatible(sourceKeyword: string, callKeyword: string): boolean {
@@ -172,22 +132,8 @@ export async function fetchJdSource(
   const keyword = str(source.config.keyword);
   if (!keyword) throw new Error("京东订阅缺少搜索关键词。");
   const mode = str(source.config.mode) || "handoff";
-  const credentials = credentialsOf(config);
+  if (mode !== "rush" && mode !== "handoff") throw new Error("订阅模式已失效，请重新选择网页监控或每日提醒。");
   const cookieHeader = rushOptions.cookieHeader ?? (str(config.cookieHeader) || undefined);
-
-  if (mode === "api") {
-    if (!credentials) throw new Error("京东 API 模式需要先在插件设置里填写 appKey / appSecret。");
-    const products = await searchJdUnion(
-      {
-        keyword,
-        minPrice: parsePrice(source.config.minPrice),
-        maxPrice: parsePrice(source.config.maxPrice),
-        pageSize: clampInt(source.config.pageSize, 10, 1, 50),
-      },
-      credentials,
-    );
-    return productsToItems(products, source);
-  }
 
   if (mode === "rush") {
     const shopName = str(source.config.shopName) || undefined;
@@ -245,22 +191,6 @@ export async function fetchJdSource(
           });
           return [];
         }
-      } else if (credentials) {
-        try {
-          const fullQuery = [shopName, keyword].filter(Boolean).join(" ");
-          const jdHits = await searchJdUnion({ keyword: fullQuery, maxPrice, pageSize: 6 }, credentials);
-          const exactUnionHit = jdHits.find(
-            (p) =>
-              evaluateProductCandidate({ keyword, shopName }, { title: p.title, shopName: p.shop, price: p.price })
-                .exactTargetMatched,
-          );
-          if (exactUnionHit) {
-            productUrl = exactUnionHit.url;
-            skuId = exactUnionHit.id;
-          }
-        } catch {
-          // fall through
-        }
       }
     }
 
@@ -279,6 +209,7 @@ export async function fetchJdSource(
         browserProfileDir: profileDir,
         cookieHeader,
         ...rushOptions,
+        cartCheck:cartCheck(store),
       },
     );
 
@@ -369,14 +300,14 @@ export const jdPlugin: PluginManifest = {
   id: "jd",
   name: "京东商品搜索与常驻抢购盯货",
   description:
-    "支持本机一键扫码连接京东抢购浏览器、免联盟密钥搜索旗舰店单品、30 秒高频盯无货加货并在放货瞬间自动加入购物车 + 立即弹窗提醒付款（严禁自动提交订单或扣款）。",
+    "通过本机京东网页登录会话搜索商品、监控补货。可按授权加购并提醒，绝不自动下单或支付。",
   icon: "🛒",
   category: "source",
   version: "1.0.8",
   defaultEnabled: true,
   value: "持续紧盯常年无货/秒空的旗舰店稀缺单品，一旦加货上架立即自动加入你的京东购物车并第一时间提醒你本人确认付款。",
   setupHint:
-    "抢购盯加货与搜单品无需申请京东联盟 AppKey/AppSecret！直接点击下方「🔑 扫码登录京东抢购会话」（或在对话中让 Heron 弹出扫码窗口）用手机京东 App 扫一次码即可；联盟凭据仅在 API 比价模式下可选填写。",
+    "点击「扫码登录京东抢购会话」，用手机 App 扫码连接本机浏览器。",
   fields: [
     {
       key: "cookieHeader",
@@ -385,15 +316,11 @@ export const jdPlugin: PluginManifest = {
       secret: true,
       hint: "仅在无桌面图形界面时手动粘贴 pt_key=...; pt_pin=...；常规桌面端直接点击扫码登录即可。",
     },
-    { key: "appKey", label: "京东联盟 AppKey（仅联盟 API 比价模式可选，抢购无需填写）", type: "password", secret: true },
-    { key: "appSecret", label: "京东联盟 AppSecret（仅联盟 API 比价模式可选，抢购无需填写）", type: "password", secret: true },
-    { key: "unionId", label: "联盟 ID（可选）", type: "text" },
-    { key: "apiBase", label: "API 网关（可选）", type: "url", placeholder: "https://api.jd.com/routerjson" },
   ],
   source: {
     types: ["jd"],
     label: "京东商品与抢购盯货",
-    description: "支持旗舰店常驻抢购高频盯加货（有货自动加购提醒）、京东联盟 API 预算提醒与每日比价接力。",
+    description: "支持网页补货监控和每日比价提醒。",
     observe: "poll",
     sourceFields: [
       { key: "keyword", label: "目标商品关键词", type: "text", required: true, placeholder: "荔枝冰酒" },
@@ -406,7 +333,6 @@ export const jdPlugin: PluginManifest = {
         options: [
           { value: "rush", label: "常驻抢购盯加货（30秒高频巡检 · 放货自动加购并提醒付款）" },
           { value: "handoff", label: "每日比价提醒（免凭据定时提醒）" },
-          { value: "api", label: "京东联盟 API 比价（需联盟凭据）" },
         ],
       },
       { key: "productUrl", label: "具体商品详情页 URL（可选，扫码登录后也可自动检索绑定）", type: "url" },
@@ -414,9 +340,7 @@ export const jdPlugin: PluginManifest = {
       { key: "quantity", label: "抢购/加购数量", type: "number", default: 1, min: 1, max: 20 },
       { key: "pollSeconds", label: "抢购加货巡检间隔（秒）", type: "number", default: 30, min: 15, max: 600 },
       { key: "autoAddToCart", label: "检测到加货时自动加入购物车（绝不自动支付）", type: "boolean", default: true },
-      { key: "minPrice", label: "最低价（元，可选）", type: "number", min: 0, max: 1_000_000 },
       { key: "maxPrice", label: "预算上限（元，0=不限）", type: "number", default: 0, min: 0, max: 1_000_000 },
-      { key: "pageSize", label: "每次检查商品数", type: "number", default: 10, min: 1, max: 50 },
       { key: "remindTime", label: "接力提醒时间（HH:MM）", type: "text", default: "09:00", placeholder: "09:00" },
     ],
     fetch: ({ source, config, store }) => fetchJdSource(source, config, store?.dir, {}, store),
@@ -426,7 +350,7 @@ export const jdPlugin: PluginManifest = {
       name: "jd_browser_login",
       label: "扫码登录京东本机抢购浏览器",
       description:
-        "Check JD local shopping browser login status (`checkOnly: true`), or pop open a visible desktop Chrome/Edge window pointing to JD's official QR login page so the user can scan with the JD mobile app (`checkOnly: false`). Saves session cookies strictly on-device so Heron can search products, monitor restocks, and auto-add to cart without any JD Union API keys.",
+        "Check the local JD browser session (checkOnly: true) or open the official login page for QR sign-in (checkOnly: false). Session cookies stay on this device.",
       risk: "write",
       parameters: {
         type: "object",
@@ -491,9 +415,10 @@ export const jdPlugin: PluginManifest = {
     },
     {
       name: "jd_search",
+      keywords: "京东 jd",
       label: "搜索京东旗舰店与商品链接",
       description:
-        "Search JD products by keyword and optional flagship shopName. Automatically uses the local logged-in shopping browser (NO JD Union appKey/appSecret required!) or JD Union API if configured, returning clean https://item.jd.com/<sku>.html product URLs, SKU IDs, prices, and stock hints.",
+        "Search JD products by keyword and optional shopName using the local logged-in browser. Return product URLs, item IDs and prices.",
       risk: "read",
       parameters: {
         type: "object",
@@ -512,47 +437,41 @@ export const jdPlugin: PluginManifest = {
         const shopName = str(args.shopName) || undefined;
         const maxPrice = parsePrice(args.maxPrice);
         const limit = clampInt(args.limit, 6, 1, 15);
-        const credentials = credentialsOf(context.config);
-
-        if (credentials) {
-          try {
-            const fullQuery = [shopName, keyword].filter(Boolean).join(" ");
-            const products = await searchJdUnion({ keyword: fullQuery, maxPrice, pageSize: limit }, credentials);
-            if (products.length > 0) {
-              return toolOk(
-                products
-                  .map(
-                    (product) =>
-                      `- ${product.title} · ${money(product.price)}${product.coupon ? `（券 ¥${product.coupon}）` : ""}${product.shop ? ` · ${product.shop}` : ""} (SKU: ${product.id})\n  ${product.url}`,
-                  )
-                  .join("\n"),
-              );
-            }
-          } catch {
-            // fall through to local browser search
-          }
-        }
-
-        const profileDir = resolveShoppingBrowserProfileDir(context.store?.dir, "jd");
-        const cookieHeader = str(context.config.cookieHeader) || undefined;
+        const bound = searchProfiles.get(context.store);
+        const profileDir = bound ? bound() : resolveShoppingBrowserProfileDir(context.store?.dir, "jd");
+        if (bound && !profileDir) return toolFail("京东搜索会话已失效，请重新绑定。");
+        const cookieHeader = bound ? undefined : str(context.config.cookieHeader) || undefined;
+        const blocked=searchBlocked(context.store,"jd");
+        if(blocked)return toolFail(blocked);
         const browserSearch = await searchShoppingProducts(
           { platform: "jd", keyword, shopName, maxPrice, limit },
-          { browserProfileDir: profileDir, cookieHeader },
+          { browserProfileDir: profileDir, cookieHeader, requireSignedInProfile: !!bound, readOwner:context.onObservation?context.store:undefined },
         );
 
+        if(!browserSearch.ok){
+          const stop=blockSearch(context.store,"jd",browserSearch.status);
+          if(stop)return toolFail(stop);
+        }
         if (browserSearch.ok && browserSearch.hits.length > 0) {
+          if(context.onObservation&&!shopName&&maxPrice===undefined){
+            const s=productSample("jd",keyword,browserSearch.hits,profileDir);
+            if(s)context.onObservation(s);
+          }
+          context.onStructuredRead?.({kind:"jd",keyword,hits:browserSearch.hits});
           return toolOk(
             `${browserSearch.message}\n` +
               browserSearch.hits
                 .map(
                   (h, idx) =>
-                    `${idx + 1}. ${h.exactTargetMatched ? "[✓ 店铺与型号精准匹配]" : `[⚠️ 差异: ${h.mismatchReason || "需人工核对"}]`} ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""} · ${h.inStockHint === false ? "当前无货" : "在架"} (SKU: ${h.id})\n   商品链接：${h.productUrl}`,
+                    `${idx + 1}. ${h.exactTargetMatched ? "[搜索匹配，店名不能证明售后、自营或正品]" : `[待核对: ${h.mismatchReason || "店铺、规格及价格条件"}]`} ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""} · ${h.inStockHint === false ? "页面提示无货" : "仅列表可见，库存未核实"} (SKU: ${h.id})\n   商品链接：${h.productUrl}`,
                 )
                 .join("\n"),
           );
         }
 
-        return toolOk(`${browserSearch.message}\n官方搜索直达：${browserSearch.searchUrl}`);
+        if (bound && browserSearch.status === "no_browser")
+          return toolFail("京东浏览器搜索异常，请检查 Heron 扫码窗口是否已关闭，浏览器是否可用。");
+        return toolFail(`${browserSearch.message}\n网页会话未取得有效商品数据，请核实登录态及查询条件。\n官方搜索直达：${browserSearch.searchUrl}`);
       },
     },
     {
@@ -634,7 +553,7 @@ export const jdPlugin: PluginManifest = {
               maxPrice,
               autoAddToCart: true,
             },
-            { browserProfileDir: profileDir, cookieHeader },
+            { browserProfileDir: profileDir, cookieHeader, cartCheck:cartCheck(context.store) },
           );
 
           autoBindJdRushSource(context.store, {
@@ -704,26 +623,14 @@ export const jdPlugin: PluginManifest = {
     "- 严禁代客提交订单或执行任何支付扣款；抢购履约的最高边界是「自动加入购物车（`jd_rush_cart`）+ 立即调用 `notify_user` 通知用户本人去购物车确认付款」，完成后必须调用 `finish_task` 交付摘要。\n" +
     "- 若本条事件已注明“已自动加购”，直接清晰汇总商品名称、价格、已加购数量与京东购物车链接（https://cart.jd.com/cart.action）提醒用户立即付款，并调用 `finish_task` 结束，不要重复点击加购以免加多数量。",
   chatHint:
-    "支持京东旗舰店常驻抢购盯加货（无需京东联盟密钥！先用 `jd_browser_login` 检查或弹出可见窗口让用户手机扫码登录一次，再用 `jd_search` 自动搜出单品链接、`jd_rush_cart` 实时查库存/无货高频蹲守加货/放货自动加购并提醒付款，绝不代客支付）。",
+    "先用 jd_browser_login 检查京东网页会话或让用户扫码，再用 jd_search 搜商品。仅按用户授权使用 jd_rush_cart 检查库存或加购，绝不代客支付。",
   test: async (context) => {
     const cookieHeader = str(context.config.cookieHeader) || undefined;
     const sess = getShoppingSessionStatus(context.store?.dir, "jd", cookieHeader);
-    const credentials = credentialsOf(context.config);
-    if (credentials) {
-      try {
-        const products = await searchJdUnion({ keyword: "耳机", pageSize: 3 }, credentials);
-        return {
-          ok: true,
-          message: `京东抢购会话：${sess.connected ? `已登录${sess.accountHint ? ` (${sess.accountHint})` : ""}` : "未扫码"}；京东联盟 API 测试返回 ${products.length} 个商品。`,
-        };
-      } catch (error) {
-        return { ok: false, message: error instanceof Error ? error.message : String(error) };
-      }
-    }
     return {
       ok: true,
       message: sess.connected
-        ? `✓ 本机京东抢购浏览器已连接登录态${sess.accountHint ? `（账号：${sess.accountHint}）` : ""}，免联盟密钥搜单品、30 秒盯加货与自动加购已全部就绪。`
+        ? `✓ 本机京东浏览器已连接登录态${sess.accountHint ? `（账号：${sess.accountHint}）` : ""}，可以搜索商品、监控补货。`
         : "抢购插件已启用，但本机京东抢购浏览器尚未扫码登录；请点击上方「🔑 扫码登录京东抢购会话」完成一次手机扫码即可开启全自动盯加货与加购。",
     };
   },

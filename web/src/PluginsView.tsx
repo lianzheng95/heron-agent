@@ -532,8 +532,8 @@ function PluginCard({
           </div>
           <p className="shopping-session-hint">
             {shoppingSession?.connected
-              ? "已持久保存在本机隔离目录：无需填写下方联盟 AppKey/Secret，即可直接免 Key 搜索单品、每 30 秒持续紧盯无货加货并在有货瞬间自动安全加入购物车。"
-              : "抢购盯加货与免 Key 搜单品无需申请联盟开发者密钥：点击下方按钮弹出本机浏览器，用手机 App 扫码一次即可持久保持连接（Cookie 仅存本机，绝不上传）。"}
+              ? "会话已保存在本机，可以搜索商品、监控补货，或按授权加入购物车。"
+              : "点击下方按钮打开本机浏览器，用手机 App 扫码登录。会话仅保存在本机。"}
           </p>
           <div className="shopping-session-actions">
             <button
@@ -979,7 +979,7 @@ export function PluginsView({ refresh }: { refresh: () => void }) {
             className="plugins-search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={`搜索 ${plugins.length} 个插件（名称、ID、工具，如 高德 / IMAP / Todoist）…`}
+            placeholder={`搜索 ${plugins.length} 个插件（名称、ID、工具，如 高德 / 邮件归档 / GitHub）…`}
             aria-label="搜索插件"
           />
           <div className="plugins-chips" role="group" aria-label="按分类筛选">

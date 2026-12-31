@@ -84,9 +84,18 @@ function str(value: unknown): string {
 }
 
 function finiteNum(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === "" || typeof value === "boolean") return undefined;
+  if (typeof value !== "number" && (typeof value !== "string" || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()))) return undefined;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+// Preserve a measured zero. Never interpret a blank, out-of-range reading
+// or an explicitly incompatible unit as one of the requested measurements.
+function measurement(raw:unknown,units:Record<string,unknown>|undefined,key:string,unit:string,min:number,max=Infinity){
+  const value=finiteNum(raw);
+  if(value===undefined||value<min||value>max)return;
+  if(units&&key in units&&units[key]!==unit)return;
+  return value;
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -277,13 +286,15 @@ export function normalizeWeatherReport(location: ResolvedLocation, raw: unknown)
   if (!root) throw new WeatherApiError("气象接口返回数据格式异常。");
 
   const curr = asRecord(root.current) ?? {};
+  const currentUnits=asRecord(root.current_units);
+  const dailyUnits=asRecord(root.daily_units);
   const currCode = finiteNum(curr.weather_code);
   const current: WeatherCurrent = {
-    temperatureC: finiteNum(curr.temperature_2m),
-    apparentTemperatureC: finiteNum(curr.apparent_temperature),
-    humidityPct: finiteNum(curr.relative_humidity_2m),
-    precipitationMm: finiteNum(curr.precipitation),
-    windKmh: finiteNum(curr.wind_speed_10m),
+    temperatureC: measurement(curr.temperature_2m,currentUnits,"temperature_2m","°C",-273.15),
+    apparentTemperatureC: measurement(curr.apparent_temperature,currentUnits,"apparent_temperature","°C",-273.15),
+    humidityPct: measurement(curr.relative_humidity_2m,currentUnits,"relative_humidity_2m","%",0,100),
+    precipitationMm: measurement(curr.precipitation,currentUnits,"precipitation","mm",0),
+    windKmh: measurement(curr.wind_speed_10m,currentUnits,"wind_speed_10m","km/h",0),
     weatherCode: currCode,
     condition: describeWmoCode(currCode),
     time: str(curr.time) || undefined,
@@ -307,11 +318,11 @@ export function normalizeWeatherReport(location: ResolvedLocation, raw: unknown)
       date,
       weatherCode: code,
       condition: describeWmoCode(code),
-      tempMaxC: finiteNum(maxTemps[i]),
-      tempMinC: finiteNum(minTemps[i]),
-      precipitationSumMm: finiteNum(precipSums[i]),
-      precipitationProbPct: finiteNum(precipProbs[i]),
-      windMaxKmh: finiteNum(windMaxs[i]),
+      tempMaxC: measurement(maxTemps[i],dailyUnits,"temperature_2m_max","°C",-273.15),
+      tempMinC: measurement(minTemps[i],dailyUnits,"temperature_2m_min","°C",-273.15),
+      precipitationSumMm: measurement(precipSums[i],dailyUnits,"precipitation_sum","mm",0),
+      precipitationProbPct: measurement(precipProbs[i],dailyUnits,"precipitation_probability_max","%",0,100),
+      windMaxKmh: measurement(windMaxs[i],dailyUnits,"wind_speed_10m_max","km/h",0),
     });
   }
 
@@ -379,7 +390,7 @@ export async function fetchWeatherReport(
   return normalizeWeatherReport(loc, payload);
 }
 
-export function formatWeatherReport(report: WeatherReport, alerts: string[] = []): string {
+export function formatWeatherReport(report: WeatherReport, alerts: string[] = [],forTool=false): string {
   const currParts = [
     report.current.condition,
     report.current.temperatureC !== undefined ? `${report.current.temperatureC.toFixed(1)}°C` : "",
@@ -393,19 +404,26 @@ export function formatWeatherReport(report: WeatherReport, alerts: string[] = []
     lines.push("", "气象提醒：", ...alerts.map((a) => `- ⚠️ ${a}`));
   }
   if (report.daily.length) {
+    if(forTool){
+      const counts=[
+        ["降水概率",report.daily.filter(d=>d.precipitationProbPct!==undefined).length],
+        ["降水量",report.daily.filter(d=>d.precipitationSumMm!==undefined).length],
+        ["最大风速",report.daily.filter(d=>d.windMaxKmh!==undefined).length],
+      ] as const;
+      const gaps=counts.filter(([,count])=>count<report.daily.length);
+      if(gaps.length)lines.push("逐日有效天数："+gaps.map(([name,count])=>name+count+"/"+report.daily.length).join("，")+
+        "。缺值不能当作零或低风险，排名仅限有值日期，实况不能代替逐日预报。");
+    }
     lines.push("", "未来预报：");
     for (const day of report.daily) {
       const range =
         day.tempMinC !== undefined && day.tempMaxC !== undefined
           ? `${day.tempMinC.toFixed(0)}~${day.tempMaxC.toFixed(0)}°C`
           : "";
-      const rain =
-        day.precipitationSumMm !== undefined && day.precipitationSumMm > 0
-          ? `降水 ${day.precipitationSumMm.toFixed(1)}mm${day.precipitationProbPct !== undefined ? ` (${Math.round(day.precipitationProbPct)}%)` : ""}`
-          : day.precipitationProbPct !== undefined && day.precipitationProbPct > 0
-            ? `降水概率 ${Math.round(day.precipitationProbPct)}%`
-            : "";
-      lines.push(`- ${day.date}：${[day.condition, range, rain].filter(Boolean).join(" · ")}`);
+      const rain = day.precipitationSumMm === undefined ? "降水量未返回" : `降水 ${day.precipitationSumMm.toFixed(1)}mm`;
+      const probability = day.precipitationProbPct === undefined ? "降水概率未返回" : `降水概率 ${Math.round(day.precipitationProbPct)}%`;
+      const wind = day.windMaxKmh === undefined ? "最大风速未返回" : `最大风速 ${day.windMaxKmh.toFixed(1)} km/h`;
+      lines.push(`- ${day.date}：${[day.condition, range, rain, probability, wind].filter(Boolean).join(" · ")}`);
     }
   }
   return lines.join("\n");
@@ -578,6 +596,7 @@ export const weatherPlugin: PluginManifest = {
   tools: [
     {
       name: "weather_forecast",
+      keywords: "天气 气温 降水 降雨 预报 下雨 带伞 风力 晴天",
       label: "查城市天气预报",
       description: "Fetch current weather, multi-day forecast, and severe weather alerts for a city name or lat,lon via Open-Meteo.",
       risk: "read",
@@ -600,7 +619,7 @@ export const weatherPlugin: PluginManifest = {
             geocodingApiBase: normalizeBase(context.config.geocodingApiBase, DEFAULT_GEOCODING_API_BASE),
           });
           const alerts = evaluateWeatherAlerts(report);
-          return toolOk(formatWeatherReport(report, alerts));
+          return toolOk(formatWeatherReport(report, alerts, true));
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }

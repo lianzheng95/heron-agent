@@ -1,9 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
-import { getEvents, routeEvents } from "./api";
+import { getEvents, routeEvents, request } from "./api";
 import { Markdown } from "./Markdown";
 import type { EventRecord, Monitor, Source, Task } from "./types";
 import type { MonitorSubTab } from "./Sidebar";
 
+type WaitingItem={id:string;subject:string;category:string;title:string};
+function WaitingRequests(){
+  const [items,setItems]=useState<WaitingItem[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const reload=()=>request<{requests:WaitingItem[]}>("/api/interactions").then(r=>setItems(r.requests));
+  useEffect(()=>{void reload().catch(()=>{});},[]);
+  const respond=async(id:string,action:string)=>{
+    setBusy(true);
+    try{
+      const r=await request<{resumed:boolean}>("/api/interactions/"+id,{method:"POST",body:JSON.stringify({action})});
+      setNotice(action==="decline"?"已取消此任务":action==="approve_cart"?"已允许 24 小时内按此价格和数量加购一次，等待下次执行。":r.resumed?"已继续，请查看原会话或任务":"已验证，其他条件仍需处理");
+    }catch(e){setNotice(e instanceof Error?e.message:"暂时无法继续");}
+    finally{await reload().catch(()=>{});setBusy(false);}
+  };
+  return <>{notice && <p role="status">{notice}</p>}{[...new Set(items.map(i=>i.subject))].map(subject=><section key={subject}>
+    <strong>{subject} · 等待你处理 {items.filter(i=>i.subject===subject).length} 项</strong>
+    <p>请先在插件设置中完成连接或扫码。无需在对话中粘贴密钥。</p>
+    {items.filter(i=>i.subject===subject).map(i=><div key={i.id}>
+      <p>{i.title}</p>
+      <button disabled={busy} onClick={()=>void respond(i.id,i.category==="approval"?"approve_cart":"verify")}>{i.category==="approval"?"仅允许一次加购，不付款":"检查并继续"}</button>
+      <button disabled={busy} onClick={()=>void respond(i.id,"decline")}>取消任务</button>
+    </div>)}
+  </section>)}</>;
+}
 function safeExternalUrl(raw?: string): string | undefined {
   const trimmed = raw?.trim();
   return trimmed && /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
@@ -153,6 +178,7 @@ export function InboxWorkspace({
         </div>
       </header>}
 
+      {!monitorId && <WaitingRequests />}
       <div className="inbox-toolbar">
         <div className="inbox-chips">
           {([

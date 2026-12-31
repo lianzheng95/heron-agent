@@ -82,6 +82,23 @@ export function parseUptimeUrl(raw: unknown): URL | undefined {
   }
 }
 
+/** Reuse a configured site's thresholds only on an unambiguous URL match.
+ * A redirect target or another path on the same host is a different check. */
+export function immediateProbe(params: Record<string, unknown>, sources: Pick<Source,"type"|"config">[], fallbackDays: number) {
+  const url = str(params.url);
+  const key = parseUptimeUrl(url)?.href;
+  const matches = key ? sources.filter(s => s.type === "uptime" && parseUptimeUrl(s.config.url)?.href === key) : [];
+  const policy = matches.length === 1 ? matches[0].config : {};
+  const status = params.expectedStatus ?? policy.expectedStatus;
+  return {
+    url,
+    expectedStatus: status === 0 ? 0 : clampInt(status, 200, 100, 599),
+    expectedKeyword: str(params.expectedKeyword ?? policy.expectedKeyword) || undefined,
+    maxLatencyMs: clampInt(params.maxLatencyMs ?? policy.maxLatencyMs, DEFAULT_MAX_LATENCY_MS, 100, 60_000),
+    certWarnDays: clampInt(params.certWarnDays ?? policy.certWarnDays, fallbackDays, 1, 90),
+  };
+}
+
 /**
  * Inspect the TLS peer certificate of an HTTPS endpoint using `node:tls`.
  * Enforces SSRF check (`assertPublicUrl`) unless `skipPublicUrlCheck` is set in tests.
@@ -559,17 +576,18 @@ export const uptimePlugin: PluginManifest = {
   tools: [
     {
       name: "uptime_check",
+      keywords: "可用性 站点 巡检 证书 响应时间 时延 耗时 状态码 http状态 http状态码 延迟 期望200 uptime latency tls",
       label: "即时巡检站点与证书",
-      description: "Probe a public HTTP(S) URL immediately for status code, latency, optional body keyword, and HTTPS TLS certificate expiry.",
+      description: "Probe public HTTP(S) status, latency, keyword and TLS expiry. Pass only the URL unless the user specifies overrides. Omitted options inherit a unique matching site's policy, then plugin defaults.",
       risk: "read",
       parameters: {
         type: "object",
         properties: {
           url: { type: "string", description: "Public http:// or https:// URL to probe" },
-          expectedStatus: { type: "number", description: "Expected HTTP status code (default 200; pass 0 for any 2xx)" },
+          expectedStatus: { type: "number", description: "Override expected status code, 0 for any 2xx" },
           expectedKeyword: { type: "string", description: "Optional substring expected in response body" },
-          maxLatencyMs: { type: "number", description: "Max acceptable latency in ms (100-60000, default 5000)" },
-          certWarnDays: { type: "number", description: "Warn if HTTPS cert expires within this many days (1-90, default 14)" },
+          maxLatencyMs: { type: "number", description: "Override latency threshold in ms (100-60000)" },
+          certWarnDays: { type: "number", description: "Override certificate warning days (1-90). Omit to retain site policy." },
         },
         required: ["url"],
         additionalProperties: false,
@@ -578,19 +596,17 @@ export const uptimePlugin: PluginManifest = {
         const timeoutMs = clampInt(context.config.defaultTimeoutMs, DEFAULT_UPTIME_TIMEOUT_MS, 1_000, 30_000);
         const defaultCertWarnDays = clampInt(context.config.defaultCertWarnDays, DEFAULT_CERT_WARN_DAYS, 1, 90);
         try {
-          const result = await probeSiteUptime(
-            {
-              url: str(args.url),
-              expectedStatus: args.expectedStatus === 0 ? 0 : clampInt(args.expectedStatus, 200, 100, 599),
-              expectedKeyword: str(args.expectedKeyword) || undefined,
-              maxLatencyMs: clampInt(args.maxLatencyMs, DEFAULT_MAX_LATENCY_MS, 100, 60_000),
-              certWarnDays: clampInt(args.certWarnDays, defaultCertWarnDays, 1, 90),
-            },
-            { timeoutMs },
-          );
+          const sources=context.store.listSources();
+          const params = immediateProbe(args,sources,defaultCertWarnDays);
+          const configured=immediateProbe({url:params.url},sources,defaultCertWarnDays);
+          const result = await probeSiteUptime(params, { timeoutMs });
+          if(result.status!==undefined&&Number.isFinite(result.latencyMs))context.onObservation?.({kind:"status",scope:result.url,
+            items:[{key:"HTTP",value:result.status},{key:"ms",value:result.latencyMs}]});
           const lines = [
             `巡检结果: ${result.ok ? "✅ 正常" : "❌ 异常"}`,
             `目标地址: ${result.url}`,
+            `本次判定标准：HTTP ${params.expectedStatus || "2xx"}，延迟上限 ${params.maxLatencyMs}ms，HTTPS 证书预警阈值 ${params.certWarnDays} 天`,
+            `未覆盖时的配置：HTTP ${configured.expectedStatus || "2xx"}，延迟上限 ${configured.maxLatencyMs}ms，证书预警 ${configured.certWarnDays} 天。关键词校验${params.expectedKeyword ? (args.expectedKeyword!=null?"由本次调用指定":"已从站点配置继承"):"未启用"}。`,
             result.status !== undefined ? `HTTP 状态: ${result.status}` : "HTTP 状态: 请求失败",
             `响应耗时: ${result.latencyMs}ms`,
             result.keywordMatched !== undefined ? `关键词校验: ${result.keywordMatched ? "通过" : "未命中"}` : "",

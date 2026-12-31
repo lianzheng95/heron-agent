@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Heron · 测试来源配置</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff4f7;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:#173546}
+main{width:min(1040px,94vw);margin:4vh auto}header{display:flex;gap:15px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin:0 0 20px}
+h1,h2,p{margin:4px 0 9px}h1{font-size:26px}h2{font-size:23px}small,.sub{font-size:13px;color:#536a7d}
+.brand{letter-spacing:.2em;font-weight:700;color:#007366;font-size:13px}.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button,input{font:inherit;color:inherit;border:1px solid #bdcdd6;border-radius:8px;background:white;padding:9px 15px}
+button{cursor:pointer;font-weight:600}button:hover{background:#eef8f7;border-color:#158d81}button:disabled{opacity:.5;cursor:default}
+.primary{background:#00695e;color:white;border:1px solid #00695e}.primary:hover{background:#00554e}
+.box{display:grid;grid-template-columns:245px minmax(0,1fr);background:white;border:1px solid #d8e3eb;border-radius:16px;overflow:hidden}
+nav{background:#103047;color:white;padding:22px 13px}nav button{display:flex;gap:10px;align-items:center;text-align:left;background:none;width:100%;color:#d7e7ef;border:0;padding:10px;font-size:14px;margin:3px 0}
+nav span{color:#82c4bc;font-weight:500;font-size:13px}nav button[aria-current=step],nav button:hover{background:#215265;color:white}
+nav b{color:#74e5ca;font-size:12px;margin-left:auto}nav p{padding-left:10px;color:#bcdbdf;font-size:13px}
+article{padding:28px clamp(18px,4vw,42px)}ol{padding-left:21px}li{margin:9px 0}code{font:13px/1.6 Consolas,monospace;overflow-wrap:anywhere}
+a{color:#00695e}label{display:block;margin-top:12px;font-weight:600}label small{font-weight:400}
+input{display:block;margin:5px 0;width:100%;font-weight:400;font-size:14px}
+#progress{color:#007366;font-size:13px;font-weight:650}#msg{font-size:14px;color:#00695e;min-height:25px;margin:8px 0}
+footer{padding:17px 3px;font-size:13px;color:#506579}.notice{background:#e8f3f1;border-radius:9px;padding:11px 14px;font-size:14px;margin:10px 0 19px}
+@media(max-width:710px){main{margin:16px auto}.box{grid-template-columns:1fr}nav{display:flex;flex-wrap:wrap;gap:4px;padding:10px}nav button{width:auto;padding:6px 8px;font-size:13px}nav p{display:none}nav span{display:none}h2{font-size:21px}}
+</style></head>
+<body><main><header><div><div class="brand">HERON / 本机配置</div><h1>连接测试数据源</h1><p class="sub">6 个平台，共 8 项。可按顺序填写，也可跳过暂时没有的授权。</p></div>
+<div class="bar"><button id="open">选择本机 atomic.json</button><span id="file" class="sub">未选择文件</span></div></header>
+<div class="box"><nav aria-label="选择来源"></nav>
+<article><div id="progress"></div><h2></h2><ol></ol><div id="tip" class="notice"></div>
+<div id="fields"></div><p id="msg" role="status"></p>
+<div class="bar"><button class="primary" id="save">保存当前项</button><button id="skip">下一项</button></div>
+</article></div>
+<footer>请用本机 Edge 或 Chrome 打开。选择项目下的 <code>test/.private/credentials/atomic.json</code>。已有内容不回显，留空的字段保持原值。文件以明文保存在本机，限用可撤销的测试凭据。页面不联网，不测试权限，不读取浏览器登录信息。保存后请在对话中只回复来源名称和“已填好”。</footer>
+</main>
+<script>
+const steps=[
+ ['飞书文档','18B','feishu','北岸发布单',[
+ '将<a href="../test/atomic/v1/staging/北岸发布单.md" target="_blank" rel="noopener">北岸发布单.md</a>原样上传到飞书云盘，或使用同名在线文档。',
+ '云盘文件需给现有 Heron 应用开通 drive:file:download 并授权访问该文件。在线文档需用「添加文档应用」授予阅读权限。',
+ '粘贴 /file/ 或 /docx/ 直链，也可填写在线文档 ID。保存后只使用本次选择的资源。'],
+ '沿用本机已有的飞书应用，不用重填 App Secret。仅需授权这份测试副本。',[['documentId','飞书文件链接、文档链接或文档 ID','/file/… 或 /docx/…']]],
+ ['飞书多维表格','18C','feishu','北岸缺陷表',[
+ '在专用多维表格中导入<a href="../test/atomic/v1/staging/北岸缺陷表.csv">北岸缺陷表 CSV</a>，保留工单号、状态和优先级列。',
+ '给同一个应用读取数据表、字段和记录的权限。打开缺陷表后复制含 table 参数的链接。'],
+ '可以只粘贴一条带 table 参数的 /base/ 链接。若未包含 table，再单独填写数据表 ID。',[['appToken','多维表格链接或 App Token','/base/…?table=…'],['tableId','数据表 ID','tbl…']]],
+ ['飞书电子表格','18D','feishu','北岸排期',[
+ '新建《北岸排期》，在名为“里程碑”的工作表从 A1 导入<a href="../test/atomic/v1/staging/北岸排期.csv">排期 CSV</a>。不要删除最后的汇总行。',
+ '给同一应用表格读取权限，打开“里程碑”后复制带 sheet 参数的链接。'],
+ '可以只填一条带 sheet 参数的 /sheets/ 链接。若未包含 sheet，再单独填写工作表 ID。',[['spreadsheetToken','电子表格链接或 Token','/sheets/…?sheet=…'],['sheetId','工作表 ID','sheet 参数值']]],
+ ['钉钉','19A','dingtalk_app','测试用户的待办',[
+ '准备仅在测试组织可用的钉钉应用，授权查询指定用户的待办。使用应用的 AppKey 和 AppSecret。',
+ '填写目标测试用户的 UnionId。可参考<a href="../test/atomic/sample-packs/2026-12-29/北岸待办.csv">待办样本</a>，按测试日准备逾期、今天和未来到期的待办。'],
+ '不需要群机器人 Webhook，也不需要创建待办权限。',[['appKey','AppKey'],['appSecret','AppSecret'],['unionId','用户 UnionId']]],
+ ...[['京东网页','35A','jd','罗技 M650'],['淘宝网页','36A','taobao','小米手环']].map(([p,id,k,q])=>
+ [p,id,k,q,[
+ '在 Heron 中找到'+p+'，扫码登录测试账号，并等待窗口自动关闭。',
+ '在项目目录运行 <code>node --no-warnings --import tsx test/atomic/shopping-session.mjs --bind '+k+'</code>，完成后重新选择配置文件。重新扫码后也需再次绑定。',
+ '用 <code>node --no-warnings --import tsx test/atomic/probe.mjs '+id+'</code> 验证商品搜索。'],
+ '扫码绑定只用于商品搜索，无需复制 Cookie。已有独立测试会话时，两种方式仅选一种。',[['cookieHeader','独立测试会话（可选）','使用扫码绑定时留空']]]),
+ ['BOSS 直聘','38A','boss','北京后端开发',[
+ '在项目目录运行 <code>node --no-warnings --import tsx test/atomic/boss-session.mjs --login</code> 打开专用职位搜索窗口。',
+ '在官网完成安全验证，点「登录/注册」，使用 BOSS 直聘 App 扫码并确认求职者登录。等待窗口自动关闭，再重新选择配置文件。',
+ '运行 <code>node --no-warnings --import tsx test/atomic/probe.mjs 38A</code> 验证职位搜索。',
+ '若官网要求验证，可在 PowerShell 中运行 <code>node --no-warnings --import tsx test/atomic/probe.mjs 38A --interactive</code>，在窗口内手动完成。若页面持续跳回首页，关闭专用窗口后运行 <code>node --no-warnings --import tsx test/atomic/boss-session.mjs --open</code> 在普通浏览器复核。人工复核单独记录。'],
+ '扫码绑定只用于查询职位。登录失效后重新运行登录命令。无需提供 Cookie、验证码或简历。',[['sessionCookie','独立测试会话（可选）','使用扫码绑定时留空']]],
+ ['脉脉','39A','maimai','北京数据分析',[
+ '在项目目录运行 <code>node --no-warnings --import tsx test/atomic/maimai-session.mjs --login</code> 打开专用登录窗口。',
+ '点登录框的二维码图标，用脉脉 App 扫码并确认，或自行使用短信登录。等待窗口自动关闭后重新选择配置文件。',
+ '运行 <code>node --no-warnings --import tsx test/atomic/probe.mjs 39A</code>。程序先确认登录，再从官网北京职位列表按标题筛选“数据分析”。'],
+ '只查询职位。登录失效时重新运行登录命令。无需复制 Cookie 或分享验证码。',[['sessionCookie','独立测试会话（可选）','使用扫码绑定时留空']]]
+];
+
+const $=s=>document.querySelector(s);
+let handle,original,step=0;
+function announce(s,error=false){$('#msg').textContent=s;$('#msg').style.color=error?'#aa3710':'#00695e'}
+function filled(group,field){
+ const c=original?.[group];
+ if(['jd','taobao','boss','maimai'].includes(group)&&c?.heronSession)return !c[field];
+ return group==='feishu'&&field==='documentId'?!!c?.documentId!==!!c?.fileUrl:!!c?.[field];
+}
+function view(i=step){
+ step=i;
+ const [name,id,key,subject,help,tip,fields]=steps[i];
+ $('nav').innerHTML='<p>按项配置 · ✓ 表示已填写</p>'+steps.map(([title,n,k,,,,inputs],idx)=>
+  '<button aria-current="'+(idx===i?'step':'false')+'" data-index="'+idx+'"><span>'+n+'</span>'+title+(inputs.every(([key])=>filled(k,key))?'<b>✓</b>':'')+'</button>').join('');
+ $('#progress').textContent='第 '+(i+1)+' 项 / '+steps.length+'　'+id;
+ $('h2').textContent=name+' · '+subject;
+ $('ol').innerHTML=help.map(t=>'<li>'+t+'</li>').join('');
+ $('#tip').textContent=tip;
+ $('#fields').replaceChildren();
+ const bound=['jd','taobao','boss','maimai'].includes(key)&&!!original?.[key]?.heronSession;
+ $('#save').hidden=bound;
+ for(const [field,title,example] of fields){
+  if(bound)continue;
+  const label=document.createElement('label'),inp=document.createElement('input');
+  label.textContent=title;
+  inp.type='password';inp.id=field;inp.autocomplete='off';inp.spellcheck=false;
+  inp.placeholder=filled(key,field)?'已填写，留空保留':example||'仅在本机保存';
+  label.append(inp);$('#fields').append(label);
+ }
+ $('#skip').textContent=i===steps.length-1?'回到第一项':'下一项';
+ announce(bound?'已保存 Heron '+name.replace(/网页$/,'')+'会话绑定，可直接进行搜索验证。':'');
+}
+function parseInputs(key,fields,prior){
+ const updates={};
+ for(const [k] of fields){
+  const v=$('#'+k).value.trim();
+  if(!v)continue;
+  if(/[\r\n\0]/.test(v))throw Error('字段格式有误。');
+  if(k==='cookieHeader'||k==='sessionCookie'){
+    if(!v.includes('=')||/^Cookie:/i.test(v))throw Error('只填会话值，不要包含 Cookie: 前缀。');
+  }
+  updates[k]=v;
+ }
+ if(!Object.keys(updates).length)throw Error('当前项没有新内容。');
+ if(key==='feishu'){
+  const k=fields[0][0], link=updates[k];
+  if(link&&/^https:\/\//i.test(link)){
+   let u;try{u=new URL(link)}catch{throw Error('请检查链接。')}
+   if(!/^(?:[\w-]+\.)*(?:feishu\.cn|larksuite\.com)$/.test(u.hostname)||u.port||u.username||u.password||link.includes('\\'))throw Error('请使用飞书或 Lark 直链。');
+   if(k==='documentId'&&/^\/file\/[a-zA-Z0-9_-]+\/?$/.test(u.pathname))return {fileUrl:link,documentId:''};
+   const [,kind,value]=u.pathname.split('/');
+   const [expect,attr,query]=({documentId:['docx'],appToken:['base','tableId','table'],spreadsheetToken:['sheets','sheetId','sheet']})[k];
+   if(kind!==expect||!value)throw Error('此项需要 /'+expect+'/ 类型的链接。');
+   updates[k]=value;
+   const sub=query&&u.searchParams.get(query);
+   if(sub&&updates[attr]&&updates[attr]!==sub)throw Error('链接中的标识与下方填写内容不一致。');
+   if(sub)updates[attr]=sub;
+  }
+  if(fields.length>1&&updates[k]&&updates[k]!==prior[k]&&!updates[fields[1][0]])throw Error('更换表格时需要同时指定工作表或数据表。');
+  if(Object.values(updates).some(v=>!/^[a-zA-Z0-9_@-]+$/.test(v)))throw Error('请检查资源 ID 或链接。');
+  if(k==='documentId')updates.fileUrl='';
+ }
+ if(fields.some(([k])=>!updates[k]&&!prior[k]))throw Error('请补齐当前项的必填字段。');
+ return updates;
+}
+async function readSelected(file){
+ const raw=await file.getFile();
+ if(raw.name!=='atomic.json'||raw.size>1024*1024)throw Error();
+ const data=JSON.parse(await raw.text());
+ if(!data||Array.isArray(data)||!steps.every(([, ,key])=>data[key]&&typeof data[key]==='object'&&!Array.isArray(data[key])))throw Error();
+ return data;
+}
+$('#open').onclick=async()=>{
+ if(!window.showOpenFilePicker){announce('当前浏览器无法选择本机文件。可直接用编辑器填写 atomic.json。',true);return}
+ try{
+  const [selected]=await window.showOpenFilePicker({types:[{description:'Heron 配置',accept:{'application/json':['.json']}}]});
+  const data=await readSelected(selected);
+  handle=selected;original=data;$('#file').textContent='已选择 atomic.json';view();
+ }catch(e){if(e.name!=='AbortError')announce('文件未打开。请确认选择了本项目中的 atomic.json。',true)}
+};
+$('nav').onclick=e=>{const b=e.target.closest('button');if(b)view(Number(b.dataset.index))};
+$('#skip').onclick=()=>view((step+1)%steps.length);
+$('#save').onclick=async()=>{
+ if(!handle){announce('请先选择项目下的 test/.private/credentials/atomic.json。',true);return}
+ const [title,id,key,,,,fields]=steps[step];
+ let updates;
+ try{updates=parseInputs(key,fields,original[key])}catch(e){announce(e.message,true);return}
+ for(const el of document.querySelectorAll('button,input'))el.disabled=true;
+ try{
+  const prior=await readSelected(handle);
+  if(JSON.stringify(original)!==JSON.stringify(prior)){announce('文件已在其他地方更改，请重新选择文件后再保存。',true);return}
+  const next={...prior,[key]:{...prior[key],...updates}};
+  const writer=await handle.createWritable();
+  await writer.write(JSON.stringify(next,null,2)+'\n');await writer.close();
+  original=await readSelected(handle);
+  if(JSON.stringify(next)!==JSON.stringify(original))throw Error();
+  view();
+  announce(title+'已保存，请回复「'+id+' 已填好」。未检查平台授权。');
+ }catch{announce('保存未完成或未能核实，请检查文件权限。',true)}
+ finally{for(const el of document.querySelectorAll('button,input'))el.disabled=false}
+};
+view();
+</script></body></html>

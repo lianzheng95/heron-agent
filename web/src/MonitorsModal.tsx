@@ -127,8 +127,8 @@ export function MonitorsModal({
   const previewVolume = validMonitorSources.some(
     (id) => bootstrap.state.sources.find((source) => source.id === id)?.type === "arxiv",
   )
-    ? { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 50 }
-    : { mode: "immediate", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 50 };
+    ? { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 0 }
+    : { mode: "immediate", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 0 };
 
   const create = async () => {
     if (!monitorName.trim() || !monitorIntent.trim() || !validMonitorSources.length) return;
@@ -418,7 +418,7 @@ export function MonitorsModal({
                     <ModalIcon name="plus" /> 添加
                   </button>
                 </div>
-                <div className="form-hint">来源是底层连接；更多信息源（高德、IMAP 邮箱、GitHub、Todoist、汇率、Steam 等 46 个插件）可在左侧「插件」页一键接入。</div>
+                <div className="form-hint">更多信息源（高德、邮件归档、GitHub、汇率、Steam 等）可在左侧「插件」页接入。</div>
                 {sourceError && <div className="config-error" role="alert">{sourceError}</div>}
               </div>
             </details>
@@ -465,7 +465,7 @@ export function MonitorsModal({
                   </button>
                 </div>
                 <div className="form-hint">
-                  JSON POST。预设支持飞书/Slack/Email/WeCom/DingTalk/Ruliu；实时 IMAP 邮箱、高德、钉钉/企业微信/Telegram/Slack 双向应用等可在左侧「插件」页直接接入。外部服务推送需配置 PUBLIC_BASE_URL。
+                  支持 JSON POST，预设有飞书、Slack、Email、WeCom、DingTalk 和 Ruliu。外部服务推送需配置 PUBLIC_BASE_URL。
                 </div>
                 {webhookError && <div className="config-error" role="alert">{webhookError}</div>}
                 {webhookSources.length > 0 && (

@@ -2,9 +2,11 @@ import crypto from "node:crypto";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
 import {
+  DEFAULT_PLUGIN_MAX_RETRIES,
   PluginHttpError,
   asRecord,
   clampInt,
+  defaultSleep,
   finiteNum,
   localDayString,
   normalizeBaseUrl,
@@ -19,6 +21,8 @@ export const DEFAULT_AMAP_API_BASE = "https://restapi.amap.com";
 export type AmapMode = "driving" | "transit" | "walking";
 
 export interface AmapFetchOptions {
+  /** Supplied by the host only for a bounded set of route calls. */
+  routeBatch?: {owner:object; token:object};
   apiBaseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
@@ -104,7 +108,7 @@ export function parseAmapCoords(raw: unknown): string | undefined {
 function mapAmapErrorMessage(info: string, infocode: string): string {
   if (infocode === "10001") return `高德地图 API Key 无效（${infocode}：${info}），请检查 Web 服务 Key。`;
   if (infocode === "10003") return `高德地图 API 当日调用量已超限（${infocode}：${info}）。`;
-  if (infocode === "10004") return `高德地图 API 请求过于频繁（${infocode}：${info}），请稍后重试。`;
+  if (infocode === "10004" || infocode === "10021") return `高德地图 API 请求过于频繁（${infocode}：${info}），请稍后重试。`;
   if (infocode === "10009") return `高德地图 Key 类型不匹配（${infocode}：${info}），请使用「Web 服务」类型 Key。`;
   return `高德地图 API 返回错误（${infocode || "unknown"}：${info || "未知错误"}）`;
 }
@@ -139,34 +143,44 @@ export async function amapRequestJson<T extends Record<string, unknown>>(
   const pathPart = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
   const url = `${base}${pathPart}?${params.toString()}`;
 
-  let raw: unknown;
+  // HTTP failures and a 200 with a QPS rejection share a single retry limit.
+  // Each transport retry calls sleepImpl exactly once before sending again.
+  const sleep = options.sleepImpl ?? defaultSleep;
+  let remaining = clampInt(options.maxRetries, DEFAULT_PLUGIN_MAX_RETRIES, 0, 4);
+  const backoff = async (ms: number) => {
+    remaining -= 1;
+    await sleep(ms);
+  };
   try {
-    raw = await pluginRequestJson<unknown>(url, {
-      method: "GET",
-      providerLabel: "高德地图",
-      timeoutMs: options.timeoutMs,
-      maxRetries: options.maxRetries,
-      fetchImpl: options.fetchImpl,
-      sleepImpl: options.sleepImpl,
-      skipPublicUrlCheck: options.skipPublicUrlCheck,
-    });
+    for (let throttle = 0; ; throttle++) {
+      const raw = await pluginRequestJson<unknown>(url, {
+        method: "GET",
+        providerLabel: "高德地图",
+        timeoutMs: options.timeoutMs,
+        maxRetries: remaining,
+        fetchImpl: options.fetchImpl,
+        sleepImpl: backoff,
+        skipPublicUrlCheck: options.skipPublicUrlCheck,
+      });
+      const obj = asRecord(raw);
+      if (!obj) throw new PluginHttpError("高德地图返回了无效的响应结构。");
+      if (String(obj.status ?? "") === "1") return obj as T;
+      const info = str(obj.info) || "未知错误";
+      const infocode = String(obj.infocode ?? "").trim();
+      if (infocode !== "10021" || remaining <= 0) {
+        throw new PluginHttpError(mapAmapErrorMessage(info, infocode));
+      }
+      // Spread simultaneous route polls over subsequent seconds.
+      await backoff(1000 * 2 ** throttle + Math.floor(Math.random() * 500));
+    }
   } catch (error) {
     if (error instanceof PluginHttpError) {
-      throw new PluginHttpError(redactKey(error.message, apiKey), error.status, error.bodySnippet);
+      throw new PluginHttpError(redactKey(error.message, apiKey), error.status,
+        error.bodySnippet && redactKey(error.bodySnippet, apiKey));
     }
     throw new PluginHttpError(redactKey(error instanceof Error ? error.message : String(error), apiKey));
   }
 
-  const obj = asRecord(raw);
-  if (!obj) {
-    throw new PluginHttpError("高德地图返回了无效的响应结构。");
-  }
-  if (String(obj.status ?? "") !== "1") {
-    const info = str(obj.info) || "未知错误";
-    const infocode = str(obj.infocode);
-    throw new PluginHttpError(mapAmapErrorMessage(info, infocode));
-  }
-  return obj as T;
 }
 
 function pickAmapString(value: unknown): string | undefined {
@@ -236,15 +250,55 @@ export async function geocodeAmap(
   };
 }
 
+type Point = {coords:string;city?:string};
+type Lookup = {at:number; result:Promise<Point>};
+// One user's store -> one scheduler tick, turn or attempt. Nothing is
+// written to disk. No address string, API secret or route payload is kept
+// as a key or result. No reuse for direct geocode/POI or connection tests.
+const routePoints=new WeakMap<object,WeakMap<object,Map<string,Lookup>>>();
+const POINT_AGE_MS=60_000;
+const POINT_LIMIT=64;
+
 async function resolvePoint(
   input: string,
   city: string | undefined,
   options: AmapFetchOptions,
-): Promise<{ coords: string; city?: string }> {
+): Promise<Point> {
   const direct = parseAmapCoords(input);
   if (direct) return { coords: direct, city };
-  const geo = await geocodeAmap(input, { city }, options);
-  return { coords: geo.location, city: city || geo.city };
+  const load=async()=>{
+    const geo = await geocodeAmap(input, { city }, options);
+    return { coords: geo.location, city: city || geo.city };
+  };
+  const scope=options.routeBatch;
+  if(!scope||!str(options.apiKey))return load();
+  let batches=routePoints.get(scope.owner);
+  if(!batches){batches=new WeakMap();routePoints.set(scope.owner,batches);}
+  let points=batches.get(scope.token);
+  if(!points){points=new Map();batches.set(scope.token,points);}
+  const key=crypto.createHash("sha256").update(JSON.stringify([
+    normalizeBaseUrl(options.apiBaseUrl,DEFAULT_AMAP_API_BASE),str(options.apiKey),input,city??"",
+    options.skipPublicUrlCheck===true,options.maxRetries,options.timeoutMs,
+  ])).digest("hex");
+  const at=Date.now();
+  for(const [id,p] of points)if(p.at>at||at-p.at>=POINT_AGE_MS)points.delete(id);
+  const existing=points.get(key);
+  if(existing){
+    // A waiter has not sent any request yet. If the leader fails, let it
+    // use its own normal lookup budget once, without rejoining the queue.
+    try{return await existing.result;}
+    catch{return load();}
+  }
+  if(points.size>=POINT_LIMIT)return load();
+  // Coalesce identical concurrent lookups. Evict a failed or malformed
+  // response immediately so a later call can try again with its own budget.
+  const entry={at,result:load()};
+  points.set(key,entry);
+  try{return await entry.result;}
+  catch(error){
+    if(points.get(key)===entry)points.delete(key);
+    throw error;
+  }
 }
 
 export function normalizeAmapRoutePayload(
@@ -609,7 +663,9 @@ export const amapPlugin: PluginManifest = {
         default: false,
       },
     ],
-    fetch: ({ source, config }) => fetchAmapSourceItems(source, config),
+    fetch: ({ source, config,store,pollBatch }) => fetchAmapSourceItems(source, config,{
+      routeBatch:store&&pollBatch?{owner:store,token:pollBatch}:undefined,
+    }),
   },
   tools: [
     {
@@ -638,6 +694,7 @@ export const amapPlugin: PluginManifest = {
               city: str(args.city) || str(context.config.defaultCity) || undefined,
             },
             {
+              routeBatch:context.routeBatch?{owner:context.store,token:context.routeBatch}:undefined,
               apiBaseUrl: str(context.config.apiBaseUrl) || undefined,
               apiKey: resolveApiKey(context.config),
             },
@@ -725,7 +782,8 @@ export const amapPlugin: PluginManifest = {
           );
           const area = [res.province, res.city, res.district].filter(Boolean).join(" ");
           return toolOk(
-            `${res.kind === "regeo" ? "逆地理编码" : "地理编码"}结果：\n- 地址：${res.formattedAddress}\n- 坐标：${res.location}${area ? `\n- 区域：${area}` : ""}`,
+            `${res.kind === "regeo" ? "逆地理编码" : "地理编码"}结果：\n- 地址：${res.formattedAddress}\n- 坐标：${res.location}${area ? `\n- 区域：${area}` : ""}`+
+              (res.kind==="regeo"?"":"\n- 匹配级别："+(res.level||"接口未提供")+"（不代表米级定位精度）"),
           );
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
@@ -737,4 +795,5 @@ export const amapPlugin: PluginManifest = {
     "【高德地图插件】可用工具：amap_route（驾车/公交/步行路线耗时与距离）、amap_search_poi（搜索地点 POI）、amap_geocode（地址与经纬度互转）。汇报通勤路况时突出预计耗时、距离、是否超阈值及关键路段。",
   chatHint: "查询高德地图路线耗时、搜索周边 POI 地点与地址坐标互转。",
   test: (context) => testAmapConnection(context),
+  onConfigChanged: ({store})=>{routePoints.delete(store);},
 };

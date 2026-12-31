@@ -325,7 +325,7 @@ export function nextTurnSuggestion(
       } else if (toolNames.has("create_monitor") || toolNames.has("schedule_task")) {
         const monName = extractQuotedEntities(lastAssistant.text)[0] || topic;
         text = monName ? `调整「${monName}」的过滤标准与提醒频率` : "调整刚才创建的自动化任务的过滤条件与提醒频率";
-      } else if (toolNames.has("arxiv_search") || toolNames.has("web_search") || toolNames.has("fetch_url")) {
+      } else if (toolNames.has("arxiv_search") || toolNames.has("web_fetch") || toolNames.has("fetch_url")) {
         text = topic
           ? `提炼上面关于「${topic}」最核心的3个结论与可落地做法`
           : "提炼以上资料最核心的3个结论，并指出可落地的方向";

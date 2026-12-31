@@ -271,9 +271,7 @@ export class PersonalEvolutionService {
         .some((p) => p.title.includes(failedTool.name));
       if (existingPb) continue;
       const guidance =
-        failedTool.name === "web_search"
-          ? "当 web_search 未配置或限流时，自动降级为 arxiv_search（学术检索）或直接调用 web_fetch 抓取已知信源页面，避免空转报错。"
-          : failedTool.name === "github_search_code"
+        failedTool.name === "github_search_code"
             ? "当 GITHUB_TOKEN 未配置导致 401/拒绝时，改用 web_fetch 直接读取论文或仓库 README 链接提取开源地址。"
             : `调用 ${failedTool.name} 前先校验必填参数格式与返回码；遇到超时或 4xx 错误时立即切换备选只读工具并在摘要中如实标注，不重复重试相同参数。`;
       addIfNew({

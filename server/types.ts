@@ -1,65 +1,52 @@
-export type SourceType =
-  | "arxiv"
-  | "rss"
-  | "webhook"
-  | "feishu"
-  | "slack"
-  | "email"
-  | "wecom"
-  | "dingtalk"
-  | "ruliu"
-  | "calendar"
-  | "wechat"
-  | "alipay"
-  | "github"
-  | "hackernews"
-  | "huggingface"
-  | "obsidian"
-  | "youtube"
-  | "reddit"
-  | "notion"
-  | "mail_archive"
-  | "weather"
-  | "v2ex"
-  | "todoist"
-  | "finance_fx"
-  | "ashare"
-  | "amap"
-  | "imap_mail"
-  | "dingtalk_app"
-  | "wecom_app"
-  | "telegram"
-  | "slack_app"
-  | "ticktick"
-  | "yuque"
-  | "linear"
-  | "raindrop"
-  | "readwise"
-  | "caldav"
-  | "npm_pypi"
-  | "uptime"
-  | "gitlab"
-  | "sentry"
-  | "jira"
-  | "podcast"
-  | "scholar_feeds"
-  | "personal_finance"
-  | "apple_health"
-  | "steam"
-  | "webpage_diff"
-  | "digest"
-  | "demo"
-  | "rail12306"
-  | "flight_hotel"
-  | "meituan"
-  | "dianping"
-  | "jd"
-  | "taobao"
-  | "boss"
-  | "maimai"
-  | "jobs_feed"
-  /** Synthetic source for work the user asked for directly, without a Monitor. */
-  | "manual";
+// Historical source rows remain on disk. Only supported types are visible to new tasks.
+const sourceTypes = [
+  "arxiv",
+  "rss",
+  "webhook",
+  "feishu",
+  "slack",
+  "email",
+  "wecom",
+  "dingtalk",
+  "ruliu",
+  "calendar",
+  "wechat",
+  "alipay",
+  "github",
+  "hackernews",
+  "huggingface",
+  "obsidian",
+  "mail_archive",
+  "weather",
+  "v2ex",
+  "finance_fx",
+  "ashare",
+  "amap",
+  "dingtalk_app",
+  "npm_pypi",
+  "uptime",
+  "podcast",
+  "scholar_feeds",
+  "personal_finance",
+  "apple_health",
+  "steam",
+  "webpage_diff",
+  "digest",
+  "demo",
+  "rail12306",
+  "flight_hotel",
+  "meituan",
+  "dianping",
+  "jd",
+  "taobao",
+  "boss",
+  "maimai",
+  "jobs_feed",
+  "manual", // synthetic source for direct requests
+] as const;
+export type SourceType = typeof sourceTypes[number];
+const supportedSources = new Set<string>(sourceTypes);
+export const isSourceType = (type: string): type is SourceType => supportedSources.has(type);
 
 export interface SourceConfig {
   query?: string;
@@ -130,9 +117,7 @@ export type MonitorOutputChannel =
   | "webhook"
   | "feishu"
   | "dingtalk_app"
-  | "wecom_app"
-  | "telegram"
-  | "slack_app";
+  | "wecom_app";
 
 export interface TaskConfigSnapshot {
   kind?: "monitor" | "schedule";
@@ -292,7 +277,7 @@ export interface TimerRecord {
   missedCount: number;
 }
 
-export type RunStatus = "started" | "completed" | "failed" | "timeout";
+export type RunStatus = "started" | "waiting_user" | "completed" | "failed" | "timeout";
 
 export interface RunRecord {
   id: string;
@@ -764,9 +749,19 @@ export interface RunBudgetLimits {
   maxSteps: number;
   maxCostUsd: number;
   maxRuntimeMs: number;
+  /** The default watchdog tracks queue, model stream and gateway activity. */
+  idleTimeout?: boolean;
 }
 
 export interface WorkerPayload {
+  /** Parent-selected Office names withheld pending successful discovery. */
+  stageOffice?:string[];
+  stageSourceFiles?:boolean;
+  stageWorkbookWrites?:boolean;
+  /** The parent resolved an explicit alert vs. ledger-only monitor. */
+  ledgerFinish?:boolean;
+  archiveObservation?:{unbounded:boolean};
+  observationRead?:import("./local-observation.js").ObservationRead;
   task: Task;
   monitor?: Monitor;
   source: Source;
@@ -804,7 +799,7 @@ export interface WorkerPayload {
 }
 
 export interface WorkerResume {
-  /** Prior agent transcript (pi-agent-core AgentMessage objects). */
+  /** Provider messages retained across Heron harness restarts. */
   messages: unknown[];
   /** Steps already completed before the interruption. */
   steps: number;
@@ -828,13 +823,14 @@ export interface WorkerToolSpec {
   label: string;
   description: string;
   parameters: Record<string, unknown>;
-  /** Plugin that owns the tool, purely for trace/debug output. */
+  /** Owning plugin, assigned by the parent when resolving this grant. */
   pluginId?: string;
   /** Declared risk level; chat refuses dangerous tools without an explicit UI action. */
   risk?: "read" | "write" | "external" | "dangerous";
 }
 
 export interface TraceToolCall {
+  id?: string;
   name: string;
   args?: string;
   result?: string;
@@ -843,6 +839,7 @@ export interface TraceToolCall {
 }
 
 export interface TraceMessage {
+  stopReason?: string;
   role: string;
   text?: string;
   thinking?: string;
@@ -852,6 +849,7 @@ export interface TraceMessage {
 
 /** Everything needed to debug one run after the fact. Written to data/traces/. */
 export interface RunTrace {
+  harness?: string;
   runId?: string;
   taskId?: string;
   monitorId?: string;
@@ -885,6 +883,11 @@ export interface ToolRequest {
 }
 
 export interface ToolResponse {
+  observationStep?:import("./local-observation.js").ObservationStep;
+  officeVisible?:string[];
+  sourceFiles?:string[];
+  /** Parent-side projection only. Never taken from model arguments. */
+  workbookWrites?:string[];
   type: "tool_response";
   requestId: string;
   content: Array<{ type: "text"; text: string }>;

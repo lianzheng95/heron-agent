@@ -762,7 +762,7 @@ export function registerPluginOpsRoutes(
           name: "第一件要盯的事",
           intent: String(watch.intent ?? "").trim() || `关注「${target}」里值得我看的内容，用中文简要说明它是什么、为什么值得看。`,
           sourceIds: [source.id],
-          volume: { mode: "continuous", topK: 5, maxTasksPerDay: 50 },
+          volume: { mode: "continuous", topK: 5, maxTasksPerDay: 0 },
           originType: "onboarding",
           intentSource: "onboarding",
         });

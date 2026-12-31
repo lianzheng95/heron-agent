@@ -4,14 +4,13 @@ import { log } from "./logger.js";
 
 const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
+export const JSON_LIMIT_MB = 6;
+
 function hostnameOfHostHeader(host: string | undefined): string {
-  const raw = (host ?? "").trim().toLowerCase();
-  if (!raw) return "";
-  if (raw.startsWith("[")) {
-    const end = raw.indexOf("]");
-    return end >= 0 ? raw.slice(0, end + 1) : raw;
-  }
-  return raw.split(":")[0] ?? "";
+  const raw = (host ?? "").toLowerCase();
+  const match = /^(\[::1\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(raw);
+  if (!match || (match[2] && Number(match[2]) > 65535)) return "";
+  return match[1];
 }
 
 /**
@@ -34,7 +33,7 @@ export function hostGuard(req: Request, res: Response, next: NextFunction): void
     next();
     return;
   }
-  log.warn("host_rejected", { host: req.get("host"), path: req.path });
+  log.warn("host_rejected", { id: res.locals.requestId });
   res.status(403).json({ ok: false, code: "bad_host", error: "只接受本机访问" });
 }
 
@@ -43,6 +42,10 @@ export function requestContext(req: Request, res: Response, next: NextFunction):
   const id = randomUUID().slice(0, 12);
   res.locals.requestId = id;
   res.setHeader("x-request-id", id);
+  if (/^\/api(?:\/|$)/i.test(req.path)) {
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("cross-origin-resource-policy", "same-origin");
+  }
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("x-frame-options", "DENY");
   res.setHeader("referrer-policy", "no-referrer");
@@ -51,7 +54,7 @@ export function requestContext(req: Request, res: Response, next: NextFunction):
     log.info("http", {
       id,
       method: req.method,
-      path: req.path,
+      route: typeof req.route?.path === "string" ? req.route.path : "(unmatched)",
       status: res.statusCode,
       ms: Date.now() - started,
     });
@@ -59,39 +62,27 @@ export function requestContext(req: Request, res: Response, next: NextFunction):
   next();
 }
 
-/**
- * CSRF guard for a local-only server: a browser sends Origin on every
- * non-GET request, so rejecting foreign origins stops a random website from
- * driving the API through the user's browser. Non-browser clients (curl,
- * scripts) send no Origin and are unaffected.
- */
+/** The built-in UI and the Vite proxy are same-origin. CLI clients and
+ * signed webhook deliveries normally send neither Origin nor Fetch Metadata. */
 export function originGuard(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
-    next();
-    return;
-  }
   const origin = req.get("origin");
-  if (!origin) {
-    next();
-    return;
+  const site = req.get("sec-fetch-site");
+  const write = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+  const api = /^\/api(?:\/|$)/i.test(req.path);
+  if (!write && !api) return next();
+  if (!origin && (!site || site === "none" || site === "same-origin")) return next();
+  if (origin) {
+    const host = req.get("host");
+    if (host && LOCAL_HOSTNAMES.has(hostnameOfHostHeader(host)) &&
+        origin === req.protocol + "://" + host.toLowerCase() &&
+        (!site || site === "same-origin" || site === "none")) return next();
   }
-  let parsed: URL;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    res.status(403).json({ ok: false, code: "bad_origin", error: "Origin 无法解析" });
-    return;
-  }
-  if ((parsed.protocol === "http:" || parsed.protocol === "https:") && LOCAL_HOSTNAMES.has(parsed.hostname)) {
-    next();
-    return;
-  }
-  log.warn("origin_rejected", { origin, path: req.path });
-  res.status(403).json({ ok: false, code: "bad_origin", error: "只接受本机来源的写请求" });
+  log.warn("origin_rejected", { id: res.locals.requestId });
+  res.status(403).json({ ok: false, code: "bad_origin", error: "请通过 Heron 的同源页面访问" });
 }
 
 export function notFound(req: Request, res: Response): void {
-  res.status(404).json({ ok: false, code: "not_found", error: `未知接口：${req.method} ${req.path}` });
+  res.status(404).json({ ok: false, code: "not_found", error: "未知接口" });
 }
 
 export function errorHandler(
@@ -103,16 +94,15 @@ export function errorHandler(
   log.error("unhandled", {
     id: res.locals.requestId,
     method: req.method,
-    path: req.path,
-    error: error.message,
-    stack: error.stack?.split("\n").slice(0, 4).join(" | "),
+    route: typeof req.route?.path === "string" ? req.route.path : "(unmatched)",
+    kind: error.name,
   });
   if (res.headersSent) {
     res.end();
     return;
   }
   // body-parser tags client faults with a numeric status (400 bad JSON, 413
-  // over the 1 MB limit, 415 unsupported charset). Reporting those as 500 made
+  // over the JSON limit, 415 unsupported charset). Reporting those as 500 made
   // a malformed webhook look like a server outage to the sender, so keep the
   // 4xx status while still hiding internals behind a stable message.
   const rawStatus = Number(
@@ -122,7 +112,7 @@ export function errorHandler(
   const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 500 ? rawStatus : 500;
   const message =
     status === 413
-      ? "请求体过大（上限 1 MB）"
+      ? `请求体过大（上限 ${JSON_LIMIT_MB} MB）`
       : status === 415
         ? "不支持的请求体编码"
         : status === 400

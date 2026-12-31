@@ -109,6 +109,10 @@ function shortText(text: string, max = 120) {
 export function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [user, setUser] = useState<string | null>(null);
+  useEffect(() => {
+    void window.heronDesktop?.skydive?.({action:"bind",user}).catch(()=>{});
+    return () => { void window.heronDesktop?.skydive?.({action:"bind",user:null}).catch(()=>{}); };
+  }, [user]);
   const [needsRegistration, setNeedsRegistration] = useState(false);
   const [creatingNewUser, setCreatingNewUser] = useState(false);
   const [workspaceRoot, setWorkspaceRoot] = useState("");
@@ -127,6 +131,7 @@ export function App() {
   const slashOverlayRef = useRef(false);
   const [streaming, setStreaming] = useState(false);
   const streamingRef = useRef(false);
+  const sendVersion = useRef(0);
 
   // Per-session workspace & API connection state
   const [pendingWorkspaceDir, setPendingWorkspaceDir] = useState("");
@@ -307,13 +312,14 @@ export function App() {
   }, []);
 
   const refresh = useCallback(async () => {
+    const version = sendVersion.current;
     try {
       const next = await getBootstrap();
       setBootstrap(next);
       const bootstrapSessionId =
         next.state.chat[next.state.chat.length - 1]?.sessionId ?? next.state.chatSessions[0]?.id;
       if (
-        shouldSyncBootstrapChat({
+        version === sendVersion.current && shouldSyncBootstrapChat({
           streaming: streamingRef.current,
           pendingNewChat: pendingNewChatRef.current,
           hasLocalSlash: slashOverlayRef.current,
@@ -380,10 +386,16 @@ export function App() {
         event.type === "chat" &&
         event.id &&
         event.id === chatSessionRef.current &&
-        !streamingRef.current
+        !streamingRef.current && !slashOverlayRef.current
       ) {
+        const version = sendVersion.current;
         void getChatMessages(event.id)
-          .then((list) => setMessages(list))
+          .then((list) => {
+            if (version === sendVersion.current && event.id === chatSessionRef.current &&
+                !streamingRef.current && !slashOverlayRef.current && !pendingNewChatRef.current) {
+              setMessages(list);
+            }
+          })
           .catch(() => undefined);
       }
       if (event.type === "notification" && event.title) {
@@ -621,8 +633,9 @@ export function App() {
         void refresh();
       }
       try {
+        const version = sendVersion.current;
         const list = await getChatMessages(id);
-        if (chatSessionRef.current === id && !pendingNewChatRef.current) {
+        if (version === sendVersion.current && chatSessionRef.current === id && !pendingNewChatRef.current) {
           setMessages(list);
         }
       } catch {
@@ -899,6 +912,19 @@ export function App() {
 
   const send = async (text: string, references?: ChatEntityRef[]) => {
     if (!text.trim() || streamingRef.current) return;
+    streamingRef.current = true;
+    const turn = ++sendVersion.current;
+    setStreaming(true);
+    let stopped = false;
+    const stopStreaming = () => {
+      if (stopped) return;
+      stopped = true;
+      streamingRef.current = false;
+      setStreaming(false);
+    };
+    let sentSessionId = chatSessionRef.current;
+    const isCurrent = () => turn === sendVersion.current && !pendingNewChatRef.current &&
+      chatSessionRef.current === sentSessionId;
     // 主窗口聊天中的表扬/批评词会跨窗口推送到桌宠窗口播放 praise / scold 场景。
     notifyPetChatSentiment(text);
     slashOverlayRef.current = false;
@@ -912,10 +938,13 @@ export function App() {
           automationId: pendingAutomationId,
           apiConnectionId: turnConnectionId,
         });
+        if (!isCurrent()) return stopStreaming();
+        sentSessionId = session.id;
         chatSessionRef.current = session.id;
         setChatSessionId(session.id);
         setPendingApiConnectionId(undefined);
       } catch {
+        if (!isCurrent()) return stopStreaming();
         // server creates session automatically if needed
       }
     }
@@ -932,23 +961,17 @@ export function App() {
       userMessage,
       { id: assistantId, role: "assistant", text: "", createdAt: new Date().toISOString(), thinking: "", tools: [] },
     ]);
-    setStreaming(true);
-    streamingRef.current = true;
     const updateAssistant = (updater: (message: ChatMessage) => ChatMessage) => {
       setMessages((current) =>
         current.map((message) => (message.id === assistantId ? updater(message) : message)),
       );
     };
-    const stopStreaming = () => {
-      setStreaming(false);
-      streamingRef.current = false;
-    };
     const syncActiveSession = () => {
-      const activeId = chatSessionRef.current;
-      if (activeId) {
+      const activeId = sentSessionId;
+      if (activeId && isCurrent()) {
         void getChatMessages(activeId)
           .then((list) => {
-            if (chatSessionRef.current === activeId && !streamingRef.current) {
+            if (isCurrent() && !streamingRef.current && !slashOverlayRef.current) {
               setMessages(list);
             }
           })
@@ -961,7 +984,8 @@ export function App() {
         text,
         {
           onSession: (id) => {
-            if (id && chatSessionRef.current !== id) {
+            if (id && !stopped && isCurrent() && sentSessionId !== id) {
+              sentSessionId = id;
               chatSessionRef.current = id;
               setChatSessionId(id);
             }
@@ -1003,6 +1027,7 @@ export function App() {
             });
           },
           onProbe: (question) => {
+            if (!isCurrent()) return;
             setMessages((current) => {
               if (current.some((message) => message.probe?.id === question.id)) return current;
               const index = current.findIndex((message) => message.id === assistantId);
@@ -1022,17 +1047,19 @@ export function App() {
             });
           },
           onDone: () => {
+            if (stopped) return;
             stopStreaming();
             syncActiveSession();
           },
           onError: (message) => {
+            if (stopped || !isCurrent()) return stopStreaming();
             slashOverlayRef.current = true;
             updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
             stopStreaming();
             void refresh();
           },
         },
-        chatSessionRef.current,
+        sentSessionId,
         {
           workspaceDir: isBrandNewSession ? activeWorkspaceDir || undefined : undefined,
           references,
@@ -1040,6 +1067,7 @@ export function App() {
         },
       );
     } catch (err) {
+      if (stopped || !isCurrent()) return;
       slashOverlayRef.current = true;
       updateAssistant((item) => ({
         ...item,

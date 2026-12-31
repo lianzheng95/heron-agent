@@ -44,8 +44,6 @@ export function statusWord(status: TaskStatus): string {
 export const CHANNEL_OPTIONS: Array<{ value: MonitorOutputChannel; label: string; hint: string }> = [
   { value: "local", label: "本地通知中心", hint: "写入应用内通知铃铛与系统托盘通知" },
   { value: "feishu", label: "飞书机器人", hint: "投递到指定飞书群或单聊会话" },
-  { value: "telegram", label: "Telegram", hint: "通过 Telegram Bot 推送（需启用 Telegram 插件）" },
-  { value: "slack_app", label: "Slack", hint: "通过 Slack Bot 推送（需启用 Slack 插件）" },
   { value: "dingtalk_app", label: "钉钉应用", hint: "通过钉钉机器人推送（需启用钉钉插件）" },
   { value: "wecom_app", label: "企业微信", hint: "通过企业微信应用推送（需启用企微插件）" },
   { value: "webhook", label: "自定义 Webhook", hint: "POST JSON 到任意外部 HTTPS Webhook" },
@@ -143,8 +141,6 @@ export function toolMeta(tool: ChatToolTrace): ToolMeta {
       return { icon: "▦", label: "生成了本周周报" };
     case "web_fetch":
       return { icon: "↗", label: "抓取了网页正文", detail: text("url").replace(/^https?:\/\//, "").slice(0, 48) };
-    case "web_search":
-      return { icon: "⌕", label: "执行了联网检索", detail: text("query") };
     case "list_files":
       return { icon: "📁", label: "浏览了工作区目录", detail: text("dir") || "." };
     case "read_file":
@@ -153,8 +149,6 @@ export function toolMeta(tool: ChatToolTrace): ToolMeta {
       return { icon: "✍️", label: "写入了工作区文件", detail: text("path") };
     case "create_artifact":
       return { icon: "🗂️", label: "生成了工作台交付物", detail: text("title") };
-    case "citations_lookup":
-      return { icon: "⌕", label: "查询了学术引用数" };
     case "github_search_code":
       return { icon: "⌕", label: "搜索了 GitHub 代码", detail: text("query") };
     case "list_pending_messages":

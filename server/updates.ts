@@ -84,9 +84,8 @@ export interface UpdateServiceOptions {
   onUpdate?: (release: UpdateRelease, snapshot: UpdateSnapshot) => void | Promise<void>;
 }
 
-export const DEFAULT_UPDATE_FEED =
-  process.env.HERON_UPDATE_FEED_URL?.trim() ||
-  "https://api.github.com/repos/lianzheng95/heron-agent/releases/latest";
+const PUBLIC_RELEASE_FEED = "https://api.github.com/repos/lianzheng95/heron-agent/releases/latest";
+export const DEFAULT_UPDATE_FEED = process.env.HERON_UPDATE_FEED_URL?.trim() || PUBLIC_RELEASE_FEED;
 export const DEFAULT_DAILY_AT = "09:00";
 
 /* -------------------------------------------------------------------------- */
@@ -135,6 +134,25 @@ export function isNewerVersion(candidate: unknown, current: unknown): boolean {
 /* -------------------------------------------------------------------------- */
 /* Manifest parsing                                                           */
 /* -------------------------------------------------------------------------- */
+
+/** A custom endpoint may have credentials even in its path. Only advertise
+ * the origin. The original URL is kept private for actual feed requests. */
+export function publicFeedUrl(raw: string): string {
+  if (raw === PUBLIC_RELEASE_FEED) return raw;
+  try {
+    const url = new URL(raw);
+    return ["https:", "http:"].includes(url.protocol) ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+function updateErrorMessage(message: string): string {
+  if (/^更新源返回 HTTP \d{3}$/.test(message) || message === "更新源返回的版本清单无法解析") return message;
+  const limited = /^更新源暂时拒绝访问（HTTP (403|429)，/.exec(message);
+  return limited ? "更新源暂时拒绝访问（HTTP " + limited[1] + "，可能触发了 GitHub 访问频率限制），稍后会自动重试" :
+    "检查更新失败，请检查网络与更新源配置";
+}
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -408,7 +426,7 @@ export class UpdateService {
       checkedBy: this.state.checkedBy,
       error: this.state.error,
       noRelease: Boolean(this.state.noRelease),
-      feedUrl: this.feedUrl,
+      feedUrl: publicFeedUrl(this.feedUrl),
       dailyAt: this.dailyAt,
       nextCheckAt: next.toISOString(),
       lastNotifiedVersion: this.state.notifiedVersions.at(-1),
@@ -437,7 +455,7 @@ export class UpdateService {
         ...this.state,
         checkedAt,
         checkedBy: trigger,
-        error: error instanceof Error ? error.message : String(error),
+        error: updateErrorMessage(error instanceof Error ? error.message : String(error)),
         lastDailyCheck,
       };
       this.persist();
@@ -511,7 +529,7 @@ export class UpdateService {
         checkedAt: typeof raw.checkedAt === "string" ? raw.checkedAt : undefined,
         checkedBy: raw.checkedBy,
         latest: raw.latest && typeof raw.latest === "object" ? (raw.latest as UpdateRelease) : undefined,
-        error: typeof raw.error === "string" ? raw.error : undefined,
+        error: typeof raw.error === "string" ? updateErrorMessage(raw.error) : undefined,
         noRelease: raw.noRelease === true,
         notifiedVersions: Array.isArray(raw.notifiedVersions)
           ? raw.notifiedVersions.filter((value): value is string => typeof value === "string").slice(-20)

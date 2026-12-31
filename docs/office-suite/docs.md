@@ -1,5 +1,9 @@
 # 在线文档（Heron Docs）
 
+> 2026-12-21 开发版的 `docs_export` 支持在 `format=docx` 时指定 `filename`，例如 `底稿.docx`。仅接受文件名。实际副本在用户的 `files/office-exports/` 目录，同名时追加序号，返回实际路径。文件无法保存时工具明确报告失败。仅当调用者同时有 `docs_read` 权限时，交付核验才能读取文件正文。
+>
+> 30 个工具的定义实测 **19,289** 字符，预算仍为 23,000。下文批次数据记录各版本当时的测量值。
+
 > 对标飞书文档：块级编辑、行内富文本与颜色、评论回复串、版本历史、大纲面板、表格合并、
 > 图片本地上传、目录块、分栏块（columns，2–5 栏 + 宽度比例）、页面设置（纸张/方向/页边距）、
 > 打印 / 另存为 PDF、回收站与云空间文件夹；**Batch 1** 新增代码块语法高亮 + 复制、
@@ -1179,7 +1183,7 @@ type CommentRichTextSegment = {
 | POST | `/docs/import` | `{title?, markdown, folderId?, icon?}` 导入 Markdown |
 | POST | `/api/office/uploads` | 图片上传 `{name, dataUrl}`（`data:image/png\|jpeg\|webp\|gif;base64,...`，解码后 ≤ 8MB）→ `{name, url, mime, size, kind}`（201） |
 | POST | `/api/office/uploads/file` | **通用文件上传** `{name, mime?, dataUrl}`（白名单 pdf/docx/xlsx/pptx/zip/txt/csv/md/png/jpg/…，解码后 ≤ 20MB，拒绝可执行/HTML）→ `{name, displayName, url, mime, size, ext}`（201） |
-| GET | `/api/office/files/:name` | 鉴权读取上传文件：白名单文件名 + 防目录穿越；图片返回 `image/*`，通用文件按扩展名返回 MIME（图片/PDF/文本 inline，其它 attachment），带一年 `immutable` 缓存与 `nosniff` |
+| GET | `/api/office/files/:name` | 鉴权读取上传文件：白名单文件名 + 防目录穿越；图片返回 `image/*`，通用文件按扩展名返回 MIME（图片/PDF/文本 inline，其它 attachment），带 `private, no-store` 与 `nosniff` |
 
 **乐观并发（Round 5）**：除 `GET`、`POST /docs`（新建）、`POST /docs/import`（新建）、
 `/api/office/uploads` 之外，上表所有写端点都接受可选的 `expectedRevision`
@@ -1303,7 +1307,7 @@ outline / rewrite）仍只走 HTTP、不暴露工具。
 - 读取端点挂在每用户 router 上，天然继承 `x-user` 隔离；文件名只允许
   `[A-Za-z0-9_-]{1,80}.(png|jpg|jpeg|gif|webp|pdf|docx|xlsx|pptx|zip|txt|csv|md)`，并校验 resolve 后仍在
   `office-uploads/` 目录内；非法文件名 400、不存在 404。
-- 文件名含随机 id，内容不可变，因此返回一年 `immutable` 缓存；通用文件额外带 `X-Content-Type-Options: nosniff`。
+- 图片和文件均使用 `Cache-Control: private, no-store`，避免浏览器在用户切换后复用附件。通用文件额外带 `X-Content-Type-Options: nosniff`。
 - 已知传输限制：入口 `express.json({ limit: "6mb" })`，base64 约膨胀 1.33 倍，
   实际单张图片约 **≤ 4.5MB**、单文件约 **≤ 4.5MB** 才能通过 HTTP 上传（服务层上限分别是 8MB / 20MB）；
   更大文件需要提高入口 JSON 限制（共享文件，本轮不允许修改）。

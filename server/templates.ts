@@ -1,5 +1,8 @@
 import type { Monitor, MonitorOutput, Source, SourceType, VolumePolicy } from "./types.js";
 import type { Store } from "./store.js";
+import type { PluginService } from "./plugins/service.js";
+import { manualBinding } from "./workbench/automation.js";
+import { WorkbenchService } from "./workbench/service.js";
 
 export interface TemplateSourceSpec {
   type: SourceType;
@@ -45,7 +48,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         includeWatchSetup: true,
       },
     },
-    volume: { mode: "immediate", minIntervalMinutes: 5, topK: 4, maxTasksPerDay: 24 },
+    volume: { mode: "immediate", minIntervalMinutes: 5, topK: 4, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["ashare_quote", "ashare_quant_analyze", "ashare_screen"],
   },
@@ -53,7 +56,7 @@ export const TEMPLATES: MonitorTemplate[] = [
     id: "shop-lychee-icewine",
     title: "在悦荔官方旗舰店抢购一瓶荔枝冰酒",
     description:
-      "常驻每 30 秒紧盯京东与淘宝/天猫「悦荔官方旗舰店」荔枝冰酒无货补货与放货动态；支持本机浏览器一键扫码保持登录、免联盟 Key 自动搜单品，一旦无货转现货立即自动安全加入购物车（严禁自动下单支付）并弹窗提醒你付款。",
+      "常驻每 30 秒紧盯京东与淘宝/天猫「悦荔官方旗舰店」荔枝冰酒无货补货与放货动态；支持本机浏览器一键扫码保持登录、通过商城网页自动搜单品，一旦无货转现货立即自动安全加入购物车（严禁自动下单支付）并弹窗提醒你付款。",
     tags: ["常驻抢购盯加货", "一键扫码连接", "自动加购提醒"],
     intent:
       "常驻高频（每30秒）紧盯京东与淘宝/天猫「悦荔官方旗舰店」一瓶荔枝冰酒的放货与加货库存动态；商品无货/售罄/待开抢期间保持静默持续蹲守不打扰，一旦检测到无货转有货上架，立即在本机已登录浏览器会话中自动执行安全加入购物车（严禁点击去结算、提交订单或触发任何支付扣款动作），并第一时间弹窗通知我本人打开购物车确认付款。",
@@ -95,7 +98,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         },
       },
     ],
-    volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 30 },
+    volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: [
       "jd_browser_login",
@@ -156,7 +159,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         },
       },
     ],
-    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: [
       "resume_status",
@@ -196,9 +199,9 @@ export const TEMPLATES: MonitorTemplate[] = [
       { type: "webpage_diff", name: "DeepSeek 官方更新日志", url: "https://api-docs.deepseek.com/updates" },
       { type: "webpage_diff", name: "ByteDance Seed 研究博客", url: "https://seed.bytedance.com/en/blog" },
     ],
-    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 6, maxTasksPerDay: 24 },
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 6, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
-    tools: ["web_fetch", "citations_lookup", "github_search_code"],
+    tools: ["web_fetch", "github_search_code"],
   },
   {
     id: "fx-exchange-watch",
@@ -240,7 +243,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         },
       },
     ],
-    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 12 },
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["fx_rates"],
   },
@@ -286,7 +289,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         },
       },
     ],
-    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 10 },
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 4, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["travel_search_links"],
   },
@@ -310,7 +313,7 @@ export const TEMPLATES: MonitorTemplate[] = [
       { type: "rss", name: "量子位 QbitAI", url: "https://www.qbitai.com/feed" },
       { type: "rss", name: "雷峰网", url: "https://www.leiphone.com/feed" },
     ],
-    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 20 },
+    volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
   },
@@ -326,9 +329,9 @@ export const TEMPLATES: MonitorTemplate[] = [
       name: "arXiv cs.AI · agent",
       query: 'cat:cs.AI AND (all:agent OR all:"multi-agent" OR all:"tool use")',
     },
-    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 50 },
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
-    tools: ["web_fetch", "citations_lookup", "github_search_code"],
+    tools: ["web_fetch", "github_search_code"],
   },
   {
     id: "multimodal-retrieval",
@@ -342,9 +345,9 @@ export const TEMPLATES: MonitorTemplate[] = [
       name: "arXiv cs.CV · multimodal retrieval",
       query: 'cat:cs.CV AND (all:multimodal OR all:"cross-modal") AND all:retrieval',
     },
-    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 30 },
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
-    tools: ["web_fetch", "citations_lookup", "github_search_code"],
+    tools: ["web_fetch", "github_search_code"],
   },
   {
     id: "hn-frontpage",
@@ -353,7 +356,7 @@ export const TEMPLATES: MonitorTemplate[] = [
     tags: ["RSS", "HN", "资讯"],
     intent: "只看 AI、agent、开发者工具、基础设施相关的头条或高讨论度帖子；用中文一句话说明它是什么、为什么值得看；其余忽略。",
     source: { type: "rss", name: "Hacker News 首页", url: "https://hnrss.org/frontpage" },
-    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 20 },
+    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
   },
@@ -364,7 +367,7 @@ export const TEMPLATES: MonitorTemplate[] = [
     tags: ["RSS", "博客", "模型"],
     intent: "OpenAI 博客有新文章时，用中文说明发布了什么、对开发者有什么影响；纯招聘或活动通知可跳过。",
     source: { type: "rss", name: "OpenAI Blog", url: "https://openai.com/news/rss.xml" },
-    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 10 },
+    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
   },
@@ -380,7 +383,7 @@ export const TEMPLATES: MonitorTemplate[] = [
       url: "https://huggingface.co/blog/feed.xml",
       mirrors: ["https://hf-mirror.com/blog/feed.xml"],
     },
-    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 10 },
+    volume: { mode: "continuous", minIntervalMinutes: 5, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
     tools: ["web_fetch"],
   },
@@ -395,9 +398,9 @@ export const TEMPLATES: MonitorTemplate[] = [
       name: "arXiv cs.CL · safety alignment",
       query: "(cat:cs.CL OR cat:cs.AI) AND (all:safety OR all:alignment OR all:benchmark)",
     },
-    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 30 },
+    volume: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
-    tools: ["web_fetch", "citations_lookup"],
+    tools: ["web_fetch"],
   },
 ];
 
@@ -443,11 +446,28 @@ function templateSourceUpdates(spec: TemplateSourceSpec, existing: Source): Reco
  * Create the template's source (reusing an identical one) and its monitor.
  * No model call is involved: templates are plain data.
  */
-export function applyTemplate(store: Store, id: string): { monitor: Monitor; source: Source; sources: Source[] } {
+export function applyTemplate(store: Store, id: string, target?: { workbenchId: unknown; plugins: PluginService }):
+  { monitor: Monitor; source: Source; sources: Source[] } {
   const template = templateById(id);
   if (!template) throw new Error("模板不存在");
 
   const specs = template.sources?.length ? template.sources : [template.source];
+  // Resolve the workspace from persisted ownership and check the entire pack
+  // before updating even one shared feed. No fallback on a stale selection.
+  let binding: ReturnType<typeof manualBinding> = {};
+  let workspaceDir: string | undefined;
+  if (target) {
+    if (typeof target.workbenchId !== "string" || !target.workbenchId.trim()) throw Error("工作台无效");
+    workspaceDir = new WorkbenchService(store).get(target.workbenchId)?.workspaceDir;
+    binding = manualBinding(store, target.plugins, target.workbenchId, {
+      workspaceDir, sourceTypes: specs.map(s => s.type), tools: template.tools, output: template.output,
+    });
+  }
+  return store.db.transaction(() => installTemplate(store, template, specs, binding, workspaceDir));
+}
+
+function installTemplate(store: Store, template: MonitorTemplate, specs: TemplateSourceSpec[],
+  binding: ReturnType<typeof manualBinding>, workspaceDir?: string) {
   const existingSources = store.listSources();
   const createdOrReused: Source[] = [];
 
@@ -483,9 +503,11 @@ export function applyTemplate(store: Store, id: string): { monitor: Monitor; sou
     volume: template.volume,
     output: template.output,
     tools: template.tools,
+    workspaceDir,
+    originChatSessionId: binding.originChatSessionId,
     originType: "template",
     intentSource: "template",
-    provenanceTags: [`template:${template.id}`],
+    provenanceTags: [`template:${template.id}`, ...(binding.provenanceTags ?? [])],
   });
   return { monitor, source: createdOrReused[0], sources: createdOrReused };
 }

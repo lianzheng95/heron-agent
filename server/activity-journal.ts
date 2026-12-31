@@ -47,6 +47,12 @@ export interface ActivityEntry {
   metadata?: Record<string, unknown>;
 }
 
+// Local activity references include absolute paths for the desktop UI.
+// The title and summary already identify the file to the model.
+export function modelActivityRef(ref?: string): string | undefined {
+  return ref && !/^(?:file|ext_file|git_wt):/i.test(ref) ? ref : undefined;
+}
+
 interface ActivityRow {
   id: string;
   kind: string;

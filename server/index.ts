@@ -1,10 +1,11 @@
 import "dotenv/config";
+import { skydiveCommand } from "./skydive.js";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { nowIso } from "./store.js";
 import { VERSION } from "./version.js";
-import { errorHandler, hostGuard, notFound, originGuard, requestContext } from "./http.js";
+import { JSON_LIMIT_MB, errorHandler, hostGuard, notFound, originGuard, requestContext } from "./http.js";
 import { log } from "./logger.js";
 import { UserRegistry, decodeUsernameHeader } from "./users.js";
 import { acquireDataDirLock, heronWorkspaceRoot } from "./workspace.js";
@@ -47,7 +48,6 @@ const migration = migrateLegacyUsers(workspaceRoot, [...new Set(legacyDataDirs.m
 
 const users = new UserRegistry(workspaceRoot);
 const loadedUsers = users.loadExisting();
-const primaryUser = users.primary();
 
 /**
  * Update detection is app-wide, not per user. Notifications still land in each
@@ -90,10 +90,11 @@ const updater = new UpdateService({
 });
 
 const app = express();
-app.use(express.json({ limit: "6mb" }));
+app.disable("x-powered-by");
 app.use(requestContext);
 app.use(hostGuard);
 app.use(originGuard);
+app.use(express.json({ limit: `${JSON_LIMIT_MB}mb` }));
 
 function fail(res: express.Response, status: number, code: string, error: string): void {
   res.status(status).json({ ok: false, code, error });
@@ -107,7 +108,7 @@ app.get("/api/health", (_req, res) => {
     version: VERSION,
     time: nowIso(),
     degraded: failed.length > 0,
-    users: { loaded: users.list().length, failed },
+    users: { loaded: users.list().length, failed: failed.map(() => "[unavailable]") },
   });
 });
 
@@ -148,7 +149,7 @@ app.post("/api/auth/register", (req, res) => {
     log.info("auth_register", { username: result.username });
     res.json({ ok: true, username: result.username, created: true, ...profilesPayload(result.username) });
   } catch (error) {
-    fail(res, 500, "register_failed", error instanceof Error ? error.message : String(error));
+    fail(res, 500, "register_failed", "注册失败，请检查工作区访问权限");
   }
 });
 
@@ -160,7 +161,7 @@ app.post("/api/auth/login", (req, res) => {
     users.setPrimary(result.username);
     res.json({ ok: true, username: result.username, created: false, profiles: users.list() });
   } catch (error) {
-    fail(res, 500, "login_failed", error instanceof Error ? error.message : String(error));
+    fail(res, 500, "login_failed", "登录失败，请检查工作区访问权限");
   }
 });
 
@@ -194,7 +195,7 @@ app.post("/api/auth/switch", (req, res) => {
     users.setPrimary(result.username);
     res.json({ ok: true, username: result.username, created: false, ...profilesPayload(result.username) });
   } catch (error) {
-    fail(res, 500, "switch_failed", error instanceof Error ? error.message : String(error));
+    fail(res, 500, "switch_failed", "切换用户失败，请检查工作区访问权限");
   }
 });
 
@@ -211,7 +212,7 @@ app.delete("/api/auth/profiles/:username", async (req, res) => {
     if (!result.ok) return fail(res, 400, "delete_failed", result.error);
     res.json({ ok: true, trashPath: result.trashPath, ...profilesPayload() });
   } catch (error) {
-    fail(res, 500, "delete_failed", error instanceof Error ? error.message : String(error));
+    fail(res, 500, "delete_failed", "删除用户失败，请检查工作区访问权限");
   }
 });
 
@@ -319,13 +320,15 @@ app.use((req, res, next) => {
 
   const header = headerUser(req);
   let instance;
-  if (header) {
+  if (header !== undefined) {
     const check = decodeUsernameHeader(header);
     if (!check.ok) {
       fail(res, 400, "bad_user", check.error);
       return;
     }
-    instance = users.find(check.username) ?? users.primary();
+    instance = users.find(check.username);
+    // An old tab or delayed task must never read or modify another profile.
+    if (!instance) return fail(res, 409, "profile_unavailable", "所选用户不可用，请重新选择用户");
   } else if (process.env.ALLOW_ANONYMOUS === "1") {
     instance = users.anonymous();
   } else {
@@ -364,10 +367,7 @@ const server = app.listen(PORT, "127.0.0.1", () => {
   log.info("server_started", {
     version: VERSION,
     url: `http://127.0.0.1:${PORT}`,
-    usersRoot: users.usersRoot,
     users: loadedUsers,
-    primaryUser: primaryUser?.username ?? null,
-    workspaceRoot,
   });
   updater.start();
 });
@@ -406,6 +406,22 @@ if (typeof process.send === "function") {
   process.on("message", (message: unknown) => {
     if (message && typeof message === "object" && (message as { type?: unknown }).type === "heron:shutdown") {
       void shutdown("ipc");
+      return;
+    }
+    const cmd = message as {type?:string; id?:string; user?:string; body?:unknown};
+    if (cmd?.type === "heron:skydive" && typeof cmd.id === "string" && process.connected) {
+      const reply = {type:cmd.type,id:cmd.id};
+      try {
+        const owner = users.primary();
+        if (!owner || owner.username !== cmd.user || shuttingDown) throw Error("当前用户已变更");
+        const result = skydiveCommand(owner.store, cmd.body, new Date(), {
+          current: () => !shuttingDown && users.primary() === owner,
+          capped: (reserve) => owner.runtime.overDailyCap(new Date(), reserve),
+        });
+        process.send?.({...reply,result},()=>{});
+      } catch (error) {
+        process.send?.({...reply,error:error instanceof Error ? error.message : "活动请求失败"},()=>{});
+      }
     }
   });
   process.on("disconnect", () => void shutdown("parent-disconnect"));

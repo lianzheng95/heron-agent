@@ -143,6 +143,9 @@ function isRegistrablePublicHostname(hostname: string): boolean {
 }
 
 export class SafeFetchError extends Error {}
+export class DirectHttpError extends SafeFetchError {
+  constructor(readonly status:number){super("HTTP "+status);}
+}
 
 export interface SafeFetchOptions {
   /** Decoded body cap in bytes; exceeding it aborts with a readable error. Defaults to 8MB. */
@@ -161,8 +164,16 @@ export async function readTextWithLimit(
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number = DEFAULT_MAX_BYTES,
 ): Promise<string> {
+  return new TextDecoder().decode(await readBytesWithLimit(stream, maxBytes));
+}
+
+/** Share the streaming limit with downloads whose format must be checked before decoding. */
+export async function readBytesWithLimit(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number = DEFAULT_MAX_BYTES,
+): Promise<Buffer> {
   const limit = normalizeMaxBytes(maxBytes);
-  if (!stream) return "";
+  if (!stream) return Buffer.alloc(0);
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -178,7 +189,7 @@ export async function readTextWithLimit(
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return new TextDecoder().decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))));
+  return Buffer.concat(chunks, size);
 }
 
 /**
@@ -255,7 +266,10 @@ export async function safeFetchText(
       url = await assertPublicUrl(new URL(location, url).toString());
       continue;
     }
-    if (!response.ok) throw new SafeFetchError(`HTTP ${response.status}`);
+    if (!response.ok) {
+      if (hop===0) throw new DirectHttpError(response.status);
+      throw new SafeFetchError(`HTTP ${response.status}`);
+    }
 
     // Fail fast when the server already announces an oversized body; the
     // streaming check below stays authoritative because headers can lie.
@@ -308,11 +322,15 @@ const HTML_ENTITIES: Record<string, string> = {  "&nbsp;": " ",
   "&#39;": "'",
 };
 
-export function stripHtml(input: string): string {
+export function stripHtml(input: string,paragraphs=false): string {
   let out = input
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  // For translation preserve block boundaries without changing the text
+  // budget, splitting an inline phrase, or treating HTML indentation as a break.
+  out=paragraphs?out.replace(/\n/g," ").replace(/<[^>]+>/g,
+    tag=>/^<\/?(?:article|main|section|header|nav|footer|aside|div|p|h[1-6]|li|dl|dt|dd|blockquote|br|tr|figcaption|time)(?:\s|\/?>)/i.test(tag)?"\n":" ")
+    :out.replace(/<[^>]+>/g," ");
   for (const [entity, char] of Object.entries(HTML_ENTITIES)) out = out.replaceAll(entity, char);
-  return out.replace(/\s+/g, " ").trim();
+  return paragraphs?out.replace(/\s+/g,s=>s.includes("\n")?"\n":" ").trim():out.replace(/\s+/g, " ").trim();
 }

@@ -895,6 +895,8 @@ function compareCellIs(rule: ConditionalFormatRule, cell: DisplayedCell): boolea
   const actualNumber = typeof cell.value === "number" ? cell.value : numericOf(cell.display);
   const target1 = numericOf(rule.value1 ?? "");
   const target2 = numericOf(rule.value2 ?? "");
+  // Blank amounts must not appear as non-zero differences.
+  if (cell.display === "" && (operator === "notEqual" || operator === "lessThanOrEqual" || operator === "greaterThanOrEqual")) return false;
   const numeric =
     actualNumber !== undefined && target1 !== undefined && typeof cell.value !== "boolean" && cell.display !== "";
   if (numeric) {
@@ -905,6 +907,12 @@ function compareCellIs(rule: ConditionalFormatRule, cell: DisplayedCell): boolea
         return actualNumber < target1;
       case "equal":
         return actualNumber === target1;
+      case "notEqual":
+        return actualNumber !== target1;
+      case "lessThanOrEqual":
+        return actualNumber <= target1;
+      case "greaterThanOrEqual":
+        return actualNumber >= target1;
       case "between":
         return target2 !== undefined && actualNumber >= target1 && actualNumber <= target2;
       case "notBetween":
@@ -923,6 +931,12 @@ function compareCellIs(rule: ConditionalFormatRule, cell: DisplayedCell): boolea
       return left < right;
     case "equal":
       return left === right;
+    case "notEqual":
+      return left !== right;
+    case "lessThanOrEqual":
+      return left <= right;
+    case "greaterThanOrEqual":
+      return left >= right;
     case "between":
       return left >= right && left <= right2;
     case "notBetween":

@@ -5,7 +5,7 @@
  * `server/plugins/builtin/evolution.ts`:
  *
  *   1. research  — poll the web for new training-free self-improvement methods
- *                  (through the normal tool gateway: web_search / arxiv_search);
+ *                  (arXiv and Hugging Face Daily Papers).
  *   2. experiment — one short-lived in-process agent edits a throwaway git
  *                  worktree, runs the type checker and the affected tests;
  *   3. propose   — persist a diff + test evidence, bound to the branch/commit
@@ -32,7 +32,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { HeronAgent, type AgentTool } from "./harness.js";
 import { nowIso, uid } from "./clock.js";
 import type { Store } from "./store.js";
 
@@ -142,7 +142,7 @@ export interface EvolutionServiceOptions {
   repoRoot?: string;
   /** Clock override for tests. */
   now?: () => Date;
-  /** Research override; defaults to gateway web_search/arxiv_search. */
+  /** Research override for arXiv and Hugging Face Daily Papers. */
   research?: (queries: string[]) => Promise<ResearchSnippet[]>;
   /** Experiment override; defaults to the in-process model loop. */
   experiment?: (context: ExperimentContext) => Promise<ProposalDraft | undefined>;
@@ -1069,14 +1069,14 @@ async function collectResearch(
   seenUrls?: Set<string>,
 ): Promise<ResearchOutcome & { radarItems: RadarPaperItem[] }> {
   const { executeTool } = await import("./gateway.js");
-  const context = { allowedTools: ["web_search", "arxiv_search"] };
+  const context = { allowedTools: ["arxiv_search"] };
   const errors: string[] = [];
   const rawTagged: Array<{ snippet: ResearchSnippet; sourceKind: "arxiv" | "huggingface" | "web" }> = [];
 
   const withRaceTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
-  // Run 2 focused arXiv queries + Hugging Face Daily Papers + optional web_search concurrently
+  // Run focused arXiv queries and Hugging Face Daily Papers concurrently.
   // with a 10s per-source ceiling so radar refresh finishes in ~3–8s without hitting arXiv 429.
   const arxivQueries = [...new Set([...FALLBACK_ARXIV_QUERIES.slice(0, 1), ...queries.slice(0, 1)])].slice(0, 2);
   const tasks: Array<Promise<void>> = [
@@ -1104,22 +1104,6 @@ async function collectResearch(
         rawTagged.push({ snippet: s, sourceKind: "huggingface" });
       }
     })(),
-    ...queries.slice(0, 2).map(async (query) => {
-      try {
-        const result = await withRaceTimeout(
-          executeTool(store, context, "web_search", { query, limit: 4 }),
-          8_000,
-          { content: [{ type: "text" as const, text: "" }], isError: true },
-        );
-        if (!result.isError) {
-          for (const s of parseSnippets(textOf(result))) {
-            rawTagged.push({ snippet: s, sourceKind: "web" });
-          }
-        }
-      } catch {
-        // optional when Tavily/Brave key is unconfigured
-      }
-    }),
   ];
   await Promise.allSettled(tasks);
 
@@ -1517,7 +1501,7 @@ async function defaultExperiment(context: ExperimentContext): Promise<ProposalDr
 
   let draft: ProposalDraft | undefined;
   let steps = 0;
-  const agent = new Agent({
+  const agent = new HeronAgent({
     initialState: {
       systemPrompt: EXPERIMENT_SYSTEM_PROMPT + "\n- 修改已有大文件时优先使用 repo_edit 做行级精准替换，避免整文件重写截断。",
       model,
@@ -1893,7 +1877,7 @@ export class EvolutionService {
       this.persistResearch(now, outcome);
       if (outcome.snippets.length === 0) {
         const detail = outcome.errors[0] ? `（${outcome.errors[0]}）` : "";
-        const message = `调研没有拿到可用结果：web_search 与 arxiv_search 都不可用${detail}`;
+        const message = `调研没有拿到可用结果，arXiv 和 Hugging Face 均未返回有效资料${detail}`;
         this.finishFailure(now, message, true);
         return { ok: false, error: message };
       }
@@ -2281,7 +2265,7 @@ export class EvolutionService {
         );
         let rebasedDraft: ProposalDraft | undefined;
         let steps = 0;
-        const agent = new Agent({
+        const agent = new HeronAgent({
           initialState: {
             systemPrompt: [
               "你是 Heron 框架自进化的 Git 冲突消解专家。",

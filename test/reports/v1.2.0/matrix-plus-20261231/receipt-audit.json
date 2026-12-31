@@ -1,0 +1,86 @@
+{
+  "control": {
+    "source": "de0933ac43a520042ccd6bb65b5ac662fad873dd6a08a33df498baf34ab7ce60",
+    "records": 830,
+    "turns": 2385,
+    "eligibleBudget": 1,
+    "eligibleReimbursement": 0,
+    "hubTurns": 23,
+    "alerts": []
+  },
+  "trial": {
+    "source": "703fbf58aa1747366d811d9cd3deaa1963d0f8bd2269b220632b3171fe9cd641",
+    "records": 295,
+    "turns": 764,
+    "eligibleBudget": 1,
+    "eligibleReimbursement": 1,
+    "hubTurns": 7,
+    "alerts": []
+  },
+  "candidate": {
+    "source": "6e8c10f9bccd75962e39e9a1997c3a970e92a3edc9a580730ce9381913ca7a19",
+    "records": 165,
+    "turns": 536,
+    "eligibleBudget": 0,
+    "eligibleReimbursement": 1,
+    "hubTurns": 6,
+    "alerts": []
+  },
+  "verified": {
+    "source": "3128b17f5739256de3ee85a8e3ae5bf3c9d75f5e6147e4bb0335faf59d3ad7b2",
+    "records": 815,
+    "turns": 2338,
+    "eligibleBudget": 1,
+    "eligibleReimbursement": 0,
+    "hubTurns": 23,
+    "alerts": []
+  },
+  "refined": {
+    "source": "673963d0313514dba7f83468237bdf44d079c48bff9a390a01730e55ff65a213",
+    "records": 712,
+    "turns": 1956,
+    "eligibleBudget": 1,
+    "eligibleReimbursement": 0,
+    "hubTurns": 22,
+    "alerts": [
+      {
+        "id": "p-alipay-4",
+        "turn": 2,
+        "types": [
+          "monthlyBudget"
+        ]
+      }
+    ]
+  },
+  "production": {
+    "source": "066df28b0d579d03cb35fb59bb8020d67565a24bdf73e4b5427f396b7162c664",
+    "records": 323,
+    "turns": 730,
+    "eligibleBudget": 1,
+    "eligibleReimbursement": 1,
+    "hubTurns": 9,
+    "alerts": [
+      {
+        "id": "p-huggingface-1",
+        "turn": 1,
+        "types": [
+          "catalogMetrics"
+        ]
+      },
+      {
+        "id": "p-alipay-4",
+        "turn": 2,
+        "types": [
+          "monthlyBudget"
+        ]
+      },
+      {
+        "id": "p-alipay-5",
+        "turn": 5,
+        "types": [
+          "reimbursement"
+        ]
+      }
+    ]
+  }
+}

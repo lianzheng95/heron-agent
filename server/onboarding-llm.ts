@@ -7,7 +7,7 @@
  * to keep, and returns nothing when no model is available so the caller can fall
  * back to a short script.
  */
-import { Agent } from "@earendil-works/pi-agent-core";
+import { HeronAgent } from "./harness.js";
 import { extractAssistantText, getModels, resolveModel } from "./pi.js";
 import { hasProviderEnv } from "./providers.js";
 import type { Store } from "./store.js";
@@ -57,7 +57,7 @@ export async function askOnboardingModel(
     const model = resolveModel(models, settings.provider, settings.model);
     if (!hasProviderEnv(settings.provider) && !store.apiKeyFor(settings.provider)) return undefined;
 
-    const agent = new Agent({
+    const agent = new HeronAgent({
       initialState: {
         systemPrompt: SYSTEM,
         model,
@@ -88,10 +88,20 @@ export async function askOnboardingModel(
       `他刚才的回答：${input.lastAnswer}`,
     ].join("\n");
 
-    await Promise.race([
-      agent.prompt(prompt),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("onboarding model timeout")), 20_000)),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        agent.prompt(prompt),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            agent.abort();
+            reject(new Error("onboarding model timeout"));
+          }, 20_000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
     const parsed = parseTurn(text);
     return parsed;

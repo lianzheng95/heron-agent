@@ -2,6 +2,7 @@ import { createProvider } from "@earendil-works/pi-ai";
 import { stream, streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ApiKeyAuth, Model, MutableModels } from "@earendil-works/pi-ai";
 import type { CustomProviderConfig } from "./types.js";
+import { metered, testLedger } from "./test-spend.js";
 
 export interface ProviderInfo {
   id: string;
@@ -319,6 +320,8 @@ export function configureRuntimeModels(
       }),
     );
   }
+  const ledger=testLedger();
+  const stage=process.env.HERON_TEST_CNY_STAGE ?? "main";
   models.setProvider(
     createProvider({
       id: "deepseek",
@@ -326,7 +329,7 @@ export function configureRuntimeModels(
       baseUrl: "https://api.deepseek.com",
       auth: { apiKey: buildApiKeyAuth("DeepSeek API key", "DEEPSEEK_API_KEY", keys.deepseek) },
       models: deepseekAll,
-      api: { stream, streamSimple },
+      api: ledger ? {stream:metered(stream,ledger,stage),streamSimple:metered(streamSimple,ledger,stage)} : { stream, streamSimple },
     }),
   );
 

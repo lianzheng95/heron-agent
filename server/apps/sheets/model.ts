@@ -319,6 +319,7 @@ export type ConditionalRuleType =
 
 /** 数值/长度比较运算符（与 Excel 的条件格式原文一致）。 */
 export type ComparisonOperator = "greaterThan" | "lessThan" | "equal" | "between" | "notBetween";
+export type ConditionalOperator = ComparisonOperator | "notEqual" | "lessThanOrEqual" | "greaterThanOrEqual";
 
 /** 数据条/色阶/图标集的阈值类型：自动、最小、最大、固定数值、百分比（0-100）、百分位。 */
 export type CFThresholdType = "auto" | "min" | "max" | "number" | "percent" | "percentile";
@@ -355,7 +356,7 @@ export type CFDataBarStyle = "gradient" | "solid";
  */
 export interface ConditionalFormatRule {
   type: ConditionalRuleType;
-  operator?: ComparisonOperator;
+  operator?: ConditionalOperator;
   value1?: number | string;
   value2?: number | string;
   text?: string;
@@ -1602,6 +1603,18 @@ export function isComparisonOperator(value: unknown): value is ComparisonOperato
   return typeof value === "string" && (COMPARISON_OPERATORS as readonly string[]).includes(value);
 }
 
+// Normalize only conditional formatting. Data validation has a separate
+// input contract and must not acquire new operators implicitly.
+function conditionalOperator(value: unknown): ConditionalOperator | undefined {
+  if (isComparisonOperator(value)) return value;
+  switch (value) {
+    case "!=": case "<>": case "≠": case "notEqual": return "notEqual";
+    case "<=": case "≤": case "lessThanOrEqual": return "lessThanOrEqual";
+    case ">=": case "≥": case "greaterThanOrEqual": return "greaterThanOrEqual";
+    default: return undefined;
+  }
+}
+
 export function isConditionalRuleType(value: unknown): value is ConditionalRuleType {
   return typeof value === "string" && (CONDITIONAL_RULE_TYPES as readonly string[]).includes(value);
 }
@@ -1723,15 +1736,16 @@ export function normalizeConditionalRule(raw: unknown): ConditionalFormatRule | 
 
   if (type === "cellIs") {
     if (!style) return undefined;
-    if (!isComparisonOperator(record.operator)) return undefined;
+    const operator = conditionalOperator(record.operator);
+    if (!operator) return undefined;
     const value1 = normalizeRuleValue(record.value1);
     if (value1 === undefined) return undefined;
-    const needsSecond = record.operator === "between" || record.operator === "notBetween";
+    const needsSecond = operator === "between" || operator === "notBetween";
     const value2 = needsSecond ? normalizeRuleValue(record.value2) : undefined;
     if (needsSecond && value2 === undefined) return undefined;
     return {
       type,
-      operator: record.operator,
+      operator,
       value1,
       ...(value2 !== undefined ? { value2 } : {}),
       style,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { safeFetchText, stripHtml } from "../../net.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginToolContext } from "../types.js";
+import {calendarPage} from "../calendar-window.js";
 
 export interface CalendarEvent {
   uid: string;
@@ -136,11 +137,17 @@ export async function fetchCalendarItems(config: { url?: string; maxItems?: numb
   }));
 }
 
+function beijing(at: number) {
+  return new Date(at + 8 * 3600000).toISOString().replace("T"," ").slice(0,16);
+}
 function formatEvent(event: CalendarEvent): string {
   const start = event.start ? event.start.replace("T", " ").replace(/\.\d+Z$/, "Z") : "时间未知";
-  const end = event.end ? ` → ${event.end.slice(11, 16)}` : "";
+  const end = event.end ? ` → ${event.end.replace("T", " ").replace(/\.\d+Z$/, "Z")}` : "";
+  const from=Date.parse(event.start??""),to=Date.parse(event.end??"");
+  const local=Number.isFinite(from)?"  北京时间 "+beijing(from)+(Number.isFinite(to)?" 至 "+beijing(to)+"（结束边界）":""):"";
   return [
     `- ${start}${end} ${event.title}${event.location ? ` @ ${event.location}` : ""}`,
+    local,
     event.description ? `  ${event.description.slice(0, 300)}` : "",
     event.url ? `  ${event.url}` : "",
   ]
@@ -152,7 +159,11 @@ function formatEvent(event: CalendarEvent): string {
  * Resolve the ICS URL for tool calls: prefer the plugin-level `icsUrl`, then
  * fall back to the first configured `calendar` source (matching wechat/alipay).
  */
-export function resolveCalendarUrl(context: Pick<PluginToolContext, "config" | "store">): string {
+export function resolveCalendarUrl(context: Pick<PluginToolContext, "config" | "store" | "monitorCalendarId">): string {
+  if(context.monitorCalendarId!==undefined){
+    const source=context.store.getSource(context.monitorCalendarId);
+    return source?.type==="calendar"&&typeof source.config.url==="string"?source.config.url.trim():"";
+  }
   const url = typeof context.config.icsUrl === "string" ? context.config.icsUrl.trim() : "";
   if (url) return url;
   const fromSource = typeof context.config.sourceUrl === "string" ? context.config.sourceUrl.trim() : "";
@@ -165,11 +176,83 @@ export function resolveCalendarUrl(context: Pick<PluginToolContext, "config" | "
   return "";
 }
 
-async function fetchEvents(context: Pick<PluginToolContext, "config" | "store">): Promise<CalendarEvent[]> {
+// Only attest a name actually supplied by the calendar AND the user.
+// An event title, duplicate header, URL or private account ID is not a name.
+export function matchingCalendarName(text:string,match?:PluginToolContext["calendarNameMatch"]){
+  if(!match)return "";
+  const lines=text.replace(/\r?\n[ \t]/g,"").split(/\r?\n/);
+  let depth=0,closed=false;
+  const names:string[]=[];
+  for(const line of lines){
+    if(/^BEGIN:/i.test(line)){
+      if(!depth&&(closed||!/^BEGIN:VCALENDAR$/i.test(line)))return "";
+      depth++;
+    }else if(/^END:/i.test(line)){
+      if(--depth<0)return "";
+      if(!depth){if(!/^END:VCALENDAR$/i.test(line))return "";closed=true;}
+    }else if(depth===1&&/^X-WR-CALNAME:/i.test(line)){
+      names.push(line.slice(line.indexOf(":")+1).trim().normalize("NFC"));
+    }
+  }
+  const name=names[0];
+  return closed&&!depth&&names.length===1&&/^[\p{Script=Han}a-zA-Z0-9 ._-]{1,60}$/u.test(name)&&
+    !/(?:token|password|secret|private-|[\da-f]{24,})/i.test(name)&&match(name)
+    ?"当前订阅日历名称（来自日历头）"+name+"。\n":"";
+}
+
+async function fetchEvents(context: Pick<PluginToolContext, "config" | "store"|"calendarNameMatch">) {
   const target = resolveCalendarUrl(context);
   if (!target) throw new Error("还没有配置日历：在插件设置里填入一个 ICS 订阅地址（icsUrl），或添加一个日历来源。");
   const { text } = await safeFetchText(target);
-  return parseIcsEvents(text, { maxItems: 500 });
+  return {events:parseIcsEvents(text, { maxItems: 500 }),label:matchingCalendarName(text,context.calendarNameMatch)+"来源：已配置的 ICS 订阅。Z 表示 UTC，全天事件结束边界不含当日。\n"};
+}
+
+// The bounded calendar reader accepts UTC and China-local ICS times.
+// Refuse unsupported zones and recurrence expansion rather than silently
+// interpreting them using the server's current operating-system timezone.
+export function parseWindowIcs(text:string){
+  const events:CalendarEvent[]=[],ids=new Set<string>();
+  let partial=false;
+  const raw=text.replace(/\r?\n[ \t]/g,"").replace(/\r/g,"");
+  if(!/^BEGIN:VCALENDAR$/m.test(raw)||!/^END:VCALENDAR$/m.test(raw))throw Error("invalid calendar");
+  const blocks=raw.matchAll(/^BEGIN:VEVENT\n([\s\S]*?)^END:VEVENT$/gm);
+  let count=0;
+  for(const [,block] of blocks){
+    if(++count>500){partial=true;break;}
+    if(/^STATUS:CANCELLED$/im.test(block))continue;
+    if(/^(?:RRULE|EXDATE|RECURRENCE-ID|RDATE|DURATION)[:;]/im.test(block))partial=true;
+    let invalid=false;
+    const normalized=block.replace(/^(DTSTART|DTEND)([^:\n]*):([^\n]+)$/gm,(_,key,params,value)=>{
+      if(!/^(?:;(?:TZID="?(?:Asia\/Shanghai|Asia\/Chongqing|China Standard Time)"?|VALUE=DATE(?:-TIME)?))*$/i.test(params))
+        invalid=true;
+      const m=/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)(Z)?)?$/.exec(value);
+      if(!m){invalid=true;return "";}
+      const [,year,month,date,h="00",minute="00",s="00",utc]=m;
+      const iso=year+"-"+month+"-"+date+"T"+h+":"+minute+":"+s;
+      const instant=Date.parse(iso+"Z");
+      if(!Number.isFinite(instant)||new Date(instant).toISOString().slice(0,19)!==iso){invalid=true;return "";}
+      return key+":"+new Date(instant-(utc?0:8*3_600_000)).toISOString().replace(/[-:]/g,"").replace(".000Z","Z");
+    });
+    if(invalid||!/^DTSTART:/m.test(normalized)){partial=true;continue;}
+    const [event]=parseIcsEvents("BEGIN:VEVENT\n"+normalized+"END:VEVENT");
+    if(!event?.start){partial=true;continue;}
+    if(ids.has(event.uid))partial=true;
+    ids.add(event.uid);
+    if(!event.end&&/^DTSTART[^:\n]*:\d{8}$/m.test(block))
+      event.end=new Date(Date.parse(event.start)+86_400_000).toISOString();
+    events.push(event);
+  }
+  if(count!==(raw.match(/^BEGIN:VEVENT$/gm)??[]).length)partial=true;
+  const title=/^X-WR-CALNAME:([^\n]+)$/im.exec(raw.split("BEGIN:VEVENT",1)[0])?.[1]?.trim();
+  const holidayTitle=title&&/^[\p{Script=Han}a-zA-Z0-9 ._-]{1,50}$/u.test(title)&&/节假日|假期/.test(title)?title:undefined;
+  return {events,partial,...(holidayTitle?{holidayTitle}:{})};
+}
+
+function boundedEvents(context:PluginToolContext,args:Record<string,unknown>,search:boolean){
+  const url=resolveCalendarUrl(context);
+  const configured=[context.config.icsUrl,context.config.sourceUrl].some(s=>typeof s==="string"&&!!s.trim());
+  const unique=configured||new Set(context.store.listSources().filter(s=>s.type==="calendar").map(s=>s.config.url).filter(Boolean)).size===1;
+  return calendarPage(context.calendarWindow!,unique?url:"",async()=>parseWindowIcs((await safeFetchText(url)).text),args,search);
 }
 
 export const calendarPlugin: PluginManifest = {
@@ -205,6 +288,7 @@ export const calendarPlugin: PluginManifest = {
   tools: [
     {
       name: "calendar_upcoming",
+      keywords: "日程 日历 行程安排 agenda",
       label: "查看接下来日程",
       description:
         "List upcoming calendar events from the configured ICS feed (next N days). Use it when the user asks what is on their schedule, what is coming up, or whether they are free.",
@@ -218,7 +302,8 @@ export const calendarPlugin: PluginManifest = {
         additionalProperties: false,
       },
       async execute(context, args) {
-        const events = await fetchEvents(context);
+        if(context.calendarWindow)return boundedEvents(context,args,false);
+        const {events,label} = await fetchEvents(context);
         const days = Math.max(1, Math.min(90, Number(args.days) || 7));
         const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
         const now = Date.now();
@@ -237,9 +322,9 @@ export const calendarPlugin: PluginManifest = {
           content: [
             {
               type: "text",
-              text: upcoming.length
+              text: label+(upcoming.length
                 ? `接下来 ${days} 天有 ${upcoming.length} 项安排：\n${upcoming.map(formatEvent).join("\n")}`
-                : `接下来 ${days} 天没有已排的日程。`,
+                : `接下来 ${days} 天没有已排的日程。`),
             },
           ],
         };
@@ -247,6 +332,7 @@ export const calendarPlugin: PluginManifest = {
     },
     {
       name: "calendar_search",
+      keywords: "ics 日历 搜日程 日历搜索 节假日",
       label: "搜索日历",
       description:
         "Search calendar events by keyword (title/description/location) within a date range. Use it when the user asks about a specific meeting or person.",
@@ -262,9 +348,10 @@ export const calendarPlugin: PluginManifest = {
         additionalProperties: false,
       },
       async execute(context, args) {
+        if(context.calendarWindow)return boundedEvents(context,args,true);
         const query = String(args.query ?? "").trim().toLowerCase();
         if (!query) return { content: [{ type: "text", text: "缺少 query" }], isError: true };
-        const events = await fetchEvents(context);
+        const {events,label} = await fetchEvents(context);
         const days = Math.max(1, Math.min(365, Number(args.days) || 30));
         const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
         const now = Date.now();
@@ -285,9 +372,9 @@ export const calendarPlugin: PluginManifest = {
           content: [
             {
               type: "text",
-              text: matches.length
+              text: label+"查询窗口按开始时间取前后各 "+days+" 天，北京时间 "+beijing(now-days*86400000)+" 至 "+beijing(now+days*86400000)+"。如只问未来，排除已过去的日程。\n"+(matches.length
                 ? `找到 ${matches.length} 项相关日程：\n${matches.map(formatEvent).join("\n")}`
-                : `最近 ${days} 天没有找到包含「${query}」的日程。`,
+                : `前后各 ${days} 天没有找到包含「${query}」的日程。`),
             },
           ],
         };

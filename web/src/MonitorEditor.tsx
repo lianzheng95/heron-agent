@@ -3,7 +3,6 @@ import type { Monitor, MonitorOutput, Source, VolumePolicy } from "./types";
 
 const TOOLS: Array<{ id: string; label: string; hint: string }> = [
   { id: "web_fetch", label: "打开网页", hint: "读取原文页面补充细节" },
-  { id: "citations_lookup", label: "查引用数", hint: "通过 Semantic Scholar 查论文引用" },
   { id: "github_search_code", label: "搜 GitHub 代码", hint: "找论文对应的开源项目（需配置 token）" },
   { id: "github_repo_releases", label: "查 GitHub 版本", hint: "查看仓库最新 Releases 与更新日志" },
   { id: "github_repo_issues", label: "查 GitHub Issues / PR", hint: "检索仓库的 Issues 或 Pull Requests" },
@@ -14,59 +13,23 @@ const TOOLS: Array<{ id: string; label: string; hint: string }> = [
   { id: "notes_recent", label: "最近更新笔记", hint: "查看本地 Obsidian 知识库最近修改的笔记" },
   { id: "notes_search", label: "搜索本地笔记", hint: "按关键词、标签或双链检索本地 Markdown 笔记" },
   { id: "notes_read", label: "阅读本地笔记", hint: "读取知识库中指定路径或双链对应的笔记正文" },
-  { id: "youtube_channel_videos", label: "查 YouTube 视频", hint: "查看 YouTube 频道或播放列表最新视频" },
-  { id: "reddit_subreddit", label: "查 Reddit 社区", hint: "浏览指定 Subreddit 热门/最新帖子" },
-  { id: "reddit_search", label: "搜 Reddit 讨论", hint: "按关键词检索 Reddit 全站或社区讨论" },
-  { id: "notion_search", label: "搜索 Notion", hint: "检索已授权的 Notion 页面与数据库" },
-  { id: "notion_read_page", label: "阅读 Notion 页面", hint: "读取 Notion 页面属性与正文内容" },
-  { id: "notion_query_database", label: "查 Notion 数据库", hint: "查询 Notion 数据库记录与字段" },
   { id: "mail_recent", label: "查最近邮件归档", hint: "列出本地 .eml/.mbox 归档中的最近邮件" },
   { id: "mail_search", label: "搜索本地邮件", hint: "按关键词或发件人检索本地邮件归档" },
   { id: "weather_forecast", label: "查城市天气预报", hint: "通过 Open-Meteo 查询天气、多日预报与预警" },
   { id: "v2ex_topics", label: "查 V2EX 主题", hint: "浏览 V2EX 热门、最新或指定节点讨论" },
-  { id: "todoist_tasks", label: "查 Todoist 待办", hint: "查看 Todoist 到期/逾期或指定项目任务" },
-  { id: "todoist_add_task", label: "新建 Todoist 待办", hint: "在 Todoist 中创建新任务（写入操作）" },
   { id: "fx_rates", label: "查法币汇率与换算", hint: "查询 Frankfurter 实时/历史汇率并换算金额" },
   { id: "crypto_quote", label: "查加密资产行情", hint: "查询 CoinGecko 实时币价与 24h 涨跌幅" },
   { id: "amap_route", label: "高德路线与通勤耗时", hint: "查询高德驾车、公交或步行路线及实时耗时" },
   { id: "amap_search_poi", label: "高德搜周边 POI", hint: "按关键词与城市检索高德地点与商家" },
   { id: "amap_geocode", label: "高德地理编码", hint: "地址转经纬度或经纬度逆解析地址" },
-  { id: "imap_recent", label: "查 IMAP 最新邮件", hint: "通过 IMAP 拉取网易/QQ/Gmail 等实时邮箱新邮件" },
-  { id: "imap_search", label: "搜索 IMAP 邮件", hint: "按发件人或主题关键词检索 IMAP 邮箱" },
   { id: "dingtalk_send", label: "发钉钉机器人消息", hint: "通过加签群机器人发送文本或 Markdown（对外副作用）" },
   { id: "dingtalk_todos", label: "查钉钉待办", hint: "查询钉钉未完成或全部待办任务" },
   { id: "dingtalk_create_todo", label: "新建钉钉待办", hint: "在钉钉创建一条新的待办事项（写入操作）" },
   { id: "wecom_send_message", label: "发企业微信应用消息", hint: "通过企业微信自建应用向成员发送消息（对外副作用）" },
-  { id: "wecom_schedules", label: "查企业微信日程", hint: "读取企业微信指定日历下的近期日程" },
   { id: "wecom_robot_send", label: "发企业微信群机器人", hint: "通过企业微信群机器人 Webhook 发送消息（对外副作用）" },
-  { id: "telegram_updates", label: "拉取 Telegram 消息", hint: "获取 Telegram Bot 收到的最新私聊/群组/频道消息" },
-  { id: "telegram_send_message", label: "发 Telegram 消息", hint: "向指定 Telegram 会话或频道发送消息（对外副作用）" },
-  { id: "slack_history", label: "读 Slack 频道消息", hint: "拉取指定 Slack 频道最近消息历史" },
-  { id: "slack_search", label: "搜索 Slack 消息", hint: "按关键词检索 Slack 工作区消息" },
-  { id: "slack_post_message", label: "发 Slack 消息", hint: "向指定 Slack 频道或线程发送消息（对外副作用）" },
-  { id: "ticktick_tasks", label: "查滴答清单任务", hint: "查看滴答清单/TickTick 到期、逾期或项目待办" },
-  { id: "ticktick_add_task", label: "新建滴答清单任务", hint: "在滴答清单中创建新任务（写入操作）" },
-  { id: "yuque_search", label: "搜索语雀文档", hint: "按关键词搜索语雀文档与知识库内容" },
-  { id: "yuque_read_doc", label: "阅读语雀文档", hint: "读取指定语雀知识库文档的 Markdown 正文" },
-  { id: "yuque_repo_docs", label: "列语雀知识库文档", hint: "列出指定语雀知识库最近更新的文档" },
-  { id: "linear_issues", label: "查 Linear Issues", hint: "查看指派给自己或团队的 Linear Issue" },
-  { id: "linear_create_issue", label: "新建 Linear Issue", hint: "在指定 Linear 团队中新建 Issue（写入操作）" },
-  { id: "raindrop_bookmarks", label: "查 Raindrop 书签", hint: "检索或浏览 Raindrop.io 收藏的网页书签" },
-  { id: "raindrop_add_bookmark", label: "收藏到 Raindrop", hint: "把网页链接和标签保存到 Raindrop.io（写入操作）" },
-  { id: "readwise_highlights", label: "查 Readwise 划线", hint: "查看或检索 Readwise 阅读高亮与笔记" },
-  { id: "readwise_reader_list", label: "查 Readwise Reader", hint: "查看 Reader 收件箱或稍后阅读文章列表" },
-  { id: "caldav_events", label: "查 CalDAV 日程", hint: "通过 CalDAV 协议查询 iCloud/Nextcloud 近期日程" },
-  { id: "caldav_create_event", label: "新建 CalDAV 日程", hint: "通过 CalDAV 向日历写入新日程（写入操作）" },
   { id: "package_info", label: "查开源包最新版本", hint: "查询 npm 或 PyPI 开源包的最新版本号与信息" },
   { id: "package_vulns", label: "查开源包安全漏洞", hint: "通过 OSV.dev 检索 npm/PyPI 包的已知 CVE/GHSA 漏洞" },
   { id: "uptime_check", label: "检测站点与 SSL 证书", hint: "即时探测公开网页存活状态、响应延迟与 HTTPS 证书剩余天数" },
-  { id: "gitlab_merge_requests", label: "查 GitLab MR", hint: "查看 GitLab 项目的合并请求状态" },
-  { id: "gitlab_issues", label: "查 GitLab Issues", hint: "查看 GitLab 项目的 Issue 列表" },
-  { id: "gitlab_pipelines", label: "查 GitLab 流水线", hint: "查看 GitLab CI/CD Pipeline 执行状态" },
-  { id: "sentry_issues", label: "查 Sentry 异常", hint: "查询 Sentry 项目未解决的线上报错与事件数" },
-  { id: "sentry_issue_detail", label: "查 Sentry 异常详情", hint: "读取单条 Sentry Issue 详情与最近事件信息" },
-  { id: "jira_search", label: "搜索 Jira 工单", hint: "按 JQL 或关键词搜索 Jira Issues" },
-  { id: "jira_issue", label: "查 Jira 工单详情", hint: "读取指定 Key 的 Jira 工单字段与正文" },
   { id: "podcast_search", label: "搜索播客节目", hint: "通过 Apple Podcasts API 搜索播客及 RSS 订阅地址" },
   { id: "podcast_episodes", label: "查播客最新单集", hint: "解析播客 RSS Feed 获取最新单集与 Shownotes" },
   { id: "openreview_papers", label: "查 OpenReview 论文", hint: "检索 ICLR/NeurIPS/ICML 等顶会 OpenReview 论文" },
@@ -77,10 +40,8 @@ const TOOLS: Array<{ id: string; label: string; hint: string }> = [
   { id: "health_metrics", label: "查 Apple 健康指标", hint: "按指标类型查询每日步数、睡眠、静息心率或体重" },
   { id: "steam_app_details", label: "查 Steam 游戏价格折扣", hint: "查询 Steam 商店游戏当前售价与折扣比例" },
   { id: "steam_news", label: "查 Steam 游戏更新公告", hint: "获取 Steam 游戏最新官方补丁与活动公告" },
-  { id: "steam_recent_games", label: "查 Steam 近期游玩", hint: "查询最近两周 Steam 游玩记录与时长（需配置 Key）" },
   { id: "webpage_snapshot", label: "抓网页正文与指纹", hint: "抓取公开网页纯净正文并计算 SHA-256 变更指纹" },
   { id: "arxiv_search", label: "搜 arXiv", hint: "按主题补查最新论文，不需要新建来源" },
-  { id: "web_search", label: "上网搜索", hint: "需要 Tavily 或 Brave 的 key" },
   { id: "read_file", label: "读本地文件", hint: "读取允许目录里的 md / txt / csv" },
   { id: "list_files", label: "列出本地目录", hint: "先看允许目录里有什么" },
   { id: "remember", label: "记入画像", hint: "把稳定的事实写进长期记忆" },
@@ -102,8 +63,8 @@ const TOOLS: Array<{ id: string; label: string; hint: string }> = [
 type Preset = "continuous" | "every" | "custom";
 
 const PRESETS: Record<Exclude<Preset, "custom">, VolumePolicy> = {
-  continuous: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 50 },
-  every: { mode: "immediate", minIntervalMinutes: 5, topK: 50, maxTasksPerDay: 50 },
+  continuous: { mode: "continuous", minIntervalMinutes: 60, topK: 5, maxTasksPerDay: 0 },
+  every: { mode: "immediate", minIntervalMinutes: 5, topK: 50, maxTasksPerDay: 0 },
 };
 
 function detectPreset(volume: VolumePolicy): Preset {
@@ -184,7 +145,7 @@ export function MonitorEditor({
       mode: policy.mode,
       minIntervalMinutes: clampInt(policy.minIntervalMinutes, PRESETS.continuous.minIntervalMinutes, 1, 10_080),
       topK: clampInt(policy.topK, PRESETS.continuous.topK, 1, 50),
-      maxTasksPerDay: clampInt(policy.maxTasksPerDay, PRESETS.continuous.maxTasksPerDay, 1, 200),
+      maxTasksPerDay: clampInt(policy.maxTasksPerDay, PRESETS.continuous.maxTasksPerDay, 0, 200),
     });
     const volume =
       preset === "custom"
@@ -193,10 +154,9 @@ export function MonitorEditor({
           ? sanitize({
               ...PRESETS.continuous,
               topK: custom.mode === "continuous" ? custom.topK : PRESETS.continuous.topK,
-              maxTasksPerDay:
-                custom.mode === "continuous" ? custom.maxTasksPerDay : PRESETS.continuous.maxTasksPerDay,
+              maxTasksPerDay: custom.maxTasksPerDay,
             })
-          : PRESETS.every;
+          : sanitize({ ...PRESETS.every, maxTasksPerDay: custom.maxTasksPerDay });
     const trimmedMax = maxChars.trim();
     const maxSummaryChars = trimmedMax ? Math.round(Number(trimmedMax)) : null;
     if (trimmedMax && (!Number.isFinite(maxSummaryChars!) || maxSummaryChars! < 1 || maxSummaryChars! > 4_000)) {
@@ -297,6 +257,7 @@ export function MonitorEditor({
                     setCustom((current) => ({
                       ...(current.mode === "continuous" ? current : PRESETS.continuous),
                       topK: Number(event.target.value),
+                      maxTasksPerDay: current.maxTasksPerDay,
                     }))
                   }
                 />
@@ -305,9 +266,10 @@ export function MonitorEditor({
                 每天上限
                 <input
                   type="number"
-                  min={1}
+                  placeholder="不限"
+                  min={0}
                   max={200}
-                  value={custom.mode === "continuous" ? custom.maxTasksPerDay : 50}
+                  value={custom.maxTasksPerDay || ""}
                   onChange={(event) =>
                     setCustom((current) => ({
                       ...(current.mode === "continuous" ? current : PRESETS.continuous),
@@ -317,6 +279,10 @@ export function MonitorEditor({
                 />
               </label>
             </div>
+          )}
+          {preset === "every" && (
+            <label>每天上限 <input type="number" min={0} max={200} placeholder="不限" value={custom.maxTasksPerDay || ""}
+              onChange={event => setCustom({ ...custom, maxTasksPerDay: Number(event.target.value) })} /></label>
           )}
           {preset === "custom" && (
             <div className="editor-inline">
@@ -340,11 +306,11 @@ export function MonitorEditor({
               </label>
               <label>
                 每天上限
-                <input type="number" min={1} value={custom.maxTasksPerDay} onChange={(event) => setCustom({ ...custom, maxTasksPerDay: Number(event.target.value) })} />
+                <input type="number" min={0} max={200} placeholder="不限" value={custom.maxTasksPerDay || ""} onChange={(event) => setCustom({ ...custom, maxTasksPerDay: Number(event.target.value) })} />
               </label>
             </div>
           )}
-          <small>每条结果约 $0.003。每次条数就是一次连续分析最多花多少钱，随时可以改。</small>
+          <small>每条结果约 $0.003。每天上限留空或填 0 表示不限条数。</small>
         </div>
 
         <div className="editor-field">
@@ -362,7 +328,7 @@ export function MonitorEditor({
             className="editor-tools-search"
             value={toolQuery}
             onChange={(event) => setToolQuery(event.target.value)}
-            placeholder="搜索工具（如 高德 / 汇率 / IMAP / Todoist）…"
+            placeholder="搜索工具（如 高德 / 汇率 / 邮件归档 / GitHub）…"
             aria-label="搜索可用工具"
           />
           <div className="editor-checks column editor-tools-scroll">

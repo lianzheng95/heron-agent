@@ -82,7 +82,7 @@ const SENSITIVE_READ_NAMES = new Set([
 const SENSITIVE_READ_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]);
 const SENSITIVE_READ_SEGMENTS = new Set([".ssh", ".gnupg"]);
 
-function isSensitiveReadPath(relative: string): boolean {
+export function isSensitiveReadPath(relative: string): boolean {
   const segments = relative.replace(/\\/g, "/").split("/").filter(Boolean);
   return segments.some((segment) => {
     const lower = segment.toLowerCase();
@@ -110,6 +110,14 @@ const FORBIDDEN_WRITE_EXTENSIONS = new Set([
 ]);
 
 export class FileAccessError extends Error {}
+
+// The gateway may reference a previous archive result after all normal file
+// guards have run. Never put a host path in the message or serialized error.
+export class UnsupportedMailFile extends FileAccessError {
+  #target:string;
+  constructor(message:string,target:string){super(message);this.#target=target;}
+  get target(){return this.#target;}
+}
 
 function safeRealpath(targetPath: string): string {
   try {
@@ -163,7 +171,7 @@ function isInsideRealRoot(realRoot: string, realTarget: string): boolean {
   return realTarget === realRoot || realTarget.startsWith(rootWithSep);
 }
 
-function stripRedundantRootPrefix(realRoot: string, rawRelative: string): string {
+export function stripRedundantRootPrefix(realRoot: string, rawRelative: string): string {
   const rootBase = path.basename(realRoot);
   if (!rootBase || rawRelative === "." || rawRelative === "./") return rawRelative;
   const norm = rawRelative.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
@@ -302,7 +310,9 @@ export function readTextFile(root: string, relative: string): { path: string; te
     }
   }
   if (!TEXT_EXTENSIONS.has(extension)) {
-    throw new FileAccessError(`只支持文本文件与文档（${[...TEXT_EXTENSIONS, ...RICH_DOC_EXTENSIONS].join(", ")}）`);
+    const message=`只支持文本文件与文档（${[...TEXT_EXTENSIONS, ...RICH_DOC_EXTENSIONS].join(", ")}）`;
+    if(extension===".eml")throw new UnsupportedMailFile(message,target);
+    throw new FileAccessError(message);
   }
   const handle = fs.openSync(target, "r");
   try {
@@ -323,17 +333,8 @@ export function readTextFile(root: string, relative: string): { path: string; te
   }
 }
 
-/**
- * Controlled workspace file writer. Strictly confined to `root` via `realpath`,
- * creating intermediate folders safely while blocking `.git`, `node_modules`,
- * `.env*`, and executable binaries.
- */
-export function writeTextFile(
-  root: string,
-  relative: string,
-  content: string,
-  mode: "overwrite" | "append" = "overwrite",
-): { path: string; bytes: number; mode: "overwrite" | "append" } {
+// Shared validation only. Callers must also check the real path at write time.
+export function planTextWrite(root: string, relative: string, content: string) {
   const raw = String(relative ?? "").trim();
   if (!raw) throw new FileAccessError("缺少文件路径");
   if (path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) throw new FileAccessError("只接受工作区内的相对路径");
@@ -386,6 +387,18 @@ export function writeTextFile(
     }
   }
 
+  return { realRoot, segments, text, byteLength };
+}
+
+/** Controlled workspace file writer. Strictly confined to the real root. */
+export function writeTextFile(
+  root: string,
+  relative: string,
+  content: string,
+  mode: "overwrite" | "append" = "overwrite",
+  firstDraft?:string,
+): { path: string; bytes: number; mode: "overwrite" | "append"; created:boolean } {
+  const {realRoot, segments, text, byteLength} = planTextWrite(root, relative, content);
   // Walk and create parent directories step-by-step while verifying no symlink escapes realRoot.
   let cursor = realRoot;
   for (const dirSeg of segments.slice(0, -1)) {
@@ -403,7 +416,13 @@ export function writeTextFile(
   }
 
   const target = resolveInsideRoot(realRoot, segments.join("/"), false);
-  if (mode === "append" && fs.existsSync(target)) {
+  // An exclusive first write proves creation without reading the old contents.
+  // If another writer wins the race, do not replace their file.
+  const created=!fs.existsSync(target);
+  if (created) {
+    const initial=mode==="overwrite"&&firstDraft!==undefined?planTextWrite(root,relative,firstDraft).text:text;
+    fs.writeFileSync(target,initial,{encoding:"utf8",flag:"wx"});
+  } else if (mode === "append") {
     const currentSize = fs.statSync(target).size;
     if (currentSize + byteLength > WRITE_MAX_BYTES) {
       throw new FileAccessError(`追加后文件将超过 ${Math.round(WRITE_MAX_BYTES / 1024)} KB 上限`);
@@ -418,5 +437,6 @@ export function writeTextFile(
     path: path.relative(realRoot, target).split(path.sep).join("/"),
     bytes: finalStat.size,
     mode,
+    created,
   };
 }

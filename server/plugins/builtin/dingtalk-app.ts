@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import {todoSample,todoKey} from "../../bound-observation.js";
 import { assertPublicUrl } from "../../net.js";
+import {responseCode,responseRows} from "../response-check.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
 import {
@@ -37,7 +39,9 @@ export interface DingtalkTodo {
   description: string;
   isDone: boolean;
   priority: number;
+  priorityKnown?:boolean;
   dueTimeMs?: number;
+  assignees?: string[];
   modifiedTimeMs?: number;
   createdTimeMs?: number;
   url: string;
@@ -217,7 +221,9 @@ export function normalizeDingtalkTodos(
       description,
       isDone,
       priority,
+      ...(finiteNum(item.priority)===undefined?{priorityKnown:false}:{}),
       dueTimeMs: parseTimestampMs(item.dueTime),
+      assignees: Array.isArray(item.executorIds)?item.executorIds.map(x=>str(x)).filter(Boolean):undefined,
       modifiedTimeMs: parseTimestampMs(item.modifiedTime),
       createdTimeMs: parseTimestampMs(item.createdTime),
       url,
@@ -237,6 +243,8 @@ export function normalizeDingtalkTodos(
 
 export async function fetchDingtalkTodos(
   params: {
+    withAssignees?:boolean;
+    onCoverage?:(complete:boolean)=>void;
     unionId?: string;
     onlyUndone?: boolean;
     minPriority?: number;
@@ -279,12 +287,33 @@ export async function fetchDingtalkTodos(
     throw new PluginHttpError(`钉钉待办查询失败（${str(obj.code)}）：${str(obj.message) || "未知错误"}`);
   }
 
-  return normalizeDingtalkTodos(raw, {
+  responseRows(raw,"钉钉待办",["todoCards","data","items"],r=>(str(r.taskId)||str(r.id))&&str(r.subject));
+  const rows=normalizeDingtalkTodos(raw, {
     onlyUndone: params.onlyUndone ?? true,
     minPriority: params.minPriority,
     query: params.query,
     limit: params.limit,
   });
+  if(params.onCoverage){
+    const cards=Array.isArray(obj?.todoCards)?obj.todoCards:undefined;
+    params.onCoverage(!!cards&&obj?.totalCount===cards.length&&cards.length<=(params.limit??15)&&
+      cards.every(c=>asRecord(c)?.isDone===false)&&!obj?.hasMore&&!obj?.nextToken);
+  }
+  // The org listing omits executors. Resolve only current, filtered IDs
+  // when the request actually needs assignment. Creator is not an assignee.
+  if(params.withAssignees)for(const row of rows){
+    if(row.assignees?.length||!/^[-A-Za-z0-9_]{1,160}$/.test(row.id))continue;
+    const data=await pluginRequestJson<unknown>(
+      `${base}/v1.0/todo/users/${encodeURIComponent(unionId)}/tasks/${encodeURIComponent(row.id)}`,
+      {method:"GET",headers:{"x-acs-dingtalk-access-token":token},providerLabel:"钉钉待办详情",
+       timeoutMs:options.timeoutMs,maxRetries:options.maxRetries,fetchImpl:options.fetchImpl,
+       sleepImpl:options.sleepImpl,skipPublicUrlCheck:options.skipPublicUrlCheck});
+    const detail=asRecord(data);
+    if(!detail||str(detail.id)!==row.id||str(detail.subject)!==row.subject||
+       (typeof detail.done==="boolean"&&detail.done!==row.isDone))throw new PluginHttpError("待办列表与详情不一致，请重新读取。");
+    if(Array.isArray(detail.executorIds))row.assignees=detail.executorIds.map(str).filter(Boolean);
+  }
+  return rows;
 }
 
 export async function createDingtalkTodo(
@@ -333,7 +362,7 @@ export async function createDingtalkTodo(
       body: JSON.stringify(body),
       providerLabel: "钉钉待办",
       timeoutMs: options.timeoutMs,
-      maxRetries: options.maxRetries ?? 0,
+      maxRetries: 0,
       fetchImpl: options.fetchImpl,
       sleepImpl: options.sleepImpl,
       skipPublicUrlCheck: options.skipPublicUrlCheck,
@@ -404,15 +433,15 @@ export async function sendDingtalkRobotMessage(
     body: JSON.stringify(payload),
     providerLabel: "钉钉群机器人",
     timeoutMs: options.timeoutMs,
-    maxRetries: options.maxRetries ?? 0,
+    maxRetries: 0,
     fetchImpl: options.fetchImpl,
     sleepImpl: options.sleepImpl,
     skipPublicUrlCheck: options.skipPublicUrlCheck,
   });
 
   const obj = asRecord(raw);
-  const errcode = finiteNum(obj?.errcode);
-  if (errcode !== undefined && errcode !== 0) {
+  const errcode = responseCode(obj?.errcode,"钉钉群机器人");
+  if (errcode !== 0) {
     throw new PluginHttpError(`钉钉群机器人发送失败（errcode=${errcode}）：${str(obj?.errmsg) || "未知错误"}`);
   }
   return { ok: true };
@@ -510,8 +539,8 @@ export async function testDingtalkAppConnection(
 }
 
 function formatTodoLine(todo: DingtalkTodo): string {
-  const due = todo.dueTimeMs ? ` · 截止 ${new Date(todo.dueTimeMs).toISOString().slice(0, 16).replace("T", " ")}` : "";
-  return `- [${todo.isDone ? "已完成" : "待办"} · ${formatDingtalkPriority(todo.priority)}] ${todo.subject}${due}\n  ${todo.url}`;
+  const due = todo.dueTimeMs ? ` · 截止 ${new Date(todo.dueTimeMs).toISOString()}` : "";
+  return `- [${todo.isDone ? "已完成" : "未完成"} · ${todo.priorityKnown===false?"优先级未返回":formatDingtalkPriority(todo.priority)}] ${todo.subject}${due} · ID ${todo.id} · 执行人 ${todo.assignees?.join("、")||"未提供"}\n  ${todo.url}`;
 }
 
 export const dingtalkAppPlugin: PluginManifest = {
@@ -658,9 +687,12 @@ export const dingtalkAppPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          let covered=false;
           const todos = await fetchDingtalkTodos(
             {
               unionId: str(args.unionId) || str(context.config.unionId) || undefined,
+              withAssignees:context.needTodoOwners,
+              onCoverage:value=>{covered=value},
               onlyUndone: args.onlyUndone === undefined ? true : Boolean(args.onlyUndone),
               query: str(args.query) || undefined,
               limit: clampInt(args.limit, 15, 1, 30),
@@ -671,8 +703,18 @@ export const dingtalkAppPlugin: PluginManifest = {
               appSecret: resolveAppSecret(context.config),
             },
           );
-          if (!todos.length) return toolOk("钉钉当前没有符合条件的待办任务。");
-          return toolOk(`钉钉待办（共 ${todos.length} 条）：\n${todos.map(formatTodoLine).join("\n")}`);
+          if(context.onObservation&&args.onlyUndone!==false&&!str(args.unionId)&&str(args.query)){
+            const sample=todoSample(str(context.config.unionId),str(args.query),todos,covered);
+            if(sample)context.onObservation(sample);
+          }
+          context.onStructuredRead?.({kind:"todos",rows:todos,query:str(args.query),undone:args.onlyUndone!==false});
+          if (!todos.length) return toolOk("钉钉当前没有符合条件的待办任务。查询限企业待办；空列表不代表个人没有待办。");
+          const aliases=new Map<string,string>();
+          const visible=todos.map(t=>({...t,assignees:t.assignees?.map(id=>{
+            if(!aliases.has(id))aliases.set(id,"执行人"+(aliases.size+1));
+            return aliases.get(id)!;
+          })}));
+          return toolOk(`钉钉企业待办（${args.onlyUndone===false?"已完成筛选 isDone=true":"仅未完成 isDone=false"}，本次返回 ${todos.length} 条，按 ID 去重，执行人编号仅限本次查询）：\n${visible.map(todo=>formatTodoLine(todo)+(context.onObservation&&!str(args.unionId)?" · 本地编号 "+todoKey(str(context.config.unionId),todo.id):"")).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }

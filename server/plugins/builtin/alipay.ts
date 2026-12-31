@@ -15,6 +15,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "../types.js";
+import {billTables,billTotals,expenseEvidence} from "../bill-evidence.js";
 
 /** Bill exports are small; 2 MB covers years of history. */
 const MAX_BILL_BYTES = 2 * 1024 * 1024;
@@ -399,7 +400,7 @@ async function readBillText(
     const buffer = Buffer.alloc(length);
     const read = length > 0 ? await handle.read(buffer, 0, length, 0) : { bytesRead: 0 };
     const bytes = buffer.subarray(0, read.bytesRead);
-    return { text: decodeAlipayText(bytes), truncated: stat.size > maxBytes, bytes: stat.size };
+    return { text: decodeAlipayText(bytes), truncated: read.bytesRead < stat.size, bytes: stat.size };
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -495,6 +496,7 @@ async function listBillFiles(rawPath: string, maxFiles: number): Promise<{ root:
 }
 
 interface ParsedBills {
+  incomplete?:boolean;
   transactions: AlipayTransaction[];
   filesRead: number;
   skippedFiles: number;
@@ -505,12 +507,16 @@ async function parseBillFiles(root: string, files: BillFile[]): Promise<ParsedBi
   const byId = new Map<string, AlipayTransaction>();
   let filesRead = 0;
   let skippedFiles = 0;
+  let incomplete = false;
   for (const file of files) {
     try {
       const safePath = await resolveAlipayInsideRoot(root, file.absolutePath);
       const read = await readBillText(safePath, MAX_BILL_BYTES);
+      if(read.truncated)incomplete=true;
       filesRead += 1;
-      for (const transaction of parseAlipayCsv(read.text)) {
+      const transactions=parseAlipayCsv(read.text);
+      if(!transactions.length)incomplete=true;
+      for (const transaction of transactions) {
         const id = alipayExternalId(transaction);
         if (!byId.has(id)) byId.set(id, transaction);
       }
@@ -520,7 +526,7 @@ async function parseBillFiles(root: string, files: BillFile[]): Promise<ParsedBi
       continue;
     }
   }
-  return { transactions: [...byId.values()], filesRead, skippedFiles };
+  return { transactions: [...byId.values()], filesRead, skippedFiles,...(incomplete?{incomplete}:{}) };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -723,6 +729,16 @@ interface GroupTotal {
   count: number;
 }
 
+// The denominator includes every expense, even when only the top groups
+// are shown. Compute half-up in fen, with no ratio for zero/unsafe totals.
+export function expenseShare(amount: number, total: number): string {
+  const part = Math.round(amount * 100);
+  const all = Math.round(total * 100);
+  if (!Number.isSafeInteger(part) || !Number.isSafeInteger(all) || all <= 0 || part < 0 || part > all) return "";
+  const bps = (BigInt(part) * 10000n + BigInt(all) / 2n) / BigInt(all);
+  return `，占当月账单支出 ${(Number(bps) / 100).toFixed(2)}%`;
+}
+
 function topGroups(
   transactions: AlipayTransaction[],
   keyOf: (transaction: AlipayTransaction) => string,
@@ -816,6 +832,7 @@ export const alipayPlugin: PluginManifest = {
   tools: [
     {
       name: "alipay_transactions",
+      keywords: "电子钱包 交易流水 消费明细 支付记录",
       label: "查询支付宝交易",
       description:
         "Query parsed Alipay bill transactions in a date range, optionally filtered by a keyword over counterparty/description/category. Use it when the user asks what they spent, who they paid, or how much a specific merchant cost.",
@@ -852,7 +869,7 @@ export const alipayPlugin: PluginManifest = {
           .sort((left, right) => right.ms - left.ms);
         if (!matches.length) {
           return toolText(
-            `在「${loaded.root}」的账单里没有找到 ${range.label}${keyword ? `包含「${keyword}」的` : "的"}交易记录。`,
+            `在「${context.expenseRows?"本轮指定目录":"已配置目录"}」的账单里没有找到 ${range.label}${keyword ? `包含「${keyword}」的` : "的"}交易记录。`,
           );
         }
         const shown = matches.slice(0, limit);
@@ -866,6 +883,7 @@ export const alipayPlugin: PluginManifest = {
     },
     {
       name: "alipay_summary",
+      keywords: "电子钱包 月度支出 消费总额 每月花销",
       label: "支付宝月度汇总",
       description:
         "Summarise one month of local Alipay bills: total spend, total income, transaction count, top spending categories and top counterparties. Use it when the user asks how much they spent this month or where their money went.",
@@ -890,17 +908,18 @@ export const alipayPlugin: PluginManifest = {
           .filter((transaction) => transaction.ms >= month.startMs && transaction.ms <= month.endMs)
           .sort((left, right) => right.ms - left.ms);
         if (!inMonth.length) {
-          return toolText(`在「${loaded.root}」的账单里没有解析到 ${month.label} 的交易记录。`);
+          return toolText(`在「${context.expenseRows?"本轮指定目录":loaded.root}」的账单里没有解析到 ${month.label} 的交易记录。`);
         }
         const expenses = inMonth.filter((transaction) => transaction.direction === "支出");
         const incomes = inMonth.filter((transaction) => transaction.direction === "收入");
         const neutral = inMonth.filter((transaction) => transaction.direction === "不计收支");
         const categories = topGroups(expenses, (transaction) => transaction.category, "未分类");
         const counterparties = topGroups(expenses, (transaction) => transaction.counterparty, "对方未知");
+        const totalSpent = sumAmount(expenses);
         const lines: string[] = [
-          `${month.label}支付宝账单汇总（账单目录：${loaded.root}）：`,
+          `${month.label}支付宝账单汇总（账单目录：${context.expenseRows?"本轮指定目录":loaded.root}）：`,
           `- 交易记录：${inMonth.length} 笔，来自 ${loaded.parsed.filesRead} 个账单文件`,
-          `- 支出：¥${sumAmount(expenses).toFixed(2)}（${expenses.length} 笔）`,
+          `- 支出：¥${totalSpent.toFixed(2)}（${expenses.length} 笔）`,
           `- 收入：¥${sumAmount(incomes).toFixed(2)}（${incomes.length} 笔）`,
         ];
         if (neutral.length) {
@@ -909,7 +928,7 @@ export const alipayPlugin: PluginManifest = {
         if (categories.length) {
           lines.push("支出最多的分类：");
           for (const item of categories) {
-            lines.push(`  - ${item.name}：¥${item.total.toFixed(2)}（${item.count} 笔）`);
+            lines.push(`  - ${item.name}：¥${item.total.toFixed(2)}（${item.count} 笔）${expenseShare(item.total, totalSpent)}`);
           }
         }
         if (counterparties.length) {
@@ -918,6 +937,12 @@ export const alipayPlugin: PluginManifest = {
             lines.push(`  - ${item.name}：¥${item.total.toFixed(2)}（${item.count} 笔）`);
           }
         }
+        const period=formatLocalDate(new Date(month.startMs)).slice(0,7);
+        if(context.onBillTotals){
+          const totals=billTotals(context.expenseRows,period,inMonth,loaded.parsed,MAX_BILL_FILES);
+          if(totals)context.onBillTotals(totals,billTables(context.expenseRows,expenses,categories,counterparties));
+        }
+        lines.push(...expenseEvidence(context.expenseRows,period,expenses));
         return toolText(lines.join("\n"));
       },
     },

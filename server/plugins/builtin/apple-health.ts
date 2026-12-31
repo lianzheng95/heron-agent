@@ -6,10 +6,13 @@
  * and evaluates health threshold alerts with strict realpath containment.
  */
 import fs from "node:fs";
+import {randomUUID} from "node:crypto";
 import path from "node:path";
 import readline from "node:readline";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
+import type {HealthRequest} from "../health-request.js";
+import {calendarDate} from "../health-request.js";
 import {
   clampInt,
   finiteNum,
@@ -52,6 +55,30 @@ export interface ParsedAppleHealth {
 }
 
 export type HealthMetricName = "steps" | "sleep" | "resting_hr" | "weight";
+
+const recordType:Record<HealthMetricName,string>={steps:STEP_TYPE,sleep:SLEEP_TYPE,resting_hr:RESTING_HR_TYPE,weight:BODY_MASS_TYPE};
+interface WeightSample {
+  date:string;
+  ms:number;
+  value:number;
+  unit:"lb"|"kg";
+  kg:number;
+}
+interface Projection {
+  metric:HealthMetricName;
+  start:string;
+  end:string;
+  first?:string;
+  last?:string;
+  weights?:WeightSample[];
+  weightCount:number;
+}
+function inWindow(p:Projection|undefined,date:string){
+  if(!p)return true;
+  if(!p.first||date<p.first)p.first=date;
+  if(!p.last||date>p.last)p.last=date;
+  return date>=p.start&&date<=p.end;
+}
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -139,6 +166,7 @@ export function parseAppleHealthTimestamp(raw: string): { date: string; ms: numb
   const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\s*([+-]\d{2}):?(\d{2})|Z)?$/.exec(text);
   if (m) {
     const date = m[1];
+    if(!calendarDate(date)||m[2].slice(0,2)>"23")return;
     const tz = m[3] && m[4] ? `${m[3]}:${m[4]}` : "Z";
     const ms = Date.parse(`${date}T${m[2]}${tz}`);
     if (Number.isFinite(ms)) return { date, ms };
@@ -203,7 +231,7 @@ function getOrCreateDay(map: Map<string, DayAccumulator>, date: string): DayAccu
  */
 export async function parseAppleHealthXmlFile(
   filePath: string,
-  options: { rootDir?: string } = {},
+  options: { rootDir?: string; projection?:Projection;projections?:ReadonlyMap<string,Projection> } = {},
 ): Promise<ParsedAppleHealth> {
   const safePath = resolveAppleHealthXmlPath(filePath, options.rootDir);
   const byDay = new Map<string, DayAccumulator>();
@@ -221,6 +249,8 @@ export async function parseAppleHealthXmlFile(
       while ((match = recordTagRegex.exec(line)) !== null) {
         const tag = match[0];
         const type = extractXmlAttr(tag, "type");
+        const p=options.projections?.get(type)??options.projection;
+        if((options.projections&&!p)||(p&&type!==recordType[p.metric]))continue;
         if (
           type !== STEP_TYPE &&
           type !== RESTING_HR_TYPE &&
@@ -232,15 +262,15 @@ export async function parseAppleHealthXmlFile(
 
         const startRaw = extractXmlAttr(tag, "startDate");
         const endRaw = extractXmlAttr(tag, "endDate");
-        const valueRaw = extractXmlAttr(tag, "value");
-        const unitRaw = extractXmlAttr(tag, "unit").toLowerCase();
+        const valueRaw = extractXmlAttr(tag, "value").trim();
+        const unitRaw = extractXmlAttr(tag, "unit").trim().toLowerCase();
 
         const start = parseAppleHealthTimestamp(startRaw);
         if (!start) continue;
 
         if (type === STEP_TYPE) {
           const steps = finiteNum(valueRaw);
-          if (steps === undefined || steps < 0) continue;
+          if (steps === undefined || steps < 0 || !inWindow(p,start.date)) continue;
           const acc = getOrCreateDay(byDay, start.date);
           acc.steps += steps;
           acc.hasSteps = true;
@@ -248,7 +278,7 @@ export async function parseAppleHealthXmlFile(
           totalRecords += 1;
         } else if (type === RESTING_HR_TYPE) {
           const hr = finiteNum(valueRaw);
-          if (hr === undefined || hr <= 0) continue;
+          if (hr === undefined || hr <= 0 || !inWindow(p,start.date)) continue;
           const acc = getOrCreateDay(byDay, start.date);
           acc.hrSum += hr;
           acc.hrCount += 1;
@@ -256,8 +286,12 @@ export async function parseAppleHealthXmlFile(
           totalRecords += 1;
         } else if (type === BODY_MASS_TYPE) {
           const mass = finiteNum(valueRaw);
-          if (mass === undefined || mass <= 0) continue;
+          if (mass === undefined || mass <= 0 || !["kg","lb","lbs"].includes(unitRaw)|| !inWindow(p,start.date)) continue;
           const kg = unitRaw === "lb" || unitRaw === "lbs" ? mass * 0.45359237 : mass;
+          if(p?.weights){
+            p.weightCount++;
+            if(p.weights.length<100)p.weights.push({date:start.date,ms:start.ms,value:mass,unit:unitRaw==="kg"?"kg":"lb",kg:round2(kg)});
+          }
           const acc = getOrCreateDay(byDay, start.date);
           if (start.ms >= acc.weightMs) {
             acc.weightKg = round2(kg);
@@ -270,7 +304,7 @@ export async function parseAppleHealthXmlFile(
           const end = parseAppleHealthTimestamp(endRaw);
           if (!end || end.ms <= start.ms) continue;
           const hours = (end.ms - start.ms) / 3_600_000;
-          if (hours <= 0 || hours > 24) continue;
+          if (hours <= 0 || hours > 24 || !inWindow(p,end.date)) continue;
           // Credit overnight sleep to the wake-up day (`end.date`).
           const acc = getOrCreateDay(byDay, end.date);
           acc.sleepHours += hours;
@@ -312,6 +346,95 @@ export function evaluateHealthAlerts(day: HealthDailySummary, thresholds: Health
     alerts.push(`静息心率偏高：${day.restingHr.toFixed(1)} bpm（阈值 ${thresholds.maxRestingHr} bpm）`);
   }
   return alerts;
+}
+
+// Use calendar days ending on the last day of the archive. Filter before
+// selecting a metric so missing readings cannot pull older data into range.
+export function healthWindow(days:HealthDailySummary[],count:number,end=days.at(-1)?.date) {
+  if(!end)return;
+  const ms=Date.parse(end+"T00:00:00Z");
+  if(!Number.isFinite(ms)||!Number.isInteger(count)||count<1||count>90)throw Error("无效的归档日期或查询天数");
+  const start=new Date(ms-(count-1)*86400000).toISOString().slice(0,10);
+  return {start,end,items:days.filter(d=>d.date>=start&&d.date<=end)};
+}
+
+// instructionLimits makes a distinct HealthRequest for each turn. Never key
+// this by account or filename. A shorter tool query gets its own projection,
+// including its own 100-sample cap. Never promote it to a full-window receipt.
+type Scan = {
+  id:string;
+  projections:Map<string,Projection>;
+  parsed:Promise<ParsedAppleHealth>;
+};
+const turns=new WeakMap<HealthRequest,{version:string;full?:Scan}>();
+function archiveVersion(rawPath:string,q:HealthRequest){
+  const file=resolveAppleHealthXmlPath(rawPath);
+  const s=fs.statSync(file,{bigint:true});
+  return JSON.stringify([file,q.directory,q.start,q.end,q.days,q.metrics,q.includeMeasurements,
+    ...[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].map(String)]);
+}
+async function scopedMetric(rawPath:string,q:HealthRequest,metric:HealthMetricName,days:number){
+  const version=archiveVersion(rawPath,q);
+  const state=turns.get(q)??{version};
+  const changed=()=>new Error("本次查询的健康归档已变化，请重新查询，避免合并不同版本的读数。");
+  if(state.version!==version)throw changed();
+  turns.set(q,state);
+  const full=days===q.days;
+  let scan=full?state.full:undefined;
+  if(!scan){
+    const projections=new Map<string,Projection>();
+    for(const field of full?q.metrics:[metric]){
+      projections.set(recordType[field],{metric:field,start:dateOffset(q.end,1-days),end:q.end,
+        weightCount:0,weights:field==="weight"&&q.includeMeasurements?[]:undefined});
+    }
+    scan={id:randomUUID(),projections,parsed:parseAppleHealthXmlFile(rawPath,{projections})};
+    if(full)state.full=scan;
+  }
+  try{
+    const parsed=await scan.parsed;
+    if(archiveVersion(rawPath,q)!==version)throw changed();
+    return {parsed,projection:scan.projections.get(recordType[metric])!,snapshot:scan.id};
+  }catch(error){
+    if(state.full===scan)delete state.full;
+    throw error;
+  }
+}
+
+export const healthMethods:Record<HealthMetricName,string>={
+  steps:"按记录起始日累加步数。",
+  sleep:"仅累计 Asleep 睡眠阶段，按结束日（醒来日）归属，排除 InBed 和 Awake。",
+  resting_hr:"同日静息心率先取日均值，再按记录日等权计算。",
+  weight:"同日取最后一次称重，未记录日不插值。",
+};
+
+function dateOffset(end:string,offset:number){
+  return new Date(Date.parse(end)+offset*86400000).toISOString().slice(0,10);
+}
+
+function metricEvidence(p:Projection,rows:{date:string;value:number}[],unit:string,pair?:number){
+  const lines=[
+    p.first?"本指标在 export.xml 中的首末记录为 "+p.first+" 至 "+p.last+"。":"本指标在 export.xml 中无有效记录。",
+    healthMethods[p.metric]+" 区间均值按有记录的日期等权计算，缺失日不计为零。",
+  ];
+  const days=(Date.parse(p.end)-Date.parse(p.start))/86400000+1;
+  const recorded=new Set(rows.map(r=>r.date));
+  const missing=Array.from({length:days},(_,i)=>dateOffset(p.start,i)).filter(d=>!recorded.has(d));
+  lines.push("缺失 "+missing.length+"/"+days+" 天"+(missing.length>0&&missing.length<=14?"（"+missing.join("、")+"）":"")+"。");
+  if(pair&&days>=pair*2){
+    for(const offset of [-pair,0]){
+      const end=dateOffset(p.end,offset),start=dateOffset(end,1-pair);
+      const part=rows.filter(r=>r.date>=start&&r.date<=end);
+      lines.push(start+" ~ "+end+"，"+part.length+"/"+pair+" 天有记录，"+
+        (part.length?"均值 "+round2(part.reduce((sum,r)=>sum+r.value,0)/part.length)+" "+unit:"无均值"));
+    }
+  }
+  if(p.weights){
+    lines.push("本次称重 "+p.weightCount+" 条，分布于 "+rows.length+" 天。"+
+      (p.weightCount>p.weights.length?"仅展示文件中前 100 条，请缩短查询区间以核对明细。":""));
+    for(const w of p.weights.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.ms-b.ms))
+      lines.push("称重 "+w.date+" "+w.value+" "+w.unit+(w.unit==="lb"?" = "+w.kg+" kg":""));
+  }
+  return lines;
 }
 
 function formatDayLine(day: HealthDailySummary): string {
@@ -383,7 +506,7 @@ export async function fetchAppleHealthSourceItems(
   ];
 }
 
-function resolveToolHealthPath(context: Pick<PluginToolContext, "config" | "store">): string {
+export function resolveToolHealthPath(context: Pick<PluginToolContext, "config" | "store">): string {
   const fromConfig = str(context.config.exportPath);
   if (fromConfig) return fromConfig;
   for (const source of context.store.listSources()) {
@@ -392,6 +515,16 @@ function resolveToolHealthPath(context: Pick<PluginToolContext, "config" | "stor
     if (candidate) return candidate;
   }
   return "";
+}
+
+// Resolve the requested file independently of the plugin preference. Verify
+// again immediately before each read, including when a source supplies the path.
+export function matchesHealthExport(root:string,request:HealthRequest,configured:string){
+  try{
+    const directory=resolveContainedHealthFile(root,path.join(root,request.directory));
+    const xml=resolveAppleHealthXmlPath(path.join(directory,"export.xml"),directory);
+    return xml===resolveAppleHealthXmlPath(configured);
+  }catch{return false;}
 }
 
 export async function testAppleHealthConnection(
@@ -531,7 +664,8 @@ export const appleHealthPlugin: PluginManifest = {
           const parsed = await parseAppleHealthXmlFile(rawPath);
           if (!parsed.days.length) return toolOk("export.xml 中暂无可识别的健康指标记录。");
 
-          const slice = parsed.days.slice(-daysCount);
+          const range=healthWindow(parsed.days,daysCount)!;
+          const slice=range.items;
           const avg = (values: number[]): number | undefined =>
             values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined;
 
@@ -543,7 +677,7 @@ export const appleHealthPlugin: PluginManifest = {
           const alerts = evaluateHealthAlerts(latest, thresholds);
 
           const lines = [
-            `最近 ${slice.length} 天 Apple Health 趋势（${slice[0].date} ~ ${latest.date}）：`,
+            `Apple Health 归档最近 ${daysCount} 天趋势（${range.start} ~ ${range.end}，有数据 ${slice.length} 天，各项均值仅按有记录的日期计算）：`,
             avgSteps !== undefined ? `- 日均步数：${Math.round(avgSteps).toLocaleString("en-US")} 步` : "",
             avgSleep !== undefined ? `- 日均睡眠：${avgSleep.toFixed(1)} 小时` : "",
             avgHr !== undefined ? `- 平均静息心率：${avgHr.toFixed(1)} bpm` : "",
@@ -587,26 +721,37 @@ export const appleHealthPlugin: PluginManifest = {
           weight: { name: "体重", unit: "kg", pick: (d) => d.weightKg },
         };
         const spec = labels[metric];
-        if (!spec) {
+        const request=context.healthRequest;
+        if (!Object.hasOwn(labels,metric)||request&&!request.metrics.includes(metric)) {
           return toolFail("不支持的 metric 参数：请使用 steps、sleep、resting_hr 或 weight。");
         }
 
-        const daysCount = clampInt(args.days, 14, 1, 90);
+        const daysCount = clampInt(args.days,request?.days??14,1,request?.days??90);
         try {
-          const parsed = await parseAppleHealthXmlFile(rawPath);
-          const rows = parsed.days
+          const scope=request?await scopedMetric(rawPath,request,metric,daysCount):undefined;
+          const projection=scope?.projection;
+          const parsed=scope?.parsed??await parseAppleHealthXmlFile(rawPath);
+          const range=healthWindow(parsed.days,daysCount,request?.end);
+          if(!range)return toolOk("export.xml 中暂无可识别的健康指标记录。");
+          const rows = range.items
             .map((d) => ({ date: d.date, value: spec.pick(d) }))
-            .filter((r): r is { date: string; value: number } => r.value !== undefined)
-            .slice(-daysCount);
+            .filter((r): r is { date: string; value: number } => r.value !== undefined);
 
-          if (!rows.length) return toolOk(`暂无「${spec.name}」记录。`);
+          const evidence=projection?metricEvidence(projection,rows,spec.unit,request?.compareDays):[];
+          if (!rows.length) return toolOk([`归档 ${range.start} ~ ${range.end} 内暂无「${spec.name}」记录。`,...evidence].join("\n"));
           const values = rows.map((r) => r.value);
+          if(request&&scope&&projection?.first&&projection.last&&
+              range.start===request.start&&range.end===request.end&&daysCount===request.days&&
+              (!projection.weights||projection.weights.length===projection.weightCount))
+            context.onHealthRead?.({snapshot:scope.snapshot,requested:[...request.metrics],metric,
+              first:projection.first,last:projection.last,start:range.start,end:range.end,recorded:rows.length});
           const avg = values.reduce((a, b) => a + b, 0) / values.length;
           const min = Math.min(...values);
           const max = Math.max(...values);
 
           const lines = [
-            `Apple Health「${spec.name}」最近 ${rows.length} 天（均值 ${round1(avg)} ${spec.unit}，范围 ${min} ~ ${max} ${spec.unit}）：`,
+            `Apple Health「${spec.name}」${request?"指定区间":"归档最近"} ${daysCount} 天（${range.start} ~ ${range.end}，${rows.length} 天有记录，记录均值 ${request?round2(avg):round1(avg)} ${spec.unit}，范围 ${min} ~ ${max} ${spec.unit}）：`,
+            ...evidence,
             ...rows.map((r) => `- ${r.date}：${r.value} ${spec.unit}`),
           ];
           return toolOk(lines.join("\n"));

@@ -18,7 +18,7 @@ import { queryEvents, routeEventsToMonitor } from "./events.js";
 import { findRelatedTasks } from "./related.js";
 import { buildExport, localDay } from "./export.js";
 import { assertPublicUrlSyntax } from "./net.js";
-import { redactSecrets, secretsFromConfig } from "./redact.js";
+import { isSensitiveField, redactSecrets, secretsFromConfig } from "./redact.js";
 import { buildDigest } from "./digest.js";
 import { archiveDir, exportDay, listArchives, pruneArchives } from "./archive.js";
 import { pushDigestEvent } from "./digest-push.js";
@@ -52,6 +52,7 @@ import { registerFeishuOwnerRoutes } from "./routes/feishu-owner.js";
 import { registerPluginOpsRoutes } from "./routes/plugins-ops.js";
 import { registerChatTaskRoutes } from "./routes/chat-tasks.js";
 import { registerWorkbenchRoutes } from "./routes/workbench.js";
+import { manualBinding } from "./workbench/automation.js";
 import { registerPetAndActivityRoutes } from "./routes/pet.js";
 import { registerCheckpointRoutes } from "./routes/checkpoints.js";
 import { registerOfficeRoutes, searchOffice } from "./apps/registry.js";
@@ -117,7 +118,7 @@ function parseTools(input: unknown): { ok: true; tools?: string[] } | { ok: fals
   return { ok: true, tools: [...new Set(input as string[])] };
 }
 
-const PLUGIN_IM_CHANNELS = new Set(["dingtalk_app", "wecom_app", "telegram", "slack_app"]);
+const PLUGIN_IM_CHANNELS = new Set(["dingtalk_app", "wecom_app"]);
 
 function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { ok: false; error: string } {
   if (input === undefined) return { ok: true };
@@ -163,7 +164,7 @@ function parseOutput(input: unknown): { ok: true; output?: MonitorOutput } | { o
   if (!channel) {
     return {
       ok: false,
-      error: "output.channel 必须是 local、webhook、feishu、dingtalk_app、wecom_app、telegram 或 slack_app",
+      error: "output.channel 必须是 local、webhook、feishu、dingtalk_app 或 wecom_app",
     };
   }
   const webhookUrl = typeof value.webhookUrl === "string" ? value.webhookUrl.trim() : "";
@@ -190,33 +191,6 @@ function intParam(raw: unknown, fallback: number, min: number, max: number): num
   return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
-/** Keys that hold credentials/tokens and must never reach the browser or trace API. */
-const SECRET_KEYS = new Set([
-  "secret",
-  "token",
-  "apitoken",
-  "apikey",
-  "api_key",
-  "password",
-  "passwd",
-  "authorization",
-  "accesstoken",
-  "access_token",
-  "refreshtoken",
-  "refresh_token",
-  "cookie",
-  "cookieheader",
-  "cookie_header",
-  "clientsecret",
-  "client_secret",
-  "appsecret",
-  "app_secret",
-  "privatekey",
-  "private_key",
-  "systemprompt",
-  "system_prompt",
-]);
-
 /** Deep-redact secrets / system prompts from arbitrary API payloads (trace, source config). */
 function stripSecretsDeep(value: unknown, knownSecrets: string[]): unknown {
   if (typeof value === "string") return redactSecrets(value, knownSecrets);
@@ -224,7 +198,7 @@ function stripSecretsDeep(value: unknown, knownSecrets: string[]): unknown {
   if (!value || typeof value !== "object") return value;
   const output: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (SECRET_KEYS.has(key.toLowerCase())) {
+    if (isSensitiveField(key)) {
       output[key] = "[已隐藏]";
     } else {
       output[key] = stripSecretsDeep(entry, knownSecrets);
@@ -239,7 +213,7 @@ function sanitizeSourceForApi(source: Source): Source {
   // list/bootstrap reads cannot recover them; the dedicated reveal endpoint is
   // the only way to obtain the full webhook URL.
   for (const key of Object.keys(clean)) {
-    if (SECRET_KEYS.has(key.toLowerCase())) delete clean[key];
+    if (isSensitiveField(key)) delete clean[key];
   }
   return { ...source, config: clean as Source["config"] };
 }
@@ -407,7 +381,7 @@ app.get("/api/system", (_req, res) => {
  */
 app.get("/api/stream", (_req, res) => {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Cache-Control", "no-store, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
@@ -599,7 +573,8 @@ app.get("/api/templates", (_req, res) => {
 
 app.post("/api/templates/:id/apply", (req, res) => {
   try {
-    const result = applyTemplate(store, req.params.id);
+    const result = applyTemplate(store, req.params.id, req.body?.workbenchId === undefined
+      ? undefined : { workbenchId: req.body.workbenchId, plugins: runtime.plugins });
     try {
       appendHistoryJournal(store, {
         kind: "monitor_created",
@@ -1032,7 +1007,9 @@ app.post("/api/workspaces/upload", (req, res) => {
   fs.writeFileSync(targetPath, buf);
 
   let resumeHeadline: string | undefined;
-  const looksLikeResume = Boolean(req.body?.saveAsResume) || /(简历|resume|\bcv\b|求职)/i.test(rawName);
+  // A user's explicit choice wins over filename discovery, including false.
+  const looksLikeResume = req.body?.saveAsResume === true ||
+    (req.body?.saveAsResume === undefined && /(简历|resume|\bcv\b|求职)/i.test(rawName));
   if (looksLikeResume) {
     try {
       const extracted = extractDocumentTextFromBuffer(buf, ext);
@@ -1487,7 +1464,14 @@ app.post("/api/monitors", (req, res) => {
     store.rememberWorkspace(workspaceDir);
   }
 
+  let binding:ReturnType<typeof manualBinding>;
+  try{
+    binding=manualBinding(store,runtime.plugins,req.body?.workbenchId,{workspaceDir,sourceIds,intent,tools:req.body?.tools,output:req.body?.output});
+  }catch(error){
+    return fail(res,400,"bad_workbench",error instanceof Error?error.message:"无法绑定工作台");
+  }
   const monitor: Monitor = store.addMonitor({
+    ...binding,
     name,
     intent,
     sourceIds,

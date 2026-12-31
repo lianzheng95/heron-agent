@@ -2,7 +2,7 @@
  * Steam 游戏与特惠 source plugin.
  *
  * Keyless Store API (price & discount tracking) and ISteamNews API (patch notes
- * & announcements), plus optional Steam Web API for recently played games.
+ * & announcements).
  */
 import type { SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
@@ -29,7 +29,6 @@ const PROBE_APP_ID = 730; // Counter-Strike 2
 export interface SteamFetchOptions {
   storeApiBase?: string;
   webApiBase?: string;
-  apiKey?: string;
   countryCode?: string;
   timeoutMs?: number;
   maxRetries?: number;
@@ -51,6 +50,9 @@ export interface SteamAppDetails {
   discountPercent: number;
   initialFormatted: string;
   finalFormatted: string;
+  developers?: string[];
+  publishers?: string[];
+  genres?: string[];
   shortDescription: string;
   releaseDate: string;
   url: string;
@@ -65,22 +67,6 @@ export interface SteamNewsItem {
   feedLabel: string;
   contents: string;
   publishedAt?: string;
-}
-
-export interface SteamRecentGame {
-  appId: number;
-  name: string;
-  playtime2WeeksMinutes: number;
-  playtimeForeverMinutes: number;
-  url: string;
-}
-
-function sanitizeSteamError(message: string, apiKey?: string): string {
-  let out = message.replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]");
-  if (apiKey && apiKey.trim()) {
-    out = out.split(apiKey.trim()).join("[REDACTED]");
-  }
-  return out;
 }
 
 function normalizeCountryCode(raw: unknown): string {
@@ -118,12 +104,6 @@ export function parseSteamAppId(raw: unknown): number | undefined {
   return undefined;
 }
 
-/** Validate a 17-digit SteamID64 string. */
-export function parseSteamId64(raw: unknown): string | undefined {
-  const text = str(raw);
-  return /^\d{17}$/.test(text) ? text : undefined;
-}
-
 /** Strip Steam BBCode and HTML tags from news contents. */
 export function cleanSteamContents(raw: string): string {
   const noBb = String(raw ?? "")
@@ -156,6 +136,9 @@ export function normalizeSteamAppDetails(payload: unknown, appId: number): Steam
   const initialFormatted = str(price?.initial_formatted) || (isFree ? "免费" : "");
   const finalFormatted = str(price?.final_formatted) || (isFree ? "免费游玩" : "暂无报价");
   const release = asRecord(data.release_date);
+  const labels = (raw: unknown, objects=false) => Array.isArray(raw)
+    ? [...new Set(raw.slice(0,12).map(v=>objects?asRecord(v)?.description:v).filter((v):v is string=>typeof v==='string').map(v=>stripHtmlTags(v).replace(/\s+/g,' ').trim().slice(0,96)).filter(Boolean))] : [];
+  const developers=labels(data.developers),publishers=labels(data.publishers),genres=labels(data.genres,true);
 
   return {
     appId,
@@ -167,6 +150,9 @@ export function normalizeSteamAppDetails(payload: unknown, appId: number): Steam
     discountPercent,
     initialFormatted,
     finalFormatted,
+    ...(developers.length?{developers}:{}),
+    ...(publishers.length?{publishers}:{}),
+    ...(genres.length?{genres}:{}),
     shortDescription: stripHtmlTags(str(data.short_description)).slice(0, 600),
     releaseDate: str(release?.date),
     url: `https://store.steampowered.com/app/${appId}/`,
@@ -209,36 +195,6 @@ export function normalizeSteamNews(payload: unknown, appId: number, limit = 10):
   }
 
   return items;
-}
-
-/** Normalize Steam `IPlayerService/GetRecentlyPlayedGames/v1` response. */
-export function normalizeSteamRecentGames(payload: unknown, limit = 10): SteamRecentGame[] {
-  const root = asRecord(payload);
-  const response = asRecord(root?.response);
-  const rawGames = Array.isArray(response?.games) ? response.games : [];
-  const cap = clampInt(limit, 10, 1, 30);
-
-  const games: SteamRecentGame[] = [];
-  const seen = new Set<number>();
-
-  for (const raw of rawGames) {
-    const game = asRecord(raw);
-    if (!game) continue;
-    const appId = parseSteamAppId(game.appid);
-    const name = str(game.name);
-    if (!appId || !name || seen.has(appId)) continue;
-    seen.add(appId);
-    games.push({
-      appId,
-      name,
-      playtime2WeeksMinutes: Math.max(0, Math.floor(finiteNum(game.playtime_2weeks) ?? 0)),
-      playtimeForeverMinutes: Math.max(0, Math.floor(finiteNum(game.playtime_forever) ?? 0)),
-      url: `https://store.steampowered.com/app/${appId}/`,
-    });
-    if (games.length >= cap) break;
-  }
-
-  return games;
 }
 
 export async function fetchSteamAppDetails(
@@ -294,56 +250,6 @@ export async function fetchSteamNews(
   });
 
   return normalizeSteamNews(data, appId, limit);
-}
-
-export async function fetchSteamRecentGames(
-  params: { steamId?: string; limit?: number } = {},
-  options: SteamFetchOptions = {},
-): Promise<SteamRecentGame[]> {
-  const apiKey = str(options.apiKey) || str(process.env.STEAM_API_KEY);
-  if (!apiKey) {
-    throw new PluginHttpError(
-      "查询最近游玩记录需要 Steam Web API Key：请在插件设置中填写 apiKey 或设置环境变量 STEAM_API_KEY。",
-    );
-  }
-  const steamId = parseSteamId64(params.steamId);
-  if (!steamId) {
-    throw new PluginHttpError("SteamID64 无效：请填写 17 位纯数字 SteamID64（例如 76561198000000000）。");
-  }
-  const limit = clampInt(params.limit, 10, 1, 30);
-  const base = normalizeBaseUrl(options.webApiBase, DEFAULT_STEAM_WEB_BASE);
-  const qs = new URLSearchParams({
-    key: apiKey,
-    steamid: steamId,
-    count: String(limit),
-    format: "json",
-  });
-
-  try {
-    const data = await pluginRequestJson<unknown>(
-      `${base}/IPlayerService/GetRecentlyPlayedGames/v1/?${qs.toString()}`,
-      {
-        providerLabel: "Steam Web API",
-        timeoutMs: options.timeoutMs,
-        maxRetries: options.maxRetries,
-        fetchImpl: options.fetchImpl,
-        sleepImpl: options.sleepImpl,
-        skipPublicUrlCheck: options.skipPublicUrlCheck,
-      },
-    );
-    return normalizeSteamRecentGames(data, limit);
-  } catch (error) {
-    if (error instanceof PluginHttpError) {
-      throw new PluginHttpError(
-        sanitizeSteamError(error.message, apiKey),
-        error.status,
-        error.bodySnippet ? sanitizeSteamError(error.bodySnippet, apiKey) : undefined,
-      );
-    }
-    throw new PluginHttpError(
-      sanitizeSteamError(error instanceof Error ? error.message : String(error), apiKey),
-    );
-  }
 }
 
 export async function fetchSteamSourceItems(
@@ -474,7 +380,10 @@ function formatSteamDetailsText(details: SteamAppDetails): string {
       : details.finalFormatted;
   return [
     `${details.name}（AppID: ${details.appId}）`,
-    `- 价格：${priceLine}`,
+    `- 价格：${priceLine}` + (/^[A-Z]{3}$/.test(details.currency)?' · '+details.currency:'') + '（商店展示，非结算承诺）',
+    details.developers?.length ? '- 开发商：'+details.developers.join('、') : '',
+    details.publishers?.length ? '- 发行商：'+details.publishers.join('、') : '',
+    details.genres?.length ? '- 类型：'+details.genres.join('、') : '',
     details.releaseDate ? `- 发售日期：${details.releaseDate}` : "",
     `- 商店页：${details.url}`,
     details.shortDescription ? `- 简介：${details.shortDescription}` : "",
@@ -485,48 +394,29 @@ function formatSteamDetailsText(details: SteamAppDetails): string {
 
 function formatSteamNewsLine(item: SteamNewsItem): string {
   const meta = [
-    item.publishedAt ? item.publishedAt.slice(0, 10) : "",
-    item.feedLabel,
+    item.publishedAt ? "发布 "+item.publishedAt.slice(0, 10)+" UTC" : "",
+    item.feedLabel&&"栏目 "+item.feedLabel.replace(/\s+/g," ").slice(0,120),
+    item.author&&"署名 "+item.author.replace(/\s+/g," ").slice(0,100),
   ]
     .filter(Boolean)
     .join(" · ");
-  const snippet = item.contents ? `  ${item.contents.replace(/\s+/g, " ").slice(0, 200)}` : "";
+  const body=item.contents?.replace(/\s+/g," ").trim();
+  const snippet = body ? "  "+body.slice(0,400)+(body.length>400?"… [正文截断]":"") : "";
   return [`- ${item.title}${meta ? ` [${meta}]` : ""}`, `  ${item.url}`, snippet].filter(Boolean).join("\n");
-}
-
-function formatRecentGameLine(game: SteamRecentGame): string {
-  const twoWeeksHours = (game.playtime2WeeksMinutes / 60).toFixed(1);
-  const totalHours = (game.playtimeForeverMinutes / 60).toFixed(1);
-  return `- ${game.name}（AppID: ${game.appId}）· 近两周 ${twoWeeksHours} 小时 / 累计 ${totalHours} 小时\n  ${game.url}`;
 }
 
 export const steamPlugin: PluginManifest = {
   id: "steam",
   name: "Steam 游戏与特惠",
   description:
-    "免 Key 监控 Steam 游戏折扣特惠与官方更新公告，支持按 AppID 或商店链接查询价格详情，并可选绑定 Web API Key 查询近期游玩记录。",
+    "按 AppID 或商店链接查询 Steam 游戏价格、折扣和官方更新公告。",
   icon: "🎮",
   category: "source",
   version: "1.0.0",
   defaultEnabled: true,
   value: "盯住心愿单游戏史低/折扣与重磅版本更新公告，无需申请 API Key 即可开箱使用。",
-  setupHint: "免 Key 即可追踪折扣与公告；如需查询个人最近游玩记录，再补充可选的 Steam Web API Key 与 17 位 SteamID64。",
+  setupHint: "填写 AppID 或 Steam 商店链接即可追踪折扣与公告。",
   fields: [
-    {
-      key: "apiKey",
-      label: "Steam Web API Key（可选）",
-      type: "password",
-      secret: true,
-      placeholder: "仅 steam_recent_games 需要",
-      hint: "可选（也可通过环境变量 STEAM_API_KEY 注入），仅在查询个人最近游玩记录时需要。",
-    },
-    {
-      key: "steamId",
-      label: "SteamID64（可选）",
-      type: "text",
-      placeholder: "76561198000000000",
-      hint: "17 位纯数字 SteamID64，供 steam_recent_games 默认查询使用。",
-    },
     {
       key: "countryCode",
       label: "商店区服代码",
@@ -615,12 +505,15 @@ export const steamPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const countryCode=normalizeCountryCode(str(args.countryCode)||context.config.countryCode);
           const details = await fetchSteamAppDetails(
             args.appId,
-            { countryCode: str(args.countryCode) || normalizeCountryCode(context.config.countryCode) },
+            { countryCode },
             { storeApiBase: normalizeBaseUrl(context.config.storeApiBase, DEFAULT_STEAM_STORE_BASE) },
           );
-          return toolOk(formatSteamDetailsText(details));
+          if(details.currency&&details.finalFormatted)context.onObservation?.({kind:"price",scope:[details.appId,countryCode,details.currency].join("/"),
+            items:[{key:String(details.appId),value:details.finalPrice,stamp:details.finalFormatted+"（折扣 "+details.discountPercent+"%）"}]});
+          return toolOk("Steam 商店请求地区 cc="+countryCode+"\n"+formatSteamDetailsText(details));
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -647,41 +540,12 @@ export const steamPlugin: PluginManifest = {
             { limit: clampInt(args.limit, 10, 1, 30) },
             { webApiBase: normalizeBaseUrl(context.config.webApiBase, DEFAULT_STEAM_WEB_BASE) },
           );
+          if(news.length)context.onObservation?.({kind:"membership",scope:"Steam/"+String(args.appId),
+            items:news.map(n=>({key:n.url,value:n.title,stamp:n.publishedAt}))});
           if (!news.length) return toolOk(`AppID ${args.appId} 暂无最新官方公告。`);
-          return toolOk(`Steam 游戏公告（${news.length} 条）：\n${news.map(formatSteamNewsLine).join("\n")}`);
+          return toolOk(`Steam 游戏公告（${news.length} 条）。日期为公告发布日。栏目、署名和内容生效时间需分别核对，不能由相近标题推断转载关系。\n${news.map(formatSteamNewsLine).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
-        }
-      },
-    },
-    {
-      name: "steam_recent_games",
-      label: "查 Steam 近期游玩记录",
-      description: "List recently played games for a 17-digit SteamID64 (requires optional Steam Web API Key).",
-      risk: "read",
-      parameters: {
-        type: "object",
-        properties: {
-          steamId: { type: "string", description: "Optional 17-digit SteamID64 (defaults to configured steamId)" },
-          limit: { type: "number", description: "Max games to return (1-30, default 10)" },
-        },
-        additionalProperties: false,
-      },
-      execute: async (context, args) => {
-        const apiKey = str(context.config.apiKey) || str(process.env.STEAM_API_KEY);
-        const steamId = str(args.steamId) || str(context.config.steamId);
-        try {
-          const games = await fetchSteamRecentGames(
-            { steamId, limit: clampInt(args.limit, 10, 1, 30) },
-            {
-              apiKey,
-              webApiBase: normalizeBaseUrl(context.config.webApiBase, DEFAULT_STEAM_WEB_BASE),
-            },
-          );
-          if (!games.length) return toolOk("近期两周暂无 Steam 游玩记录（或个人资料未公开）。");
-          return toolOk(`Steam 近两周游玩记录（${games.length} 款）：\n${games.map(formatRecentGameLine).join("\n")}`);
-        } catch (error) {
-          return toolFail(sanitizeSteamError(error instanceof Error ? error.message : String(error), apiKey));
         }
       },
     },
@@ -689,7 +553,7 @@ export const steamPlugin: PluginManifest = {
   workerInstructions:
     "【Steam 游戏与特惠插件】\n" +
     "- 处理折扣推送时清晰列出当前价、原价与折扣力度；处理更新公告时提炼核心玩法改动、修复项与新内容。\n" +
-    "- 可调用 steam_app_details / steam_news 补充上下文；绝不输出或猜测用户的 API Key。",
-  chatHint: "可查询 Steam 游戏实时价格折扣、官方更新公告以及（配置 Key 后的）个人近期游玩记录。",
+    "- 可调用 steam_app_details / steam_news 补充上下文。",
+  chatHint: "已知 AppID 或商店链接时，公告与更新日志用 steam_news，价格折扣用 steam_app_details。",
   test: (context) => testSteamConnection(context),
 };

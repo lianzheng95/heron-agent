@@ -932,6 +932,7 @@ export function moveDocInTree(
 // ---------------------------------------------------------------------- CRUD
 
 export interface ListDocsOptions {
+  docId?:string;
   trashed?: boolean;
   folderId?: string;
   starred?: boolean;
@@ -943,6 +944,10 @@ export interface ListDocsOptions {
 export function listDocs(db: OfficeDb, options: ListDocsOptions = {}): DocsItem[] {
   const where: string[] = ["trashed = ?"];
   const params: unknown[] = [options.trashed ? 1 : 0];
+  if (options.docId !== undefined) {
+    where.push("id = ?");
+    params.push(options.docId);
+  }
   if (options.folderId) {
     where.push("folder_id = ?");
     params.push(options.folderId);
@@ -992,15 +997,23 @@ interface PreparedContent {
   ok: true;
   content: DocContent;
   warnings: string[];
-  titleFromMarkdown?: string;
+  title: string;
+}
+
+// 仅忽略排版空白，保留大小写、数字、标点和拉丁词之间的分隔。
+function comparableHeading(value: string): string {
+  return value.trim().replace(/\s+/gu, " ").replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu, "");
 }
 
 function prepareContent(input: CreateDocInput): PreparedContent | ServiceFail {
+  const explicitTitle = cleanText(input.title, MAX_TITLE);
   const markdown = rawText(input.markdown, MAX_MARKDOWN);
   if (markdown.trim()) {
     const split = splitMarkdownTitle(markdown);
-    // Markdown 的首个一级标题就是文档标题，从正文里移除避免和标题重复。
-    const source = split.title ? split.body : markdown;
+    const title = explicitTitle || cleanText(split.title, MAX_TITLE) || DEFAULT_TITLE;
+    // 文档名可能只是简称，也可能被截断。仅去掉与实际存储标题重复的首行。
+    const duplicate = split.title && comparableHeading(split.title) === comparableHeading(title);
+    const source = duplicate ? split.body : markdown;
     const blocks = markdownToBlocks(source);
     if (countRawBlocks(blocks) > MAX_BLOCKS) {
       return serviceFail(400, `文档块数超过上限 ${MAX_BLOCKS}`, "too_many_blocks");
@@ -1010,7 +1023,7 @@ function prepareContent(input: CreateDocInput): PreparedContent | ServiceFail {
     if (page) content.page = page;
     const pageSetup = normalizePageSetup(input.pageSetup);
     if (pageSetup) content.pageSetup = pageSetup;
-    return { ok: true, content, warnings: [], titleFromMarkdown: split.title };
+    return { ok: true, content, warnings: [], title };
   }
   const rawBlocks = Array.isArray(input.blocks)
     ? input.blocks
@@ -1032,7 +1045,7 @@ function prepareContent(input: CreateDocInput): PreparedContent | ServiceFail {
     if (pageSetup) content.pageSetup = pageSetup;
     else delete content.pageSetup;
   }
-  return { ok: true, content, warnings: normalized.warnings };
+  return { ok: true, content, warnings: normalized.warnings, title: explicitTitle || DEFAULT_TITLE };
 }
 
 interface FolderChoice {
@@ -1055,8 +1068,7 @@ export function createDoc(
   if (!prepared.ok) return prepared;
   const folder = prepareFolder(db, input.folderId);
   if (!folder.ok) return folder;
-  const title =
-    cleanText(input.title, MAX_TITLE) || cleanText(prepared.titleFromMarkdown, MAX_TITLE) || DEFAULT_TITLE;
+  const title = prepared.title;
   const icon = cleanText(input.icon, 16) || null;
   const cover = sanitizeCover(input.cover);
   const now = nowIso();

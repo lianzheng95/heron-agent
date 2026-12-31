@@ -45,7 +45,7 @@ function dbOf(context: PluginToolContext): OfficeDb {
 }
 
 export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManifest {
-  return {
+  const catalog: PluginManifest = {
     id: "office_core",
     name: "办公套件",
     description:
@@ -58,6 +58,7 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
     tools: [
       {
         name: "office_search",
+        keywords: "云端 云空间 云盘 云文件 云文档",
         label: "跨应用搜索",
         description:
           "在用户的全部在线文档、在线表格、在线演示中搜索关键词，返回标题、类型、片段与更新时间。当用户只记得内容、不确定在哪个应用里时先调用它。",
@@ -73,14 +74,17 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
         async execute(context, args) {
           const query = cleanText(args.query, 200);
           if (!query) return text("缺少 query", true);
+          if(context.officeApps?.length===0)return text("本轮办公应用的搜索权限已失效，未执行搜索。",true);
           const limit = intValue(args.limit, 20, 1, 50);
           const db = dbOf(context);
           const hits = registeredApps
+            .filter(app=>!context.officeApps||context.officeApps.includes(app.id))
             .flatMap((app) => app.search(db, query, limit))
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
             .slice(0, limit);
           if (!hits.length) return text(`没有在办公套件里找到与「${query}」匹配的内容。`);
           const lines = hits.map((hit) => {
+            context.onOfficeTarget?.(hit.app);
             const snippet = hit.snippet ? `\n   ${hit.snippet}` : "";
             return `- [${hit.app}] ${hit.title}（${hit.id}，更新于 ${hit.updatedAt}）${snippet}`;
           });
@@ -118,6 +122,7 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
         execute(context, args) {
           const result = createFolder(dbOf(context), { name: args.name, parentId: args.parentId });
           if (!result.ok) return text(`新建文件夹失败：${result.error}`, true);
+          context.onFolderCreated?.(result.folder.id);
           return text(`已创建文件夹「${result.folder.name}」（id：${result.folder.id}）。`);
         },
       },
@@ -137,6 +142,7 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
         },
         execute(context, args) {
           const app = cleanText(args.app, 20);
+          if(context.officeApps&&!context.officeApps.includes(app))return text("应用超出本轮办公范围。",true);
           const table = APP_TABLE[app];
           if (!table) return text("app 必须是 docs / sheets / slides", true);
           const itemId = cleanText(args.itemId, 80);
@@ -174,7 +180,8 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
         async execute(context, args) {
           const action = cleanText(args.action, 20) || "list";
           if (action === "list") {
-            const artifacts = listImportableArtifacts(context.store);
+            const artifacts = listImportableArtifacts(context.store)
+              .filter(a=>!context.officeImports||context.officeImports.includes(a.importableAs??""));
             if (!artifacts.length) {
               return text("工作台里还没有可导入的交付物（支持 Markdown / CSV / XLSX）。");
             }
@@ -191,9 +198,12 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
           if (!artifactId) return text("import 需要 artifactId（可先用 action=list 查看）", true);
           try {
             const result = await importArtifact(context.store, dbOf(context), artifactId, {
+              allowedTargets:context.officeImports,
               title: cleanText(args.title, 200) || undefined,
               folderId: cleanText(args.folderId, 80) || undefined,
             });
+            if(result.app==="sheets")context.onWorkbookCreated?.(result.id);
+            context.onOfficeTarget?.(result.app);
             return text(
               `已把工作台产物《${result.source.name}》导入为${result.app === "docs" ? "在线文档" : "在线表格"}《${result.title}》（id：${result.id}）。`,
             );
@@ -299,19 +309,29 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
         name: "office_capabilities",
         label: "办公套件能力目录",
         description:
-          "返回办公套件的完整能力目录：每个应用的 HTTP 接口与 Agent 工具（含参数 schema）。不确定有哪些工具时先调用它。",
+          "概括办公套件的应用和能力时用 summaryOnly=true。查询 HTTP 接口和工具参数时指定 app，默认含完整 schema。目录列出已注册能力，实际权限以本次会话为准。",
         risk: "read",
         parameters: {
           type: "object",
           properties: {
             app: { type: "string", enum: ["docs", "sheets", "slides"], description: "可选：只看某个应用" },
+            summaryOnly: { type: "boolean", description: "只看应用简介和共享工具，不展开接口及参数" },
           },
         },
         execute(_context, args) {
           const wantApp = cleanText(args.app, 20);
           const apps = wantApp ? registeredApps.filter((app) => app.id === wantApp) : registeredApps;
-          const payload = {
+          // Keep all app summaries ahead of the first large schema. Readers
+          // with a small excerpt budget still see the scope of the catalog.
+          const overview = {
             suite: "Heron 办公套件",
+            scope: "已注册的功能目录。会话可用性受工作台范围和工具开关限制。",
+            sharedTools: catalog.tools.map(tool => tool.name),
+            overview: apps.map(({id, label, description}) => ({id, label, description})),
+          };
+          if (args.summaryOnly === true) return text(JSON.stringify(overview));
+          const payload = {
+            ...overview,
             apps: apps.map((app) => ({
               id: app.id,
               label: app.label,
@@ -325,14 +345,6 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
                 parameters: tool.parameters,
               })),
             })),
-            sharedTools: [
-              "office_search",
-              "office_list_folders",
-              "office_create_folder",
-              "office_move_to_folder",
-              "office_trash",
-              "office_capabilities",
-            ],
           };
           return text(JSON.stringify(payload, null, 2));
         },
@@ -343,4 +355,5 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
     workerInstructions:
       "用户拥有 Heron 办公套件：在线文档（docs_*）、在线表格（sheets_*）、在线演示（slides_*）。需要查找内容时先用 office_search；整理内容时用 office_list_folders / office_create_folder / office_move_to_folder；三个应用共用跨应用回收站，用 office_trash 统一查看 / 批量恢复 / 批量彻底删除（delete 不可逆，用户明确要求时才用）。写操作前先读取现有内容，避免覆盖用户数据。",
   };
+  return catalog;
 }

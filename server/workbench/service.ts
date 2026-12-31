@@ -1,7 +1,11 @@
+import { revokeSkydive } from "../skydive.js";
 import fs from "node:fs";
 import path from "node:path";
 import ExcelJS from "exceljs";
 import { nowIso, uid } from "../clock.js";
+import {appendEvidence,clean,digest,evidence,getContract,type Contract} from "../quality.js";
+import {redactSystemPromptLeak} from "../redact.js";
+import {requestedMarkdown,type MarkdownDelivery,type SavedMarkdown} from "./reply-request.js";
 import type { Store } from "../store.js";
 import type { Task } from "../types.js";
 import {
@@ -10,7 +14,8 @@ import {
   normalizeSkillIds,
 } from "./catalog.js";
 import { artifactKindInfo, generateArtifact, specFromMarkdown } from "./artifacts.js";
-import { buildWorkbenchChatContext } from "./prompt.js";
+import { workbenchBrief } from "./brief.js";
+import { buildWorkbenchChatContext, hasExplicitLayout } from "./prompt.js";
 import type {
   CreateWorkbenchInput,
   Workbench,
@@ -29,6 +34,7 @@ interface WorkbenchRow {
   scenario_id: string;
   instructions: string;
   skill_ids_json: string;
+  plugin_ids_json: string | null;
   chat_session_id: string | null;
   workspace_dir: string | null;
   pinned: number;
@@ -66,6 +72,18 @@ function parseIds(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+function selectedPlugins(input: unknown, scenario?: WorkbenchScenario) {
+  if (!scenario || !Array.isArray(input) || input.some(id => typeof id !== "string" || !scenario.pluginIds.includes(id)))
+    throw new Error("插件选择超出工作台场景范围");
+  return scenario.pluginIds.filter(id => input.includes(id));
+}
+
+export function scenarioFor(workbench: Workbench) {
+  const preset = findScenario(workbench.scenarioId);
+  if (!preset || !workbench.pluginIds) return preset;
+  return {...preset, pluginIds: preset.pluginIds.filter(id => workbench.pluginIds!.includes(id))};
 }
 
 function cleanText(value: unknown, max: number): string {
@@ -153,7 +171,7 @@ export class WorkbenchService {
     const session = this.ensureChatSession(id);
     const workbench = session ? this.get(id) : current;
     if (!workbench) return undefined;
-    const scenario = findScenario(workbench.scenarioId);
+    const scenario = scenarioFor(workbench);
     if (!scenario) return undefined;
     return {
       workbench,
@@ -183,21 +201,72 @@ export class WorkbenchService {
     return session;
   }
 
-  /** The system-prompt block + session used by /api/chat for this workbench. */
-  chatContext(workbenchId: string): { sessionId: string; context: string; workbench: Workbench } | undefined {
-    const detail = this.detail(workbenchId);
-    if (!detail) return undefined;
-    const sessionId = detail.workbench.chatSessionId;
-    if (!sessionId) return undefined;
+  /** Resolve the role from persisted ownership, including a fork or a resumed turn. */
+  forSession(sessionId?: string, request?: string) {
+    const seen = new Set<string>();
+    while (sessionId && !seen.has(sessionId)) {
+      seen.add(sessionId);
+      const session = this.store.getChatSession(sessionId);
+      const owner = session?.workbenchId ?? (session?.parentSessionId && this.store.forkWorkbenchId(sessionId));
+      if (owner) {
+        const binding = this.chatContext(owner, request);
+        if (!binding) throw new Error("无法确定工作台能力范围");
+        return binding;
+      }
+      sessionId = session?.parentSessionId;
+    }
+    return undefined;
+  }
+
+  forTask(task: Task) {
+    const monitor = task.monitorId ? this.store.getMonitor(task.monitorId) : undefined;
+    const schedule = task.scheduleId ? this.store.getSchedule(task.scheduleId) : undefined;
+    const tags = [task.provenanceTags, monitor?.provenanceTags, schedule?.provenanceTags]
+      .find(list => list?.includes("workbench"));
+    // Never use an incoming event's title or body to select output defaults.
+    const request = task.instruction || monitor?.intent || schedule?.instruction;
+    if (!tags) return this.forSession(task.originChatSessionId ?? monitor?.originChatSessionId ?? schedule?.originChatSessionId, request);
+    const index = tags.indexOf("workbench");
+    const workbench = this.get(tags[index + 1]);
+    if (!workbench || workbench.scenarioId !== tags[index + 2]) throw new Error("工作台已删除或范围不匹配，任务已停止");
+    let runSkills: string[] | undefined;
+    if (tags.includes("workbench:request")) {
+      if (task.triggerKind !== "manual" || task.monitorId || task.scheduleId)
+        throw new Error("工作台任务类型不匹配");
+      const rows = this.store.db.all<RunRow>(
+        "SELECT * FROM workbench_runs WHERE workbench_id = ? AND task_id = ? LIMIT 2",
+        workbench.id, task.id,
+      );
+      if (rows.length !== 1 || !task.instruction || rows[0].prompt !== task.instruction)
+        throw new Error("工作台任务与原始请求不匹配");
+      runSkills = parseIds(rows[0].skill_ids_json);
+    }
+    const binding = this.chatContext(workbench.id, request, runSkills);
+    if (!binding) throw new Error("无法确定工作台能力范围");
+    return binding;
+  }
+
+  chatContext(workbenchId: string, request?: string, runSkills?: string[]) {
+    const sessionId = this.ensureChatSession(workbenchId)?.id;
+    const workbench = sessionId && this.get(workbenchId);
+    const scenario = workbench && scenarioFor(workbench);
+    if (!sessionId || !workbench || !scenario) return undefined;
+    const constrained = workbenchBrief(request)?.kind === "material" || hasExplicitLayout(request);
+    const extraSkills = this.customSkillsAsWorkbenchSkills();
+    // Explicit restrictions from configured instructions used to travel with
+    // the brief. Preserve them as a ceiling without including layout defaults.
+    const manualRules = runSkills && [workbench.instructions,
+      ...extraSkills.filter(s => runSkills.includes(s.id)).map(s => s.prompt)].join("\n");
+    const role = { constrained, workbench, scenario, skillIds: runSkills ?? workbench.skillIds, extraSkills };
     return {
       sessionId,
-      workbench: detail.workbench,
-      context: buildWorkbenchChatContext({
-        workbench: detail.workbench,
-        scenario: detail.scenario,
-        skillIds: detail.workbench.skillIds,
-        extraSkills: this.customSkillsAsWorkbenchSkills(),
-      }),
+      workbench,
+      scenario,
+      constrained,
+      manualRules,
+      context: buildWorkbenchChatContext(role),
+      scheduleContext: () => buildWorkbenchChatContext({...role, scheduled:true,
+        useDefaults:/(?:^|[。！？；，,\n])\s*(?:请)?(?:照常使用工作台模板|使用默认格式)(?=$|[。！？；，,\n])/.test(request ?? "")}),
     };
   }
 
@@ -218,19 +287,21 @@ export class WorkbenchService {
     const name = cleanText(input.name, 80) || scenario.name;
     const instructions = cleanText(input.instructions, MAX_INSTRUCTIONS) || scenario.instructions;
     const skillIds = this.resolveAllowedSkillIds(input.skillIds, scenario.skillIds);
+    const pluginIds = input.pluginIds === undefined ? null : JSON.stringify(selectedPlugins(input.pluginIds,scenario));
     const workspaceDir = cleanText(input.workspaceDir, 500) || undefined;
     const id = uid("wb");
     const now = nowIso();
     const session = this.store.createChatSession(name, { workspaceDir });
     try {
       this.store.db.run(
-        `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, chat_session_id, workspace_dir, pinned, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        `INSERT INTO workbenches (id, name, scenario_id, instructions, skill_ids_json, plugin_ids_json, chat_session_id, workspace_dir, pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         id,
         name,
         scenario.id,
         instructions,
         JSON.stringify(skillIds),
+        pluginIds,
         session.id,
         session.workspaceDir ?? workspaceDir ?? null,
         now,
@@ -247,7 +318,7 @@ export class WorkbenchService {
 
   update(
     id: string,
-    patch: { name?: unknown; instructions?: unknown; skillIds?: unknown; pinned?: unknown; workspaceDir?: unknown },
+    patch: { name?: unknown; instructions?: unknown; skillIds?: unknown; pluginIds?: unknown; pinned?: unknown; workspaceDir?: unknown },
   ): Workbench {
     const current = this.get(id);
     if (!current) throw new Error("工作台不存在");
@@ -261,21 +332,24 @@ export class WorkbenchService {
       patch.skillIds === undefined
         ? current.skillIds
         : this.resolveAllowedSkillIds(patch.skillIds, scenario?.skillIds ?? current.skillIds);
+    const pluginIds = patch.pluginIds === undefined ? current.pluginIds : selectedPlugins(patch.pluginIds,scenario);
     const pinned = patch.pinned === undefined ? (current.pinned ? 1 : 0) : patch.pinned ? 1 : 0;
     const workspaceDir =
       patch.workspaceDir === undefined
         ? (current.workspaceDir ?? null)
         : (cleanText(patch.workspaceDir, 500) || null);
     this.store.db.run(
-      "UPDATE workbenches SET name = ?, instructions = ?, skill_ids_json = ?, workspace_dir = ?, pinned = ?, updated_at = ? WHERE id = ?",
+      "UPDATE workbenches SET name = ?, instructions = ?, skill_ids_json = ?, plugin_ids_json = ?, workspace_dir = ?, pinned = ?, updated_at = ? WHERE id = ?",
       name,
       instructions,
       JSON.stringify(skillIds),
+      pluginIds ? JSON.stringify(pluginIds) : null,
       workspaceDir,
       pinned,
       nowIso(),
       id,
     );
+    if (current.scenarioId === "always-on" && pluginIds && !pluginIds.includes("skydive")) revokeSkydive(this.store,id);
     const updated = this.get(id);
     if (!updated) throw new Error("工作台更新失败");
     if (updated.chatSessionId && updated.name !== current.name) {
@@ -297,6 +371,7 @@ export class WorkbenchService {
       name: `${source.name} 副本`.slice(0, 80),
       instructions: source.instructions,
       skillIds: source.skillIds,
+      pluginIds: source.pluginIds,
       workspaceDir: source.workspaceDir,
     });
   }
@@ -305,10 +380,27 @@ export class WorkbenchService {
     const existing = this.get(id);
     if (!existing) return false;
     const dir = this.workbenchDir(id);
-    this.store.db.run("DELETE FROM workbench_artifacts WHERE workbench_id = ?", id);
-    this.store.db.run("DELETE FROM workbench_runs WHERE workbench_id = ?", id);
-    this.store.db.run("DELETE FROM workbenches WHERE id = ?", id);
-    if (existing.chatSessionId) this.store.deleteChatSession(existing.chatSessionId);
+    this.store.db.transaction(() => {
+      // Preserve history, but do not keep firing jobs that have lost their
+      // owner. Shared feeds and other workbenches remain active.
+      const belongs = (row: {provenanceTags?: string[]; originChatSessionId?: string}) => {
+        const tags = row.provenanceTags ?? [];
+        const mark = tags.indexOf("workbench");
+        return mark >= 0 ? tags[mark+1] === id :
+          !!row.originChatSessionId && this.store.workbenchSessionActive(row.originChatSessionId,id);
+      };
+      for (const monitor of this.store.listMonitors()) {
+        if (monitor.enabled && belongs(monitor)) this.store.updateMonitor(monitor.id,{enabled:false});
+      }
+      for (const schedule of this.store.listSchedules()) {
+        if (schedule.enabled && belongs(schedule)) this.store.setScheduleEnabled(schedule.id,false);
+      }
+      if (existing.scenarioId === "always-on") revokeSkydive(this.store,id);
+      this.store.db.run("DELETE FROM workbench_artifacts WHERE workbench_id = ?", id);
+      this.store.db.run("DELETE FROM workbench_runs WHERE workbench_id = ?", id);
+      this.store.db.run("DELETE FROM workbenches WHERE id = ?", id);
+      if (existing.chatSessionId) this.store.deleteChatSession(existing.chatSessionId);
+    });
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -359,6 +451,70 @@ export class WorkbenchService {
       workbenchId,
     );
     return Number(row?.count ?? 0);
+  }
+
+  // Commit only the final, reviewed Markdown, preserving bytes (including
+  // Markdown tables and headings). Generic spec conversion is for manual exports.
+  saveReviewedMarkdown(contract:Contract,plan:MarkdownDelivery,answer:string,
+                       confirm:(receipt:SavedMarkdown)=>void):SavedMarkdown{
+    const {workbenchId}=plan;
+    let created:string|undefined;
+    try{
+      return this.store.db.transaction(()=>{
+        const active=getContract(this.store,contract.id);
+        const request=active&&requestedMarkdown(active.goal);
+        const wb=this.get(workbenchId);
+        if(!active?.sessionId||active.runId||active.taskId||active.revision!==contract.revision||
+          active.sessionId!==contract.sessionId||!this.store.workbenchSessionActive(active.sessionId,workbenchId)||
+          !request||!wb||!findScenario(wb.scenarioId)?.artifactKinds.includes("markdown"))
+          throw Error("工作台保存请求已失效");
+        const title=cleanText(request.title||wb.name+"总结",120);
+        if(!title||plan.title!==title||clean(this.store,title)!==title||!answer.trim()||
+          answer!==answer.trim()||clean(this.store,answer)!==answer||redactSystemPromptLeak(answer).leaked)
+          throw Error("工作台待保存内容无效");
+        const bytes=Buffer.from(answer,"utf8");
+        if(bytes.length>25*1024*1024||bytes.toString("utf8")!==answer)throw Error("产物超出范围");
+        const hash=digest(bytes);
+        const root=fs.realpathSync(this.store.dir);
+        const dir=this.workbenchDir(workbenchId);
+        for(const folder of [this.fileRoot,dir]){
+          if(!fs.existsSync(folder))fs.mkdirSync(folder);
+          if(fs.lstatSync(folder).isSymbolicLink()||
+            fs.realpathSync(folder)!==path.resolve(root,path.relative(this.store.dir,folder)))throw Error("产物目录无效");
+        }
+        const previous=evidence(this.store,active).find(e=>e.kind==="artifact"&&e.payload.status==="reply_saved");
+        if(previous){
+          const p=previous.payload;
+          const artifact=this.getArtifact(workbenchId,p.artifactId);
+          if(!artifact||artifact.kind!=="markdown"||artifact.source!=="agent"||artifact.name!==title||
+            artifact.size!==bytes.length||this.artifactPath(artifact)!==path.join(dir,artifact.id+".md")||
+            !fs.lstatSync(this.artifactPath(artifact)).isFile()||
+            p.workbenchId!==workbenchId||p.sha256!==hash||p.bytes!==bytes.length||
+            !fs.readFileSync(this.artifactPath(artifact)).equals(bytes))throw Error("已有产物版本不符");
+          return {workbenchId,title,kind:"markdown",artifactId:artifact.id,bytes:bytes.length,sha256:hash};
+        }
+        const count=this.store.db.get<{n:number}>("SELECT COUNT(*) AS n FROM workbench_artifacts WHERE workbench_id=?",workbenchId);
+        if(!count||count.n>=MAX_ARTIFACTS)throw Error("工作台产物已达上限");
+        const artifactId=uid("wba"),file=path.join(dir,artifactId+".md");
+        const fd=fs.openSync(file,"wx");
+        created=file;
+        try{fs.writeFileSync(fd,bytes);}finally{fs.closeSync(fd);}
+        this.store.db.run(
+          "INSERT INTO workbench_artifacts (id,workbench_id,name,kind,mime,size,path,source,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          artifactId,workbenchId,title,"markdown",artifactKindInfo("markdown")!.mime,bytes.length,
+          path.relative(this.store.dir,file).split(path.sep).join("/"),"agent",nowIso());
+        const saved=this.getArtifact(workbenchId,artifactId);
+        if(!saved||saved.size!==bytes.length||!fs.readFileSync(this.artifactPath(saved)).equals(bytes))
+          throw Error("产物回读不符");
+        const receipt:SavedMarkdown={workbenchId,title,kind:"markdown",artifactId,bytes:bytes.length,sha256:hash};
+        appendEvidence(this.store,active,"artifact",{status:"reply_saved",...receipt});
+        confirm(receipt);
+        return receipt;
+      });
+    }catch(error){
+      if(created)try{fs.unlinkSync(created);}catch{/* Only this invocation's exclusive file. */}
+      throw error;
+    }
   }
 
   async saveArtifact(input: {
@@ -510,6 +666,7 @@ export class WorkbenchService {
       category: scenario?.category ?? "自定义",
       instructions: row.instructions,
       skillIds: parseIds(row.skill_ids_json),
+      ...(row.plugin_ids_json == null ? {} : {pluginIds:parseIds(row.plugin_ids_json)}),
       chatSessionId: row.chat_session_id ?? undefined,
       workspaceDir: row.workspace_dir || sessionWorkspace,
       pinned: Boolean(row.pinned),

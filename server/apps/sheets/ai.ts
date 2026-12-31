@@ -17,7 +17,7 @@
  *     （不抛异常），HTTP 层据此返回 400 / 502；
  *   - 本模块只读 store 与入参，不写数据库、不推进 revision。
  */
-import { Agent } from "@earendil-works/pi-agent-core";
+import { HeronAgent } from "../../harness.js";
 import type { Store } from "../../store.js";
 import { cleanText } from "../util.js";
 import {
@@ -366,7 +366,7 @@ const ACTION_SYSTEM: Record<SheetsAiAction, string> = {
   suggestChart:
     "任务：分析选中区域的数据结构，推荐一个最合适的图表类型。只输出一个 JSON 对象（不要代码围栏、不要说明文字），字段：type（column/bar/line/area/pie/scatter/radar/combo）、title（中文标题 ≤30 字）、xAxis（可选分类轴标题）、yAxis（可选数值轴标题）。",
   suggestConditionalFormat:
-    "任务：根据选中区域的数据，建议 1–5 条条件格式规则。只输出一个 JSON 对象（不要代码围栏、不要说明文字），格式：{\"rules\":[{\"range\":\"A2:A100\",\"rule\":{\"type\":\"cellIs\",\"operator\":\"greaterThan\",\"value1\":100,\"style\":{\"bg\":\"#fff2cc\",\"bold\":true}},\"reason\":\"中文原因\"}]}。type 只能是 cellIs/textContains/duplicate/dataBar/colorScale/iconSet/rank/custom；cellIs 需要 operator（greaterThan/lessThan/equal/between/notBetween）与 value1（between 需 value2），textContains 需要 text，rank 需要 rank（1-100），custom 需要 formula（以 = 开头），dataBar/colorScale/iconSet 可用 colors/iconSet；style 只接受视觉属性 bold/italic/color/bg/border*。range 必须在给出的区域内。",
+    "任务：根据选中区域的数据，建议 1–5 条条件格式规则。只输出一个 JSON 对象（不要代码围栏、不要说明文字），格式：{\"rules\":[{\"range\":\"A2:A100\",\"rule\":{\"type\":\"cellIs\",\"operator\":\"greaterThan\",\"value1\":100,\"style\":{\"bg\":\"#fff2cc\",\"bold\":true}},\"reason\":\"中文原因\"}]}。type 只能是 cellIs/textContains/duplicate/dataBar/colorScale/iconSet/rank/custom；cellIs 需要 operator（greaterThan/lessThan/equal/notEqual/lessThanOrEqual/greaterThanOrEqual/between/notBetween）与 value1（between 需 value2），textContains 需要 text，rank 需要 rank（1-100），custom 需要 formula（以 = 开头），dataBar/colorScale/iconSet 可用 colors/iconSet；style 只接受视觉属性 bold/italic/color/bg/border*。range 必须在给出的区域内。",
 };
 
 function contextLines(input: SheetsAiRunInput): string[] {
@@ -682,6 +682,9 @@ export function conditionalFormatRuleSummary(rule: ConditionalFormatRule): strin
       equal: "等于",
       between: "介于",
       notBetween: "不介于",
+      notEqual: "不等于",
+      lessThanOrEqual: "小于等于",
+      greaterThanOrEqual: "大于等于",
     };
     const operator = rule.operator ? operators[rule.operator] ?? rule.operator : "";
     details.push(`${operator} ${String(rule.value1 ?? "")}${rule.value2 !== undefined ? ` ~ ${String(rule.value2)}` : ""}`.trim());
@@ -983,7 +986,7 @@ async function resolveSheetsAiModel(store: Store): Promise<ResolvedSheetsAiModel
  */
 function createAgentRunner(store: Store, resolved: ResolvedSheetsAiModel): SheetsAiRunner {
   return async ({ system, user, temperature }) => {
-    const agent = new Agent({
+    const agent = new HeronAgent({
       initialState: {
         systemPrompt: system,
         model: resolved.model,
@@ -1011,7 +1014,7 @@ function createAgentRunner(store: Store, resolved: ResolvedSheetsAiModel): Sheet
       await Promise.race([
         agent.prompt(user),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new SheetsAiTimeoutError()), SHEETS_AI_TIMEOUT_MS);
+          timer = setTimeout(() => { agent.abort(); reject(new SheetsAiTimeoutError()); }, SHEETS_AI_TIMEOUT_MS);
         }),
       ]);
     } finally {

@@ -301,6 +301,7 @@ export type ConditionalRuleType =
   | "custom";
 
 export type ComparisonOperator = "greaterThan" | "lessThan" | "equal" | "between" | "notBetween";
+export type ConditionalOperator = ComparisonOperator | "notEqual" | "lessThanOrEqual" | "greaterThanOrEqual";
 
 export type CFThresholdType = "auto" | "min" | "max" | "number" | "percent" | "percentile";
 
@@ -324,7 +325,7 @@ export type CFDataBarStyle = "gradient" | "solid";
 
 export interface ConditionalFormatRule {
   type: ConditionalRuleType;
-  operator?: ComparisonOperator;
+  operator?: ConditionalOperator;
   value1?: number | string;
   value2?: number | string;
   text?: string;

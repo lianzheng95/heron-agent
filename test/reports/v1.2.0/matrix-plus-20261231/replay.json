@@ -1,0 +1,247 @@
+{
+  "summary": {
+    "tasks": 415,
+    "turns": 943,
+    "withPrior": 215,
+    "withCurrent": 74,
+    "frozen": 340,
+    "frozenGuard": 320,
+    "priorPass": 278,
+    "affected": 27,
+    "passAffected": 0,
+    "read": 25,
+    "review": 3
+  },
+  "flags": [
+    {
+      "id": "p-webpage_diff-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-core-3",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [
+        "按原始数量和单价逐行复算，核实撤销项、固定费用和变更范围"
+      ],
+      "lookup": false
+    },
+    {
+      "id": "p-calendar-5",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-calendar-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-obsidian-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-wechat-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-alipay-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-personal_finance-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-apple_health-3",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [
+        "逐日核对归档极值，区分并列、不同数值和缺失记录"
+      ],
+      "lookup": false
+    },
+    {
+      "id": "p-office_sheets-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-office_slides-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "p-office_core-5",
+      "turn": 3,
+      "priorPass": false,
+      "plugin": true,
+      "codes": [
+        "有不同地点记录，按项目、来源和确认状态逐一核实"
+      ],
+      "lookup": false
+    },
+    {
+      "id": "w-creative-design-1",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-creative-design-2",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-ecommerce-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-teaching-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-healthcare-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-academic-research-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-legal-1",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-project-management-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-data-analysis-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-sales-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-career-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-story-1",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-game-production-3",
+      "turn": 1,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-travel-planning-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-accounting-4",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    },
+    {
+      "id": "w-accounting-5",
+      "turn": 2,
+      "priorPass": false,
+      "plugin": false,
+      "codes": [],
+      "lookup": true
+    }
+  ]
+}

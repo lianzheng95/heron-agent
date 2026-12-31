@@ -104,6 +104,7 @@ import type {
   ChartType,
   CleanRangePayload,
   ComparisonOperator,
+  ConditionalOperator,
   ComputedCellValue,
   ConditionalFormatRule,
   ConditionalMatch,
@@ -332,7 +333,7 @@ interface CommentDraft {
 interface ConditionalFormatDraft {
   range: string;
   type: ConditionalRuleType;
-  operator: ComparisonOperator;
+  operator: ConditionalOperator;
   value1: string;
   value2: string;
   text: string;
@@ -437,6 +438,12 @@ const OPERATOR_OPTIONS: Array<{ value: ComparisonOperator; label: string }> = [
   { value: "equal", label: "等于" },
   { value: "between", label: "介于" },
   { value: "notBetween", label: "不介于" },
+];
+const CONDITIONAL_OPERATORS: Array<{ value: ConditionalOperator; label: string }> = [
+  ...OPERATOR_OPTIONS,
+  { value: "notEqual", label: "不等于" },
+  { value: "lessThanOrEqual", label: "小于等于" },
+  { value: "greaterThanOrEqual", label: "大于等于" },
 ];
 
 function uid(prefix: string): string {
@@ -6065,9 +6072,9 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
                     className="office-select"
                     aria-label="比较方式"
                     value={cfDraft.operator}
-                    onChange={(event) => setCfDraft({ ...cfDraft, operator: event.target.value as ComparisonOperator })}
+                    onChange={(event) => setCfDraft({ ...cfDraft, operator: event.target.value as ConditionalOperator })}
                   >
-                    {OPERATOR_OPTIONS.map((entry) => (
+                    {CONDITIONAL_OPERATORS.map((entry) => (
                       <option key={entry.value} value={entry.value}>
                         {entry.label}
                       </option>
@@ -6379,7 +6386,7 @@ export function OfficeEditor({ id, onClose, notify }: OfficeEditorProps) {
                           }
                           if (rule.type === "custom") return `公式 ${rule.formula ?? ""}`;
                           const operatorLabel =
-                            OPERATOR_OPTIONS.find((entry) => entry.value === rule.operator)?.label ?? "比较";
+                            CONDITIONAL_OPERATORS.find((entry) => entry.value === rule.operator)?.label ?? "比较";
                           return `${operatorLabel} ${rule.value1}${rule.value2 !== undefined ? ` ~ ${rule.value2}` : ""}`;
                         })
                         .join("、")}

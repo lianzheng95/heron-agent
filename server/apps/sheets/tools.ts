@@ -6,8 +6,9 @@
  * 聊天/worker 的 prompt），但都写清「何时用 + 返回什么」。
  */
 import { officeDb } from "../db.js";
+import {exportBasename,writeExportFile} from "../docs/export.js";
 import { cleanText } from "../util.js";
-import { isRevisionConflict, parseExpectedRevision } from "../revision.js";
+import { isRevisionConflict, observeOfficeCreation, parseExpectedRevision } from "../revision.js";
 import type { OfficeDb } from "../db.js";
 import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "../../plugins/types.js";
 import * as svc from "./service.js";
@@ -16,6 +17,8 @@ import { PIVOT_AGGREGATE_LABELS, pivotDisplayEntries, pivotValueLabel } from "./
 import { exportWorkbookFile, importCsvSheets, importXlsxSheets, isSheetExportFormat } from "./export.js";
 import { auditFormulas, formulaAuditSummary } from "./validate.js";
 import { describeSheetFilter } from "./model.js";
+import { writeFeedback } from "./text-checks.js";
+import { clean } from "../../quality.js";
 import type { CellStylePatch, ChartType } from "./model.js";
 
 function text(body: string, isError = false): ToolExecutionResult {
@@ -327,13 +330,15 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           trashed: args.trashed === true,
           folderId: parameterText(args.folderId, 80) || undefined,
         });
-        if (!items.length) return "还没有匹配的在线表格。可以用 sheets_create 新建。";
+        if (!items.length) return "没有找到匹配的在线表格。";
+        context.onOfficeTarget?.("sheets");
         return `找到 ${items.length} 个表格：\n${items.map(itemLine).join("\n")}`;
       });
     },
   },
   {
     name: "sheets_search",
+    keywords: "在线表格 电子表格 云表格 工作簿",
     label: "搜索表格",
     description: "按关键词搜索表格标题与单元格内容。不知道表格在哪时先搜；返回命中表格 id、标题与内容片段。",
     risk: "read",
@@ -347,6 +352,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
         const query = parameterText(args.query, 100);
         if (!query) throw new svc.SheetsError(400, "bad_request", "缺少 query");
         const hits = svc.searchSheetItems(dbOf(context), query, 20);
+        if(hits.length)context.onOfficeTarget?.("sheets");
         if (!hits.length) return `没有找到与「${query}」相关的表格。`;
         return `找到 ${hits.length} 个相关表格：\n${hits
           .map((hit) => `- 《${hit.title}》id=${hit.id}，revision=${hit.revision}${hit.snippet ? `\n  ${hit.snippet}` : ""}`)
@@ -356,6 +362,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
   },
   {
     name: "sheets_create",
+    keywords: "创建在线表格 新建表格 工作簿",
     label: "新建表格",
     description: "新建在线表格，可指定模板或工作表。需要从零建表时用；返回表格 id 与工作表列表。",
     risk: "write",
@@ -381,7 +388,9 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           sheets: args.sheets,
         });
         const workbook = svc.readWorkbook(dbOf(context), item.id);
-        return `已创建表格《${item.title}》（id=${item.id}），工作表：${workbook.workbook.sheets
+        observeOfficeCreation(dbOf(context),"office_sheets",item.id,item.revision);
+        context.onWorkbookCreated?.(item.id);
+        return `已创建表格《${item.title}》（id=${item.id}），${item.folderId?"云空间 folderId="+item.folderId+"，":""}工作表：${workbook.workbook.sheets
           .map((sheet) => `${sheet.name}(${sheet.id})`)
           .join("、")}。可用 sheets_write_range 写入数据。`;
       });
@@ -417,6 +426,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           { title: args.title, folderId: args.folderId },
           imported,
         );
+        context.onWorkbookCreated?.(item.id);
         const warnings = imported.flatMap((sheet) => sheet.warnings ?? []);
         const warningText = warnings.length
           ? `\n导入提示（${warnings.length} 条，已忽略不支持的内容）：${warnings.slice(0, 5).join("；")}${
@@ -437,6 +447,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
   },
   {
     name: "sheets_get_workbook",
+    keywords: "在线表格 工作表 表格结构",
     label: "读取工作簿",
     description: "读取表格结构、工作表与公式错误摘要。修改表格前先读；返回工作表 id/行列/用量。",
     risk: "read",
@@ -470,6 +481,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
   },
   {
     name: "sheets_read_range",
+    keywords: "在线表格 单元格 读取表格 表格数据",
     label: "读取区域",
     description: "读取单元格区域的输入、公式与计算值。查看某段数据时用；返回 ref、显示值与公式。",
     risk: "read",
@@ -486,6 +498,8 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           parameterText(args.sheetId, 80),
           parameterText(args.range, 100),
         );
+        if(range.cells.length<=150)context.onOfficeInput?.({id:parameterText(args.id,80),revision:range.revision,
+          sheet:{id:range.sheetId,cells:range.cells.map(cell=>cell.ref)}});
         return `工作表「${range.sheetName}」区域 ${range.range}（${range.cells.length} 个非空单元格，revision=${range.revision}）：\n${formatLines(range)}`;
       });
     },
@@ -520,7 +534,11 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           },
           expectedOf(args),
         );
-        return `已写入「${result.sheetName}」区域 ${result.range}（${result.updated} 个单元格，revision=${result.revision}）。结果：${summarizeCells(result.cells)}`;
+        // A diagnostic must never turn a committed write into a failed tool call.
+        let notice = "";
+        try { notice = writeFeedback(result, args.values, value => clean(context.store, value) === value); }
+        catch { /* Delivery independently checks the stored revision. */ }
+        return `已写入「${result.sheetName}」区域 ${result.range}（${result.updated} 个单元格，revision=${result.revision}）。${notice}结果：${summarizeCells(result.cells)}`;
       });
     },
   },
@@ -1160,6 +1178,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
   },
   {
     name: "sheets_export",
+    keywords: "导出 xlsx",
     label: "导出表格",
     description: "导出为 xlsx/csv/tsv/html/json 并返回下载接口；XLSX 含原生 Excel 图表与透视表。用户要文件或备份时用。",
     risk: "write",
@@ -1169,6 +1188,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
         id: { type: "string", description: "表格 id" },
         format: { type: "string", enum: ["xlsx", "csv", "tsv", "html", "json"], description: "导出格式" },
         sheetId: { type: "string", description: "csv/tsv 指定工作表" },
+        filename:{type:"string",description:"需保存副本时指定 .xlsx 文件名，不含路径。"},
       },
       required: ["id", "format"],
     },
@@ -1189,6 +1209,10 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
           title: row.title,
           resolveImage: (url) => readUploadedImageDataUrl(context.store, url)?.dataUrl,
         });
+        const name=exportBasename(args.filename,format);
+        const copy=!name&&format==="xlsx"?context.saveRequestedCopy?.(row.id,row.revision,file.buffer):undefined;
+        const saved=name?writeExportFile(context.store,name,file.buffer).relativePath:copy?.relativePath;
+        if(format==="xlsx")context.onOfficeExport?.(row.id,row.revision,"xlsx",copy?.buffer??file.buffer,saved);
         const size = file.buffer.length < 1024 ? `${file.buffer.length} B` : `${(file.buffer.length / 1024).toFixed(1)} KB`;
         const sheetQuery = parameterText(args.sheetId, 80) ? `&sheet=${encodeURIComponent(parameterText(args.sheetId, 80))}` : "";
         const warnings = file.warnings?.length
@@ -1197,7 +1221,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
             }`
           : "";
         return text(
-          `已生成 ${format.toUpperCase()}（${file.filename}，${size}）。下载接口：GET /api/office/sheets/${row.id}/export?format=${format}${sheetQuery}（在 Heron 浏览器界面打开即可保存文件）。${warnings}`,
+          `已生成 ${format.toUpperCase()}（${file.filename}，${size}）。${saved?(copy?.reused?"已复用同版副本 ":"已保存副本 ")+saved+"。":""}下载接口：GET /api/office/sheets/${row.id}/export?format=${format}${sheetQuery}（在 Heron 浏览器界面打开即可保存文件）。${warnings}`,
         );
       } catch (error) {
         return text(svc.isSheetsError(error) ? error.message : `导出失败：${messageOf(error)}`, true);

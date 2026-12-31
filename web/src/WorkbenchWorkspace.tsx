@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { addRssSource, applyTemplate, getChatMessages, streamChat } from "./api";
+import { SkydivePanel } from "./SkydivePanel";
 import { ConversationSurface } from "./ConversationSurface";
 import { nextTurnSuggestion } from "./ChatPanel";
 import { Markdown } from "./Markdown";
@@ -254,13 +255,16 @@ function ScenarioFormModal({
   subtitle?: string;
   submitLabel?: string;
   onClose: () => void;
-  onSubmit: (input: { scenarioId: string; name: string; instructions: string; skillIds: string[] }) => Promise<void>;
+  onSubmit: (input: { scenarioId: string; name: string; instructions: string; skillIds: string[]; pluginIds?:string[] }) => Promise<void>;
 }) {
   const [scenarioId, setScenarioId] = useState(initial?.scenarioId ?? scenario?.id ?? catalog.scenarios[0]?.id ?? "");
   const selected = catalog.scenarios.find((entry) => entry.id === scenarioId);
   const [name, setName] = useState(initial?.name ?? scenario?.name ?? "");
   const [instructions, setInstructions] = useState(initial?.instructions ?? scenario?.instructions ?? "");
   const [skillIds, setSkillIds] = useState<string[]>(initial?.skillIds ?? scenario?.skillIds ?? []);
+  const [pluginIds, setPluginIds] = useState<string[] | undefined>(initial?.pluginIds);
+  const candidates = (selected?.pluginIds ?? []).filter(id => id !== "office_slides" || !selected?.artifactKinds.includes("pptx"));
+  const selectedIds = candidates.filter(id => !pluginIds || pluginIds.includes(id));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -271,6 +275,7 @@ function ScenarioFormModal({
       setName(next?.name ?? "");
       setInstructions(next?.instructions ?? "");
       setSkillIds(next?.skillIds ?? []);
+      setPluginIds(undefined);
     }
   };
 
@@ -286,7 +291,7 @@ function ScenarioFormModal({
     setSaving(true);
     setError("");
     try {
-      await onSubmit({ scenarioId, name: name.trim(), instructions: instructions.trim(), skillIds });
+      await onSubmit({ scenarioId, name: name.trim(), instructions: instructions.trim(), skillIds, pluginIds });
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "保存失败");
@@ -298,7 +303,7 @@ function ScenarioFormModal({
   return (
     <Modal
       title={title ?? (initial ? "工作台设置" : "创建专属工作台")}
-      subtitle={subtitle ?? (initial ? "调整名称、要求与技能。" : "选场景，补充名称、要求与技能。")}
+      subtitle={subtitle ?? (initial ? "调整名称、要求、插件与技能。" : "选场景，设置名称、要求、插件与技能。")}
       onClose={onClose}
       wide
       footer={
@@ -354,6 +359,21 @@ function ScenarioFormModal({
           placeholder="例如：结论先行，所有数字注明来源；输出中文；不要写投资评级。"
         />
       </label>
+      {candidates.length > 0 && <div className="wb-skill-picker">
+        <div className="wb-field-label">领域插件（{selectedIds.length} / {candidates.length}）</div>
+        <div className="wb-skill-grid">
+          {candidates.map(id => {
+            const plugin = catalog.plugins?.find(p => p.id === id);
+            const chosen = selectedIds.includes(id);
+            return <button key={id} type="button" aria-pressed={chosen}
+              className={`wb-skill-chip ${chosen ? "active" : ""}`}
+              onClick={() => setPluginIds(chosen ? selectedIds.filter(p => p !== id) : [...selectedIds,id])}>
+              {chosen && <span aria-hidden="true">✓</span>}{plugin?.name ?? id}{plugin?.enabled === false && "（已停用）"}
+            </button>;
+          })}
+        </div>
+        <small>仅影响此工作台。仍受全局插件开关限制，文件与交付工具单独提供。</small>
+      </div>}
       <div className="wb-skill-picker">
         <div className="wb-field-label">启用技能（{skillIds.length}）</div>
         <div className="wb-skill-grid">
@@ -728,6 +748,7 @@ function WorkbenchChat({
   customSkills,
   onWorkspaceChanged,
   onSaveArtifact,
+  onArtifactSaved,
   onToast,
 }: {
   workbench: Workbench;
@@ -739,6 +760,7 @@ function WorkbenchChat({
   mentions?: ChatEntityRef[];
   customSkills?: CustomSkill[];
   onWorkspaceChanged: (nextDir: string) => Promise<void>;
+  onArtifactSaved: (title: string) => void;
   onSaveArtifact: (message: ChatMessage, kind: WorkbenchArtifactKind, title: string) => Promise<void>;
   onToast: (message: string) => void;
 }) {
@@ -746,6 +768,8 @@ function WorkbenchChat({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [streaming, setStreaming] = useState(false);
+  const streamingRef = useRef(false);
+  const sendVersion = useRef(0);
   const [draft, setDraft] = useState<{ text: string; nonce: number } | undefined>(undefined);
   const [saveTarget, setSaveTarget] = useState<ChatMessage | null>(null);
 
@@ -756,10 +780,11 @@ function WorkbenchChat({
       return;
     }
     let cancelled = false;
+    const version = sendVersion.current;
     setLoading(true);
     getChatMessages(sessionId)
       .then((list) => {
-        if (!cancelled) setMessages(list);
+        if (!cancelled && version === sendVersion.current && !streamingRef.current) setMessages(list);
       })
       .catch((cause: unknown) => {
         if (!cancelled) onToast(cause instanceof Error ? cause.message : "对话加载失败");
@@ -774,7 +799,10 @@ function WorkbenchChat({
 
   const send = async (rawText: string, references?: ChatEntityRef[]) => {
     const text = rawText.trim();
-    if (!text || streaming || !sessionId) return;
+    if (!text || streamingRef.current || !sessionId) return;
+    streamingRef.current = true;
+    const turn = ++sendVersion.current;
+    let completed = false;
     setStreaming(true);
     const assistantId = localMessageId();
     const userMessage: ChatMessage = {
@@ -800,7 +828,9 @@ function WorkbenchChat({
     };
     const refreshFromServer = () => {
       void getChatMessages(sessionId)
-        .then((list) => setMessages(list))
+        .then((list) => {
+          if (turn === sendVersion.current && !streamingRef.current) setMessages(list);
+        })
         .catch(() => {
           // Keep the local streamed copy if the refresh fails.
         });
@@ -810,6 +840,7 @@ function WorkbenchChat({
         text,
         {
           onDelta: (delta) => updateAssistant((message) => ({ ...message, text: message.text + delta })),
+          onReplace: (text) => updateAssistant((message) => ({ ...message, text })),
           onThinking: (delta) =>
             updateAssistant((message) => ({ ...message, thinking: (message.thinking ?? "") + delta })),
           onTool: (event) => {
@@ -848,14 +879,15 @@ function WorkbenchChat({
               return current;
             });
           },
+          onWorkbenchArtifact: (receipt) => {
+            if (receipt.workbenchId === workbench.id) onArtifactSaved(receipt.title);
+          },
           onDone: () => {
-            setStreaming(false);
-            refreshFromServer();
+            completed = true;
           },
           onError: (message) => {
+            completed = false;
             updateAssistant((item) => ({ ...item, text: `${item.text}\n\n[错误] ${message}` }));
-            setStreaming(false);
-            refreshFromServer();
           },
         },
         sessionId,
@@ -865,12 +897,15 @@ function WorkbenchChat({
         },
       );
     } catch (cause) {
+      completed = false;
       updateAssistant((message) => ({
         ...message,
         text: `${message.text}\n\n[错误] ${cause instanceof Error ? cause.message : String(cause)}`,
       }));
     } finally {
+      streamingRef.current = false;
       setStreaming(false);
+      if (completed) refreshFromServer();
     }
   };
 
@@ -1014,11 +1049,11 @@ export function WorkbenchWorkspace({
     rootRef.current?.scrollTo({ top: 0 });
   }, [activeWorkbenchId]);
 
-  const showToast = (message: string) => {
+  const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(""), 3_200);
-  };
+  }, []);
 
   const load = async () => {
     setLoading(true);
@@ -1112,6 +1147,7 @@ export function WorkbenchWorkspace({
     name: string;
     instructions: string;
     skillIds: string[];
+    pluginIds?: string[];
   }) => {
     let workbenchId: string;
     if (configWorkbench) {
@@ -1119,6 +1155,7 @@ export function WorkbenchWorkspace({
         name: input.name,
         instructions: input.instructions,
         skillIds: input.skillIds,
+        pluginIds: input.pluginIds,
       });
       workbenchId = configWorkbench.id;
     } else {
@@ -1172,6 +1209,7 @@ export function WorkbenchWorkspace({
       scenarioId: detail.workbench.scenarioId,
       instructions: detail.workbench.instructions,
       skillIds: detail.workbench.skillIds,
+      pluginIds: detail.workbench.pluginIds,
     };
     try {
       await navigator.clipboard.writeText(JSON.stringify(config, null, 2));
@@ -1183,7 +1221,7 @@ export function WorkbenchWorkspace({
 
   const removeWorkbench = async () => {
     if (!detail) return;
-    if (!window.confirm(`删除工作台「${detail.workbench.name}」及其专属对话和所有产物？此操作不可撤销。`)) return;
+    if (!window.confirm(`删除工作台「${detail.workbench.name}」及其专属对话和所有产物？关联的监控和计划将暂停，分支对话只能查看历史。此操作不可撤销。`)) return;
     try {
       await deleteWorkbench(detail.workbench.id);
       backToCatalog();
@@ -1421,10 +1459,19 @@ export function WorkbenchWorkspace({
                 <small>{detail.scenario.category}</small>
               </div>
             </div>
-            <div className="wb-tool-row">
-              <span className="wb-label">已配置工具</span>
-              {detail.scenario.tools.map((tool) => <span key={tool} className="wb-tool-pill">{tool}</span>)}
-            </div>
+            {detail.scope && (
+              <details className="wb-capabilities">
+                <summary>可用范围 · {detail.scope.plugins.length} 个插件 · {detail.scope.tools.length} 个插件工具</summary>
+                {detail.scope.plugins.map(plugin => (
+                  <div className="wb-tool-row" key={plugin.id}>
+                    <span className="wb-label">{plugin.name}</span>
+                    {plugin.tools.length ? plugin.tools.map(tool => (
+                      <span key={tool} className="wb-tool-pill">{tool}</span>
+                    )) : <span className="wb-tool-pill">信息源接入</span>}
+                  </div>
+                ))}
+              </details>
+            )}
             <div className="wb-tool-row">
               <span className="wb-label">技能</span>
               {catalog?.skills
@@ -1433,6 +1480,9 @@ export function WorkbenchWorkspace({
             </div>
           </div>
 
+          {detail.workbench.scenarioId === "always-on" && (
+            <SkydivePanel key={detail.workbench.id} board={detail.workbench.id} refresh={refreshDetail} />
+          )}
           {detail.workbench.scenarioId === "ai-frontier" && (
             <div className="ai-frontier-bar">
               <div className="ai-frontier-bar-head">
@@ -1450,7 +1500,7 @@ export function WorkbenchWorkspace({
                     onClick={async () => {
                       setFrontierBusy("labs");
                       try {
-                        await applyTemplate("ai-frontier-labs");
+                        await applyTemplate("ai-frontier-labs", detail.workbench.id);
                         showToast("已启用七大实验室追踪");
                       } catch (e) {
                         showToast(e instanceof Error ? e.message : "启用失败");
@@ -1468,8 +1518,8 @@ export function WorkbenchWorkspace({
                     onClick={async () => {
                       setFrontierBusy("wechat");
                       try {
-                        await applyTemplate("ai-wechat-media");
-                        showToast("已启用机器之心与量子位追踪");
+                        await applyTemplate("ai-wechat-media", detail.workbench.id);
+                        showToast("已启用量子位与雷峰网追踪");
                       } catch (e) {
                         showToast(e instanceof Error ? e.message : "启用失败");
                       } finally {
@@ -1477,7 +1527,7 @@ export function WorkbenchWorkspace({
                       }
                     }}
                   >
-                    {frontierBusy === "wechat" ? "启用中…" : "📰 启用机器之心 / 量子位"}
+                    {frontierBusy === "wechat" ? "启用中…" : "📰 启用量子位 / 雷峰网"}
                   </button>
                 </div>
               </div>
@@ -1490,7 +1540,7 @@ export function WorkbenchWorkspace({
                   "Qwen Blog",
                   "ByteDance Seed",
                   "Hugging Face",
-                  "机器之心",
+                  "雷峰网",
                   "量子位",
                 ].map((label) => (
                   <span key={label} className="ai-frontier-chip">{label}</span>
@@ -1558,6 +1608,11 @@ export function WorkbenchWorkspace({
                   showToast("已切换该工作台的工作区目录");
                 }}
                 onSaveArtifact={saveMessageArtifact}
+                onArtifactSaved={(title) => {
+                  showToast("已保存工作台产物《" + title + "》");
+                  void refreshDetail();
+                  void refreshAll();
+                }}
                 onToast={showToast}
               />
             </section>
@@ -1633,8 +1688,8 @@ export function WorkbenchWorkspace({
           title={configWorkbench ? "配置并开启对话" : "配置工作台"}
           subtitle={
             configWorkbench
-              ? "调整名称、要求与技能，已有对话和产物保留。"
-              : "补充名称、要求与技能，然后开启对话。"
+              ? "调整名称、要求、插件与技能，已有对话和产物保留。"
+              : "设置名称、要求、插件与技能，然后开启对话。"
           }
           submitLabel="开启对话"
           onClose={() => {
@@ -1657,6 +1712,7 @@ export function WorkbenchWorkspace({
               name: input.name,
               instructions: input.instructions,
               skillIds: input.skillIds,
+              pluginIds: input.pluginIds,
             });
             await refreshDetail();
             await refreshAll();

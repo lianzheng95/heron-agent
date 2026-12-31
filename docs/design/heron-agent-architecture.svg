@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="heron-title heron-info" viewBox="0 0 760 698" width="760" height="698">
+    <title id="heron-title">Heron Agent 的两种对话入口、常驻调度和共享执行框架</title>
+    <desc id="heron-info">自由任务从全部已启用插件中选用能力。工作台按场景组合插件、技能和交付方式。两种对话可以派发后台任务。Heron 先确定本轮授权范围，自由任务从中按需发现工具。前台对话或后台 Worker 使用 DeepSeek Harness 执行，通过工具网关调用插件，结果经核验后交付。数据源经轮询或推送产生事件，由常驻控制面匹配监控，定时计划也可唤起后台任务。</desc>
+    <defs>
+      <marker id="heron-line" viewBox="0 0 10 10" refX="8.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+        <path d="M1 1L8.5 5 1 9" fill="none" stroke="#2e81d0" stroke-width="1.6px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+      </marker>
+      <marker id="heron-dash" viewBox="0 0 10 10" refX="8.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+        <path d="M1 1L8.5 5 1 9" fill="none" stroke="#bd6d34" stroke-width="1.6px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone1"/>
+      </marker>
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+    </defs>
+    <style>@media (prefers-color-scheme:dark){.base{fill:#181818}.tone0{stroke:#9dd0ff}.tone1{stroke:#f7b380}.tone2{fill:#282828;stroke:#8e8e8e}.tone3{fill:#181818;stroke:#8e8e8e}.tone4{stroke:#494949}.tone5{stroke:#ffffff}.tone6{fill:#23292f;stroke:#9dd0ff}.tone7{stroke:#8e8e8e}.tone8{fill:#33281f;stroke:#f7b380}.tone9{fill:#ffffff}.tone10{fill:#202020}.tone11{fill:#c3c3c3}.tone12{fill:#23292f;stroke:#5d7790}.tone13{fill:#9dd0ff}.tone14{fill:#f7b380}}</style>
+<rect width="760" height="698" fill="#ffffff" class="base"/>
+<g id="heron-scene">
+<rect x="2" y="548.2" width="756" height="147.79999999999995" rx="12" fill="#f7f7f7" stroke="none" class="tone10"/>
+<text x="4" y="22" font-size="19px" text-anchor="start" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">Heron Agent</text>
+<text x="141" y="22" font-size="14px" text-anchor="start" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">任务与能力架构</text>
+<path d="M427 17h27" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<text x="464" y="21" font-size="12px" text-anchor="start" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">任务执行</text>
+<path d="M538 17h27" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-dasharray="4px, 4px" marker-start="none" marker-end="url(#heron-dash)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone1"/>
+<text x="575" y="21" font-size="12px" text-anchor="start" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">事件与调度</text>
+<g transform="translate(128.44 81) matrix(0.987 0.21714 -0.5231100000000001 0.7106399999999999 0 0) translate(-42 -28)">
+        <path d="M0 54H82l2 4H2Z M82 0l2 4v54l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect width="82" height="54" rx="3" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M0 11H82 M14 21H52M14 26H41" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M6 6H8M12 6H14M18 6H20" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+        <rect x="8" y="33" width="66" height="14" rx="6" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <path d="M15 40h4m-2-2v4M25 40H48M62 40H69M66 37l3 3-3 3" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+      </g>
+<g transform="translate(384.56 81) matrix(0.987 0.21714 -0.5231100000000001 0.7106399999999999 0 0) translate(-42 -28)">
+        <path d="M-4 45L-4 0H25L31 5H79V45Z" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <path d="M0 54H82l2 4H2Z M82 8l2 4v46l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect y="8" width="82" height="46" rx="2" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M28 8V54M0 18H28M0 30H28M0 42H28M52 15V47" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M7 14H20M7 24H17M7 36H23M7 47h11" fill="none" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone7"/>
+        <path d="M35 16H46V26H35ZM58 16H75V33H58Z" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <path d="M35 32H46V46H35ZM58 39H75V46H58Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <path d="M62 28v-5m4 5V20m4 8v-3" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+      </g>
+<g transform="translate(616.36 81) matrix(0.987 0.21714 -0.5231100000000001 0.7106399999999999 0 0) translate(-42 -28)">
+        <path d="M0 53H82l2 4H2Z M82 4l2 4v49l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect y="4" width="82" height="49" rx="3" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M7 13H70M7 25H70M7 37H70M7 49H70" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M9 18h3m-3 12h3M9 42h3M17 18H33M17 30H39M17 42H30" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone1"/>
+        <circle cx="60" cy="20" r="20" fill="#fef1e7" stroke="#bd6d34" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone8"/>
+        <circle cx="60" cy="20" r="16" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M60 8v2M48 20h2M72 20h-2M60 30v2" fill="none" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone7"/>
+        <path d="M60 12v8l7 3" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone1"/>
+      </g>
+<text x="128.44" y="135" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">自由任务</text>
+<text x="384.56" y="135" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">工作台任务</text>
+<text x="616.36" y="135" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">常驻控制面</text>
+<text x="128.44" y="156" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">全部已启用插件</text>
+<text x="384.56" y="156" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">场景插件与共享工具</text>
+<text x="616.36" y="156" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">来源事件与定时计划</text>
+<text x="128.44" y="174" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">按对话目标跨域组合</text>
+<text x="384.56" y="174" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">专属会话、技能与交付规范</text>
+<text x="616.36" y="174" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">匹配监控，按需调度</text>
+<path d="M128.44 185V193q0 7 7 7H377.56q7 0 7 -7V185" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<path d="M256.5 200V217" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<rect x="93.5" y="221" width="326" height="56" rx="9" fill="#ebf5ff" stroke="#92bee7" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone12"/>
+<text x="256.5" y="243" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">Heron 确定授权与可见工具</text>
+<text x="256.5" y="263" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">开关与任务约束 · 按需发现 · 委托权限</text>
+<path d="M616.36 185V220" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-dasharray="4px, 4px" marker-start="none" marker-end="url(#heron-dash)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone1"/>
+<text x="616.36" y="246" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">后台 Worker</text>
+<text x="616.36" y="265" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">按次启动，继承委托权限</text>
+<path d="M559.36 242H425.5" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-dasharray="4px, 4px" marker-start="none" marker-end="url(#heron-dash)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone1"/>
+<path d="M256.5 283V306.25" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<g transform="translate(78.28 350) matrix(0.7244999999999999 0.15938999999999998 -0.38398499999999997 0.5216399999999999 0 0) translate(-42 -28)">
+        <path d="M5 17H73V54H5Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <path d="M5 9H73V46H5Z" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M5 1H73V38H5Z" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M15 1V38M23 12H60M23 19H51M23 26H55" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M55 1V14L61 10L66 14V1Z" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+      </g>
+<g transform="translate(256.5 350) matrix(1.0395 0.22869000000000003 -0.5509350000000001 0.74844 0 0) translate(-42 -28)">
+        <path d="M11 59H77l2 4H13ZM77 1l2 4v58l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <path d="M21 1v-7M31 1v-7M41 1v-7M51 1v-7M61 1v-7M71 1v-7M21 63v7M31 63v7M41 63v7M51 63v7M61 63v7M71 63v7M11 10H2M11 20H2M11 30H2M11 40H2M11 50H2M79 10H88M79 20H88M79 30H88M79 40H88M79 50H88" fill="none" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone7"/>
+        <rect x="11" y="1" width="66" height="58" rx="5" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <rect x="19" y="9" width="50" height="42" rx="4" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M31 29a13 13 0 0 1 23-7l2 3m0-7v7h-7M57 32a13 13 0 0 1-23 6l-2-3m0 7v-7h7" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+        <circle cx="44" cy="30" r="3" fill="#2e81d0" stroke="none" class="tone13"/>
+      </g>
+<g transform="translate(616.36 350) matrix(0.9450000000000001 0.2079 -0.50085 0.6804 0 0) translate(-42 -28)">
+        <path d="M9 8H68V57H9Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <path d="M15 2H59L72 15V51H15Z" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M59 2V15H72M24 23H61M24 30H53M24 37H42" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M24 13H42" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+        <circle cx="65" cy="43" r="15" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <path d="M58 43l5 5 9-10" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+      </g>
+<text x="78.28" y="408" font-size="14px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">个人记忆</text>
+<text x="78.28" y="427" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">按需读取</text>
+<text x="256.5" y="408" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">DSH 执行循环</text>
+<text x="256.5" y="427" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">模型推理与工具调用</text>
+<text x="616.36" y="408" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">核验与交付</text>
+<text x="616.36" y="427" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">答复、产物或通知</text>
+<path d="M124.48 350H194.55" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<path d="M323.7 350H558.61" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<text x="436.43" y="340" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">执行结果</text>
+<path d="M256.5 436V460" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="url(#heron-line)" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<rect x="130.5" y="465" width="252" height="39" rx="9" fill="#ebf5ff" stroke="#92bee7" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone12"/>
+<text x="185.5" y="490" font-size="14px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">工具网关</text>
+<text x="291.5" y="489" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">逐次校验，记录回执</text>
+<path d="M256.5 509V523" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="none" marker-end="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<path d="M128.44 544.2V531q0 -8 8 -8H376.56q8 0 8 8V544.2" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-dasharray="none" marker-start="url(#heron-line)" marker-end="url(#heron-line)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone0"/>
+<path d="M422.36 552.4V532q0 -7 7 -7H746q8 0 8 -8V89q0 -8 -8 -8H678.3100000000001" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-dasharray="4px, 4px" marker-start="none" marker-end="url(#heron-dash)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone1"/>
+<path d="M616.36 547.15V525" fill="none" stroke="#bd6d34" stroke-width="1.45px" stroke-dasharray="4px, 4px" marker-start="none" marker-end="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" class="tone1"/>
+<text x="578.28" y="515" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">数据源轮询或推送</text>
+<g transform="translate(128.44 586) matrix(0.9555000000000001 0.21021000000000004 -0.5064150000000001 0.68796 0 0) translate(-42 -28)">
+        <g>
+        <path d="M0 53H85l2 4H2ZM85 1l2 4v52l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect x="0" y="1" width="85" height="52" rx="3" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M7 9H22M7 45H22M60 9H76M60 45H76" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+      </g>
+        <path d="M22 8H57V45H22Z" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M28 16H45M28 23H51M28 30H41M28 37H36" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+        <path d="M43 39L46 30 64 12 70 18 52 36ZM46 30L52 36M61 15L67 21" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+      </g>
+<g transform="translate(384.56 586) matrix(0.9555000000000001 0.21021000000000004 -0.5064150000000001 0.68796 0 0) translate(-42 -28)">
+        <g>
+        <path d="M0 53H85l2 4H2ZM85 1l2 4v52l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect x="0" y="1" width="85" height="52" rx="3" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M7 9H22M7 45H22M60 9H76M60 45H76" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+      </g>
+        <rect x="18" y="13" width="28" height="28" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect x="23" y="8" width="28" height="29" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M29 14h13m-13 6h16m-16 6h9" fill="none" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone7"/>
+        <circle cx="53" cy="28" r="11" fill="#ebf5ff" stroke="#2e81d0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone6"/>
+        <path d="M61 36L69 44M49 26h9m-9 5h5" fill="none" stroke="#2e81d0" stroke-width="1.45px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone0"/>
+      </g>
+<g transform="translate(616.36 586) matrix(0.9555000000000001 0.21021000000000004 -0.5064150000000001 0.68796 0 0) translate(-42 -28)">
+        <g>
+        <path d="M0 53H85l2 4H2ZM85 1l2 4v52l-2-4Z" fill="#efefef" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone2"/>
+        <rect x="0" y="1" width="85" height="52" rx="3" fill="#ffffff" stroke="#8a8b8d" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone3"/>
+        <path d="M7 9H22M7 45H22M60 9H76M60 45H76" fill="none" stroke="#cfcfd0" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone4"/>
+      </g>
+        <path d="M26 10A33 33 0 0 1 59 43H53A27 27 0 0 0 26 16ZM26 23A20 20 0 0 1 46 43H40A14 14 0 0 0 26 29Z" fill="#fef1e7" stroke="#bd6d34" stroke-width="1px" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" vector-effect="non-scaling-stroke" class="tone8"/>
+        <circle cx="29" cy="40" r="4" fill="#bd6d34" stroke="none" class="tone14"/>
+      </g>
+<text x="128.44" y="635" font-size="15px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">在线文档</text>
+<text x="384.56" y="635" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">arXiv</text>
+<text x="616.36" y="635" font-size="16px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">RSS</text>
+<text x="128.44" y="653" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">仅工具，如文档编辑</text>
+<text x="384.56" y="653" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">论文源与检索工具</text>
+<text x="616.36" y="653" font-size="13px" text-anchor="middle" fill="#565759" stroke="none" font-weight="400" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone11">只提供订阅来源</text>
+<text x="380" y="684" font-size="13px" text-anchor="middle" fill="#1a1c1f" stroke="none" font-weight="600" font-family="system-ui, &quot;Microsoft YaHei UI&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif" class="tone9">垂域插件系统  ·  每个插件负责一个具体领域</text>
+</g>
+  </svg>

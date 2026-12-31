@@ -3,7 +3,7 @@
 > 状态：v0.5 规划基线 + v0.7 实现补充（见 §8）。
 > 范围：**只做 AI 信息流**。其他领域/工具在 v1 明确回复"未接入，暂时无法完成"。
 >
-> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 59 个插件、56 种来源类型、218 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
+> **v0.7 起**：能力以**插件**交付（左侧「插件」页开关/配置/授权），当前 45 个插件、40 种来源类型、193 个插件工具。来源与工具的完整现状见 [`sources.md`](./sources.md)，插件 SDK 见 [`plugins.md`](./plugins.md)。下文 §1–§7 保留为历史规划，§8 是当前实现对照。
 
 本文件把 v1 的 Source、Tool、Permission 定义完整，作为实现与评审的基线。
 
@@ -16,10 +16,8 @@
 | 工具 id | 谁能用 | 作用 | 边界 |
 |---|---|---|---|
 | `web_fetch` | worker + 对话 | 读一个公网 http(s) 页面 | SSRF（逐跳重定向）、8k 截断、去标签 |
-| `citations_lookup` | worker | Semantic Scholar 查引用/venue/年份 | 仅 arXiv id |
 | `github_search_code` | worker | 搜 GitHub 代码 | 需 `GITHUB_TOKEN`，10 条上限 |
 | `arxiv_search` | worker + 对话 | 按主题查最新论文（不必建 Monitor） | 官方 export API，20 条上限 |
-| `web_search` | worker + 对话 | 公网搜索 | 需 `TAVILY_API_KEY` 或 `BRAVE_API_KEY`；未配置时明确报错，不编结果 |
 | `read_file` | worker + 对话 | 读允许目录里的文本文件 | `realpath` + 根目录校验、拒绝绝对路径/穿越/符号链接逃逸、只读文本扩展名、256KB 上限、二进制探测 |
 | `list_files` | worker + 对话 | 列出允许目录 | 同上；单层 60 项上限 |
 | `remember` | worker | 把稳定事实写入画像 | 五维枚举、300 字上限；与对话共用「改写替换 / 去重」逻辑 |
@@ -46,9 +44,9 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 | Source | 连接 | 观测 | 默认 Tools | 网络域 | 密钥 |
 |---|---|---|---|---|---|
-| **arxiv** | 分类、关键词 | scan（增量） | arxiv.search、arxiv.get、citations.lookup、github.search_code、web.fetch、memory.*、finish_task、request_input | arxiv.org、export.arxiv.org、api.semanticscholar.org、api.github.com、github.com | 无 |
+| **arxiv** | 分类、关键词 | scan（增量） | arxiv.search、arxiv.get、github.search_code、web.fetch、memory.*、finish_task、request_input | arxiv.org、export.arxiv.org、api.github.com、github.com | 无 |
 | **rss** | Feed URL | scan（增量） | rss.read、web.fetch、web.search、memory.*、finish_task、request_input | 配置 URL 的 host（networkFromConfig）；搜素 provider | 无 |
-| **openreview** | venue（会议） | scan | openreview.search、citations.lookup、github.search_code、web.fetch、memory.*、finish_task、request_input | api2.openreview.net、api.semanticscholar.org、api.github.com | 无 |
+| **openreview** | venue（会议） | scan | openreview.search、github.search_code、web.fetch、memory.*、finish_task、request_input | api2.openreview.net、api.github.com | 无 |
 | **github** | topics、stars、时间窗 | scan | github.search_repos、github.search_code、web.fetch、memory.*、finish_task、request_input | api.github.com、github.com | 可选 GITHUB_TOKEN（提高限额） |
 | **huggingface** | task、榜单 | scan | huggingface.trending、web.fetch、memory.*、finish_task、request_input | huggingface.co | 无 |
 | **webhook** | 每实例路径 + token | push | web.fetch、memory.*、finish_task、request_input | 配置 URL 的 host | 实例 token |
@@ -67,7 +65,6 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 | `openreview.search` | openreview | read | 会议投稿/接收 | api2.openreview.net |
 | `github.search_repos` | github | read | 按 topic/stars/时间找仓库 | api.github.com |
 | `github.search_code` | github | read | 找代码/仓库中的实现 | api.github.com |
-| `citations.lookup` | citations | read | 引用数、引用关系 | api.semanticscholar.org 或 api.openalex.org |
 | `web.fetch` | web | read | 抓取网页正文 | 目标 host（SSRF 防护 + allowlist） |
 | `web.search` | web | read | 通用搜索（v1 可选） | 搜索 provider API |
 | `huggingface.trending` | huggingface | read | trending models / leaderboard | huggingface.co |
@@ -106,16 +103,16 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 | 风险 | 例子 | 默认 |
 |---|---|---|
-| read | arxiv.search、citations.lookup、web.fetch | allow |
+| read | arxiv.search、web.fetch | allow |
 | write | memory.write、finish_task | allow（内部）/ ask（敏感） |
 | external | web.search 到外部 provider、webhook 外发 | ask |
 | dangerous | 文件写、shell、购买 | deny（v1 未接入） |
 
 ### 4.3 预算
 
-- 每个 Task Item：`maxTurns`（默认 10）、`maxCostUsd`（默认 0.15）、`maxRuntimeSec`（默认 240）。
-- 每个 Monitor/Source 可收紧。
-- 全局每日上限；超限暂停 Task Runner 并通知。
+- 后台任务默认记录步数和费用。需要硬上限时配置 `RUN_MAX_STEPS`、`RUN_MAX_COST_USD` 或 `RUN_MAX_RUNTIME_MS`。
+- 模型请求在获得并发名额后独立计时，每次最多 120 秒。工具内部的网络请求分别计时。流式输出、模型排队和工具发起新请求时，后台进程保持活跃。
+- 新监控的 `maxTasksPerDay` 默认为 0，每日不限条数。正数按滚动 24 小时计算，达到上限后保留待处理事件。全局每日费用上限单独设置。
 
 ---
 
@@ -126,7 +123,6 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 | 领域 | 回复要点 |
 |---|---|
 | 邮件 | 未接入 email source；后续版本 |
-| 聊天软件（Telegram/飞书/微信） | 未接入对应 source；后续版本 |
 | 日历/日程 | 未接入 calendar source/tool |
 | 文件读写/本地搜索 | 未接入 filesystem tool；v1 只读信息流 |
 | Shell/代码执行/浏览器自动化 | 未接入；安全风险，后续以插件提供 |
@@ -151,9 +147,9 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
   intent: "只关注 AI 领域高引、有开源代码的 agent/LLM/reasoning 论文；中文 ≤300 字摘要；不相关就取消。",
   sourceIds: ["arxiv-cs-cl-agents"],
   volume: { mode: "rate_limited", minIntervalMinutes: 60, topK: 1, maxTasksPerDay: 20 },
-  tools: ["arxiv.search", "arxiv.get", "citations.lookup", "github.search_code", "web.fetch", "memory.read", "memory.write", "finish_task", "request_input"],
+  tools: ["arxiv.search", "arxiv.get", "github.search_code", "web.fetch", "memory.read", "memory.write", "finish_task", "request_input"],
   permissions: {
-    network: ["arxiv.org", "export.arxiv.org", "api.semanticscholar.org", "api.github.com", "github.com"],
+    network: ["arxiv.org", "export.arxiv.org", "api.github.com", "github.com"],
     secrets: [],
     budget: { maxTurns: 10, maxCostUsd: 0.15, maxRuntimeSec: 240 }
   },
@@ -170,11 +166,9 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 ## 7. 待确认
 
-1. `web.search` 的 provider（Brave/Tavily/Exa/自填）与是否默认启用。
-2. `citations.lookup` 用 Semantic Scholar 还是 OpenAlex；是否需要 API key。
-3. `github` 默认是否需要 GITHUB_TOKEN；未配置时的限额。
-4. v1 是否包含 `openreview` / `huggingface`，还是先 arxiv + rss。
-5. Monitor 是否允许指向多个 source（建议允许；Task Item 仍按 source 拆分）。
+1. GitHub 默认令牌配置及未配置时的限额。
+2. 学术订阅的默认来源范围。
+3. 多来源监控的任务拆分方式。
 
 ---
 
@@ -182,7 +176,7 @@ Monitor 的 `tools` 白名单从上面这张表里选；**没有主动收窄的 
 
 完整清单与统计见 [`sources.md`](./sources.md)。要点：
 
-- **来源（插件）**：59 个插件 / 56 种来源类型，完整清单见 [`sources.md`](./sources.md)；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件，轮询覆盖 arXiv、RSS/Atom、IMAP 邮箱、日历 ICS、GitHub 等。
+- **来源（插件）**：45 个插件 / 40 种来源类型，完整清单见 [`sources.md`](./sources.md)；推送入口支持 webhook / Slack / 邮件入站 / 企业微信 / 钉钉 / 如流 / 飞书事件，轮询覆盖 arXiv、RSS/Atom、IMAP 邮箱、日历 ICS、GitHub 等。
 - **工具（95 个）**：完整清单见 [`sources.md`](./sources.md)；外加 worker 内置 `finish_task`。
 - **权限**：插件开关 + 工具级开关 + Monitor 收窄，三层取交集；所有调用经同一网关审计，被拒绝记为 `denied`。
 - **上下文隔离**：worker 只收到自己任务所属插件的工具 schema 与提示词片段。

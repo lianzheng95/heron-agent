@@ -1,7 +1,16 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { createOfficeFolder, deleteOfficeFolder, renameOfficeFolder } from "../api";
+import { createOfficeFolder, deleteOfficeFolder, renameOfficeFolder, officeDownloadFile, officeGet } from "../api";
 import type { OfficeFolder, OfficeNotify } from "../types";
 import "./home.css";
+
+interface ArchiveItem {
+  id: string;
+  filename: string;
+  bytes: number;
+  folderName: string | null;
+  revision: number;
+  currentRevision: number;
+}
 
 /**
  * The shared office home skeleton.
@@ -243,6 +252,17 @@ export function OfficeFolderSidebar({
   notify: OfficeNotify;
 }) {
   const { roots } = useMemo(() => buildFolderTree(folders), [folders]);
+  const [copies, setCopies] = useState<{name: string; files: ArchiveItem[]} | null>(null);
+  const showCopies = async () => {
+    const name = folders.find(f => f.id === activeFolderId)?.name ?? "全部文件";
+    const query = activeFolderId ? "?folderId=" + encodeURIComponent(activeFolderId) : "";
+    try {
+      const {files} = await officeGet<{files: ArchiveItem[]}>("/archives" + query);
+      setCopies({name, files});
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "无法读取导出副本", "error");
+    }
+  };
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [dialog, setDialog] = useState<
     | { mode: "create"; parent?: OfficeFolder }
@@ -432,7 +452,40 @@ export function OfficeFolderSidebar({
           <span className="oh-side-name">{allLabel}</span>
         </button>
         {roots.length > 0 ? renderNodes(roots) : <div className="oh-side-empty">点击右上 ＋ 新建文件夹</div>}
+        <button type="button" className="oh-side-item" onClick={() => void showCopies()}>
+          <span className="oh-side-ico" aria-hidden>↓</span>
+          <span className="oh-side-name">{activeFolderId ? "本文件夹的导出副本" : "全部导出副本"}</span>
+        </button>
       </div>
+
+      {copies ? (
+        <div className="office-modal-backdrop" role="presentation" onMouseDown={e => {
+          if (e.target === e.currentTarget) setCopies(null);
+        }}>
+          <div className="office-modal oh-archive-modal" role="dialog" aria-modal="true" aria-label="导出副本"
+            onKeyDown={e => { if (e.key === "Escape") setCopies(null); }}>
+            <div className="office-modal-head">
+              <strong>导出副本 · {copies.name}</strong>
+              <button type="button" autoFocus className="office-btn ghost icon" aria-label="关闭" onClick={() => setCopies(null)}>✕</button>
+            </div>
+            <div className="office-modal-body">
+              <p className="office-hint">{copies.files.length ? "副本随原件移动和删除。下载保留导出时的内容。" : "这里还没有归档的导出副本。"}</p>
+              {copies.files.map(file => (
+                <div key={file.id} className="oh-archive-row">
+                  <div>
+                    <strong>{file.filename}</strong>
+                    <div className="office-hint">{file.folderName || "根目录"} · 原件 v{file.revision}
+                      {file.revision !== file.currentRevision ? "（历史版本）" : ""} · {Math.ceil(file.bytes / 1024)} KB</div>
+                  </div>
+                  <button type="button" className="office-btn" aria-label={"下载 " + file.filename}
+                    onClick={() => void officeDownloadFile("/archives/" + encodeURIComponent(file.id), file.filename)
+                      .catch(() => notify("下载失败，请刷新并核对副本是否可用", "error"))}>下载</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {dialog && dialog.mode !== "delete" ? (
         <div

@@ -17,7 +17,7 @@
 ```
 tick（控制面每 ~15s 唤起，插件自己判断节奏）
  └─ 到达间隔（默认 24h）且没有超限、没在跑
-    1. 调研    web_search（2–4 个查询）→ 不可用时回退 arxiv_search
+    1. 调研    并发查询 arXiv 与 Hugging Face Daily Papers
                raw snippets 落盘 evolution/research/<date>.json（审计）
     2. 基线    git stash create（不改工作区）→ 快照提交；失败回退 HEAD
     3. 实验    git worktree add -b evolution/<id> <path> <baseline>

@@ -17,6 +17,8 @@
  * 工具数仍为 27；校验走服务端 `print.ts` 的 `validatePrintOptions`（非法回退 color）。
  */
 import { officeDb } from "../db.js";
+import {observeOfficeCreation} from "../revision.js";
+import {exportBasename,writeExportFile} from "../docs/export.js";
 import { cleanText, intValue, objectBody } from "../util.js";
 import { RevisionConflictError, parseExpectedRevision } from "../revision.js";
 import type { OfficeDb } from "../db.js";
@@ -63,6 +65,9 @@ import { PRINT_THEMES, PRINT_THEME_DEFAULT, PRINT_THEME_LABELS, validatePrintOpt
 import {
   ANIMATION_TYPES,
   CHART_TYPES,
+  MAX_CHART_LABELS,
+  MAX_CHART_SERIES,
+  inferElementType,
   DEFAULT_AUTO_PLAY_INTERVAL,
   PLACEHOLDER_ROLE_LABELS,
   SHAPE_KINDS,
@@ -306,8 +311,9 @@ function toolList(context: PluginToolContext, args: Record<string, unknown>): To
     folderId: cleanText(args.folderId, 80) || undefined,
     limit: intValue(args.limit, 20, 1, 100),
   });
-  if (!items.length) return text(args.trashed === true ? "回收站里没有演示文稿。" : "还没有演示文稿。可以用 slides_create 新建一份。");
+  if (!items.length) return text(args.trashed === true ? "回收站里没有匹配的演示文稿。" : "没有找到匹配的演示文稿。");
   const scope = args.trashed === true ? "回收站中的演示文稿" : "演示文稿";
+  context.onOfficeTarget?.("slides");
   return text(`共有 ${items.length} 份${scope}：\n${items.map(deckLine).join("\n")}`);
 }
 
@@ -315,8 +321,38 @@ function toolSearch(context: PluginToolContext, args: Record<string, unknown>): 
   const query = cleanText(args.query, 200);
   if (!query) return text("缺少 query", true);
   const hits = searchDecks(dbOf(context), query, intValue(args.limit, 10, 1, 50));
+  if(hits.length)context.onOfficeTarget?.("slides");
   if (!hits.length) return text(`没有找到与「${query}」相关的演示文稿。`);
   return text(`找到 ${hits.length} 份与「${query}」相关的演示文稿：\n${hits.map((hit) => `${deckLine(hit)}${hit.snippet ? `\n   ${hit.snippet}` : ""}`).join("\n")}`);
+}
+
+// Resolve the data alias at the tool boundary, before any DB mutation. The
+// stored deck, UI and export format have one canonical field, series.values.
+function chartInput(element:unknown):unknown {
+  const raw=objectBody(element);
+  const type=inferElementType(raw);
+  if(type==="group"&&Array.isArray(raw.children))return {...raw,children:raw.children.map(chartInput)};
+  if(type!=="chart")return element;
+  const data=objectBody(raw.data);
+  const labels=data.labels;
+  if(!Array.isArray(labels)||!labels.length||labels.length>MAX_CHART_LABELS||
+    !Array.isArray(data.series)||!data.series.length||data.series.length>MAX_CHART_SERIES)
+    throw new SlidesError("图表须包含 data.labels（1–"+MAX_CHART_LABELS+" 项）和 data.series（1–"+MAX_CHART_SERIES+" 组），每组提供 values。",400,"bad_request");
+  const series=data.series.map((item,i)=>{
+    const {data:alias,values:canonical,...other}=objectBody(item);
+    const values=canonical===undefined?alias:canonical;
+    if((canonical!==undefined&&alias!==undefined&&JSON.stringify(canonical)!==JSON.stringify(alias))||
+       !Array.isArray(values)||values.length!==labels.length||
+       !values.every(n=>(typeof n==="number"||typeof n==="string"&&n.trim()!=="")&&Number.isFinite(Number(n))))
+      throw new SlidesError("图表第 "+(i+1)+" 组请只用 values 提供 "+labels.length+" 个有限数值，与 labels 逐项对应。",400,"bad_request");
+    return {...other,values:values.map(Number)};
+  });
+  return {...raw,data:{...data,series}};
+}
+
+function chartPreview(data:unknown){
+  const compact=JSON.stringify(data);
+  return compact.length<=720?compact:compact.slice(0,720)+"…（截断）";
 }
 
 function toolCreate(context: PluginToolContext, args: Record<string, unknown>): ToolExecutionResult {
@@ -324,15 +360,19 @@ function toolCreate(context: PluginToolContext, args: Record<string, unknown>): 
     title: cleanText(args.title, 200),
     theme: args.theme,
     template: args.template,
-    slides: args.slides,
+    slides: Array.isArray(args.slides)?args.slides.map(input=>{
+      const slide=objectBody(input);
+      return Array.isArray(slide.elements)?{...slide,elements:slide.elements.map(chartInput)}:input;
+    }):args.slides,
     folderId: args.folderId,
     starred: args.starred,
   });
+  observeOfficeCreation(dbOf(context),"office_slides",created.id,created.item.revision);
   const ids = created.deck.slides.map(
     (slide, index) => `${index + 1}. [${slide.layout}] ${slide.id}${slideHeading(created.deck, index) ? ` · ${slideHeading(created.deck, index)}` : ""}`,
   );
   return text(
-    `已创建演示「${created.item.title}」（id：${created.id}，${created.deck.slides.length} 页，主题：${created.deck.theme.name}）。\n${ids.join("\n")}\n下一步可用 slides_add_elements 补充图表/表格，或 slides_export 导出 PPTX。`,
+    `已创建演示「${created.item.title}」（id：${created.id}，${created.deck.slides.length} 页，主题：${created.deck.theme.name}）。${created.item.folderId?"云空间 folderId="+created.item.folderId:""}\n${ids.join("\n")}\n下一步可用 slides_add_elements 补充图表/表格，或 slides_export 导出 PPTX。`,
   );
 }
 
@@ -422,7 +462,9 @@ function toolGetDeck(context: PluginToolContext, args: Record<string, unknown>):
             ? `组合（${element.children.length} 个元素）`
             : element.type === "text"
               ? textElementText(element).replace(/\s+/g, " ").slice(0, 40)
-              : element.type;
+              : element.type==="chart"
+                ? chartPreview(element.data)
+                : element.type;
         const anim = element.animation ? ` ⚡${element.animation.type}#${element.animation.order + 1}` : "";
         // Batch 10：占位符标记与元素链接摘要（Agent 能读到，便于后续修改/校验）。
         const placeholder =
@@ -455,7 +497,7 @@ function toolAddSlide(context: PluginToolContext, args: Record<string, unknown>)
     rightTitle: body.rightTitle,
     leftBullets: body.leftBullets,
     rightBullets: body.rightBullets,
-    elements: Array.isArray(body.elements) ? body.elements : undefined,
+    elements: Array.isArray(body.elements) ? body.elements.map(chartInput) : undefined,
     index: body.index,
     copyFrom: body.copyFrom,
   }, expectedOf(args));
@@ -575,7 +617,7 @@ function toolAddElements(context: PluginToolContext, args: Record<string, unknow
   const slideId = requireId(args, "slideId");
   const elements = Array.isArray(args.elements) ? args.elements : args.element !== undefined ? [args.element] : [];
   if (!elements.length) return text("缺少 elements（要添加的元素数组）", true);
-  const result = addElements(dbOf(context), deckId, slideId, { elements }, expectedOf(args));
+  const result = addElements(dbOf(context), deckId, slideId, { elements:elements.map(chartInput) }, expectedOf(args));
   const lines = result.elements.map(
     (element) =>
       `- ${element.type} elementId：${element.id}，位置 (${Math.round(element.x)}, ${Math.round(element.y)})，尺寸 ${Math.round(element.w)}×${Math.round(element.h)}，层级 ${element.z}`,
@@ -587,7 +629,8 @@ function toolUpdateElement(context: PluginToolContext, args: Record<string, unkn
   const deckId = requireId(args, "deckId");
   const slideId = requireId(args, "slideId");
   const elementId = requireId(args, "elementId");
-  const patch = objectBody(args.patch);
+  const rawPatch=objectBody(args.patch);
+  const patch = rawPatch.data===undefined&&rawPatch.children===undefined ? rawPatch : objectBody(chartInput(rawPatch));
   // Batch 13：允许 `locked` 作为顶层便捷参数（与 patch.locked 等价）；两者冲突时以 patch 为准。
   if (args.locked !== undefined && patch.locked === undefined) patch.locked = args.locked;
   if (!Object.keys(patch).length) return text("缺少 patch（要修改的字段，如 {x,y,w,h,text}）或 locked", true);
@@ -791,6 +834,10 @@ async function toolExport(context: PluginToolContext, args: Record<string, unkno
     format === "pptx"
       ? await buildPptx(detail.deck, detail.item.title, { warnings, includeAnimations, includeSections })
       : Buffer.from(buildHtml(detail.deck, detail.item.title, { includeHidden, printTheme: htmlPrintTheme }), "utf8");
+  const name=exportBasename(args.filename,format);
+  const copy=!name&&format==="pptx"?context.saveRequestedCopy?.(deckId,detail.item.revision,buffer):undefined;
+  const saved=name?writeExportFile(context.store,name,buffer).relativePath:copy?.relativePath;
+  if(format==="pptx")context.onOfficeExport?.(deckId,detail.item.revision,"pptx",copy?.buffer??buffer,saved);
   const sizeKb = Math.max(1, Math.round(buffer.length / 1024));
   const hiddenCount = detail.deck.slides.filter((slide) => slide.hidden === true).length;
   const hiddenNote =
@@ -814,7 +861,7 @@ async function toolExport(context: PluginToolContext, args: Record<string, unkno
       : `\n打印主题：${PRINT_THEME_LABELS[htmlPrintTheme]}（HTML 的「打印」按钮 / @media print 生效）。`;
   const warningNote = warnings.length ? `\n警告：${[...new Set(warnings)].join("；")}` : "";
   return text(
-    `已生成「${detail.item.title}」的 ${format.toUpperCase()}（${detail.deck.slides.length} 页，约 ${sizeKb} KB）。${postNote}${hiddenNote}${warningNote}\n下载地址：GET ${path}（浏览器带当前用户身份访问即可；也可在演示编辑器点「导出」。）`,
+    `已生成「${detail.item.title}」的 ${format.toUpperCase()}（${detail.deck.slides.length} 页，约 ${sizeKb} KB）。${saved?(copy?.reused?"已复用同版副本 ":"已保存副本 ")+saved+"。":""}${postNote}${hiddenNote}${warningNote}\n下载地址：GET ${path}（浏览器带当前用户身份访问即可；也可在演示编辑器点「导出」。）`,
   );
 }
 
@@ -888,6 +935,7 @@ export const SLIDES_TOOLS: PluginToolDef[] = [
   },
   {
     name: "slides_create",
+    keywords: "创建在线演示 幻灯片",
     label: "新建演示文稿",
     description: "新建 16:9 演示：可用内置模板一键生成多页，或传 slides 逐页定义。",
     risk: "write",
@@ -1345,6 +1393,7 @@ export const SLIDES_TOOLS: PluginToolDef[] = [
   },
   {
     name: "slides_export",
+    keywords: "导出 pptx",
     label: "导出演示",
     description: "导出 PPTX（可编辑，含动画/切换/分节/隐藏页/页码）或 HTML，返回大小与下载地址。",
     risk: "write",
@@ -1353,6 +1402,7 @@ export const SLIDES_TOOLS: PluginToolDef[] = [
       properties: {
         deckId: DECK_ID,
         format: { type: "string", enum: ["pptx", "html"], description: "格式，默认 pptx" },
+        filename:{type:"string",description:"需保存副本时指定 .pptx 文件名，不含路径。"},
         includeAnimations: { type: "boolean", description: "写入动画/切换，默认 true" },
         includeSections: { type: "boolean", description: "写入 PowerPoint 分节，默认 true" },
         includeHidden: { type: "boolean", description: "HTML 包含隐藏页，默认 false" },

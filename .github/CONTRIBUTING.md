@@ -43,14 +43,12 @@ Tools ship as part of a plugin:
 4. Regression tests live in the maintainers' private QA tree; keep the plugin typed and self-contained so it can be covered there.
 5. Update the catalog in `docs/sources.md` and the SDK notes in `docs/plugins.md`.
 
-## Upgrading Pi
+## Upgrading the agent runtime
 
-Pi is pinned to an exact version. When bumping it:
-
-1. Change both `@earendil-works/pi-agent-core` and `@earendil-works/pi-ai` in `package.json`, run `npm install --package-lock-only`.
-2. Run the private QA suite (not shipped in this repository) — its Pi faux-provider tests catch contract drift.
-3. Manually run one chat turn and one background task: the app depends on `initialState.messages`, `state.systemPrompt`, the `subscribe` event shapes and the `terminate` tool-result convention.
-4. Note the upgrade in `docs/CHANGELOG.md`.
+1. Keep the DeepSeek Harness packages compatible with each other and pin the provider SDK `@earendil-works/pi-ai`. Update `package-lock.json` with the dependency change.
+2. Run `npm run typecheck`, `npm run test:harness` and `npm run build`.
+3. Verify a real chat and a background task. Check tool arguments, cancellation, checkpoint replay and `finish_task`. The live evaluation uses a separate workspace and requires a configured DeepSeek connection. See [the evaluation guide](../test/EVALUATION.md).
+4. Note the upgrade and any outstanding checks in `docs/CHANGELOG.md`.
 
 ## Data and secrets
 

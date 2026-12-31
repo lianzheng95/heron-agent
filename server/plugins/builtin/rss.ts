@@ -61,9 +61,13 @@ function extractRssLink(item: any): string {
 }
 
 export function parseRssItems(text: string, maxItems = 4): SourceItem[] {
+  const max = Number.isFinite(maxItems) ? Math.max(1, Math.min(20, Math.floor(maxItems))) : 4;
+  return feedItems(text,max);
+}
+
+function feedItems(text:string,max:number):SourceItem[]{
   const parsed = parser.parse(text) as any;
   const rawItems = asArray(parsed?.rss?.channel?.item ?? parsed?.feed?.entry ?? parsed?.["rdf:RDF"]?.item);
-  const max = Number.isFinite(maxItems) ? Math.max(1, Math.min(20, Math.floor(maxItems))) : 4;
   return rawItems
     .slice(0, max)
     .map((item: any): SourceItem | undefined => {
@@ -88,6 +92,33 @@ export function parseRssItems(text: string, maxItems = 4): SourceItem[] {
       };
     })
     .filter((item): item is SourceItem => Boolean(item));
+}
+
+// A direct page read must not strip the CDATA wrapper *with* its title.
+// Keep original fields together. This function never follows item links,
+// polls a source, creates inbox events or increases the page text budget.
+export function feedPreview(text:string):string|undefined{
+  if(!/^\s*(?:<\?xml[^>]*>\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(text)||/<!DOCTYPE|<!ENTITY/i.test(text))return;
+  let items:SourceItem[];
+  try{items=feedItems(text,60);}catch{return;}
+  if(!items.length)return;
+  const heading="订阅源条目预览，可能未展示全部内容。仅据下列字段核对，未访问条目链接。";
+  const clip=(value:string,n:number)=>value.length>n?value.slice(0,n-1)+"…":value;
+  const records=items.map((item,i)=>{
+    const title=clip(item.title==="Untitled"?"标题未提供":item.title,240);
+    const link=item.url&&item.url.length<=600&&!/[\s<>]/.test(item.url)?item.url:"链接未展示";
+    const date=item.publishedAt?clip(item.publishedAt,64):"";
+    return {main:[(i+1)+". "+title,date,link].filter(Boolean).join(" | "),extra:item.abstract??""};
+  });
+  const room=8000-heading.length-records.reduce((n,r)=>n+r.main.length+1,0);
+  const perItem=Math.min(320,Math.floor(room/records.length)-3);
+  let result=heading;
+  for(const {main,extra} of records){
+    const row="\n"+main+(perItem>=24&&extra?" | "+clip(extra,perItem):"");
+    if(result.length+row.length>8000)break;
+    result+=row;
+  }
+  return result;
 }
 
 /**

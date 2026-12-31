@@ -949,7 +949,10 @@ export function createSlide(
   layoutStyle?: SlideLayoutStyle,
 ): Slide {
   void index;
-  const layout = pickEnum(spec.layout, SLIDE_LAYOUTS, "title_content");
+  // The default content layout has no subtitle slot. Use the cover layout
+  // for a title/subtitle pair unless a layout or body was supplied.
+  const cover = spec.layout === undefined && cleanText(spec.subtitle, 400) && !bulletLines(spec.bullets).length;
+  const layout = pickEnum(spec.layout, SLIDE_LAYOUTS, cover ? "title" : "title_content");
   const elements = createLayoutElements(layout, spec, theme, size, layoutStyle);
   const extras = Array.isArray(spec.elements) ? spec.elements.slice(0, MAX_ELEMENTS_PER_SLIDE) : [];
   const used = new Set(elements.map((item) => item.id));

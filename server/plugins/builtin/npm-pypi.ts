@@ -20,6 +20,7 @@ export type PackageEcosystem = "npm" | "pypi";
 export type OsvEcosystem = "npm" | "PyPI";
 
 export interface NpmPypiFetchOptions {
+  includePublishTime?: boolean;
   npmRegistryBase?: string;
   pypiApiBase?: string;
   osvApiBase?: string;
@@ -148,7 +149,7 @@ export function normalizeNpmPackagePayload(raw: unknown, fallbackName: string): 
     const latestDoc = latestVer ? asRecord(versions[latestVer]) : undefined;
     if (latestDoc) {
       doc = latestDoc;
-      publishedAt = normalizeIsoTimestamp(timeMap?.[latestVer]) ?? normalizeIsoTimestamp(timeMap?.modified);
+      publishedAt = normalizeIsoTimestamp(timeMap?.[latestVer]);
     }
   } else {
     publishedAt =
@@ -327,7 +328,25 @@ export async function fetchNpmPackage(
     sleepImpl: options.sleepImpl,
     skipPublicUrlCheck: options.skipPublicUrlCheck,
   });
-  return normalizeNpmPackagePayload(raw, pkgName);
+  const meta=normalizeNpmPackagePayload(raw,pkgName);
+  // The version endpoint often omits time. Match this exact release in the
+  // same registry's time map, even if latest moves between requests.
+  if(options.includePublishTime&&!meta.publishedAt){
+    try {
+      const doc=asRecord(await pluginRequestJson<unknown>(`${base}/${encodedPath}`,{
+        providerLabel:"npm Registry",timeoutMs:options.timeoutMs,maxRetries:0,
+        maxBytes:20*1024*1024,fetchImpl:options.fetchImpl,sleepImpl:options.sleepImpl,
+        skipPublicUrlCheck:options.skipPublicUrlCheck
+      }));
+      if(doc&&str(doc.name)===pkgName&&meta.name===pkgName){
+        const published=normalizeIsoTimestamp(asRecord(doc.time)?.[meta.version]);
+        if(published)meta.publishedAt=published;
+      }
+    } catch {
+      // Keep the initial metadata and disclose the missing date below.
+    }
+  }
+  return meta;
 }
 
 export async function fetchPypiPackage(
@@ -575,15 +594,16 @@ export const npmPypiPlugin: PluginManifest = {
   tools: [
     {
       name: "package_info",
+      keywords: "npm pypi 包索引 软件包 包版本 依赖版本",
       label: "查开源包最新版本",
-      description: "Query latest version metadata (version, description, license, homepage, publish time) for an npm or PyPI package.",
+      description: "Look up the latest npm or PyPI release, description, license, homepage and publish time. This is metadata only. Vulnerability checks use the OSV lookup directly.",
       risk: "read",
       parameters: {
         type: "object",
         properties: {
           ecosystem: { type: "string", enum: ["npm", "pypi"], description: "Package ecosystem: npm or pypi (default npm)" },
           name: { type: "string", description: "Package name (e.g. 'typescript', '@types/node', or 'fastapi')" },
-          checkVulns: { type: "boolean", description: "Also query OSV.dev for known vulnerabilities of the latest version (default false)" },
+          checkVulns: { type: "boolean", description: "Omit for package metadata, versions, project URLs or compatibility. Set true only if the user explicitly requests an additional advisory lookup (OSV.dev). Default false." },
         },
         required: ["name"],
         additionalProperties: false,
@@ -599,11 +619,13 @@ export const npmPypiPlugin: PluginManifest = {
           const meta =
             ecosystem === "pypi"
               ? await fetchPypiPackage(args.name, reqOpts)
-              : await fetchNpmPackage(args.name, reqOpts);
+              : await fetchNpmPackage(args.name, { ...reqOpts, includePublishTime:true });
+          if(meta.publishedAt&&!args.checkVulns)context.onObservation?.({kind:"version",scope:ecosystem+":"+meta.name,
+            items:[{key:meta.name,value:meta.version,stamp:meta.publishedAt}]});
           const lines = [
             `包名: ${meta.name} (${ecosystem === "pypi" ? "PyPI" : "npm"})`,
             `最新版本: ${meta.version}`,
-            meta.publishedAt ? `发布时间: ${meta.publishedAt}` : "",
+            meta.publishedAt ? `发布时间: ${meta.publishedAt}` : "发布时间: 当前版本日期未核实",
             meta.license ? `许可证: ${meta.license}` : "",
             meta.description ? `简介: ${meta.description}` : "",
             `主页: ${meta.homepage}`,
@@ -626,7 +648,7 @@ export const npmPypiPlugin: PluginManifest = {
     {
       name: "package_vulns",
       label: "查开源包安全漏洞",
-      description: "Query OSV.dev for known CVE/GHSA vulnerabilities affecting an npm or PyPI package (optionally pinned to a specific version).",
+      description: "Use directly for known OSV.dev advisories (CVE/GHSA) affecting an npm or PyPI package. Supply the installed version when given, without looking up the latest version first.",
       risk: "read",
       parameters: {
         type: "object",
@@ -648,12 +670,14 @@ export const npmPypiPlugin: PluginManifest = {
             osvApiBase: str(context.config.osvApiBase) || undefined,
           });
           const label = `${str(args.name)}${version ? `@${version}` : ""} (${ecosystem === "pypi" ? "PyPI" : "npm"})`;
-          if (!vulns.length) {
-            return toolOk(`OSV 漏洞检查通过：${label} 未发现已知安全漏洞。`);
-          }
+          const source=normalizeBaseUrl(context.config.osvApiBase,DEFAULT_OSV_API_BASE)===DEFAULT_OSV_API_BASE?
+            "OSV 官方接口":"自定义 OSV 兼容接口";
+          if(version&&vulns.length<=limit)context.onObservation?.({kind:"membership",scope:label,
+            items:[{key:"scope",value:label},...vulns.map(v=>({key:v.id,value:"present"}))]});
+          if (!vulns.length) return toolOk(`${source}：${label} 本次未查到匹配记录。`);
           const shown = vulns.slice(0, limit);
           return toolOk(
-            `${label} 检测到 ${vulns.length} 条已知漏洞（展示前 ${shown.length} 条）：\n${shown.map(formatVulnLine).join("\n")}`,
+            `${source}：${label} 检测到 ${vulns.length} 条已知漏洞（展示前 ${shown.length} 条）：\n${shown.map(formatVulnLine).join("\n")}`,
           );
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));

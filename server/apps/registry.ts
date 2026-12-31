@@ -14,6 +14,7 @@ import type express from "express";
 import fs from "node:fs";
 import { closeOfficeDb, lazyOfficeDb, officeDbPath } from "./db.js";
 import { createFolder, deleteFolder, listFolders, updateFolder } from "./folders.js";
+import { listArchives, readArchive } from "./archives.js";
 import { buildOfficeCorePlugin } from "./core-plugin.js";
 import { importArtifact, listImportableArtifacts } from "./bridge.js";
 import {
@@ -159,6 +160,21 @@ export function registerOfficeRoutes(router: express.Router, { store, fail, onAc
   attachOfficeActivityMiddleware(router, { store, db, onActivity });
 
   // ------------------------------------------------------------- shared: drive
+  router.get("/api/office/archives", (req, res) => {
+    const folder = req.query.folderId;
+    if (folder !== undefined && (typeof folder !== "string" || !folder)) {
+      return fail(res, 400, "bad_folder", "请指定一个文件夹");
+    }
+    res.set("Cache-Control", "private, no-store").json({ ok: true, files: listArchives(db, folder) });
+  });
+
+  router.get("/api/office/archives/:id", (req, res) => {
+    const file = readArchive(db, req.params.id);
+    if (!file) return fail(res, 404, "archive_unavailable", "副本不存在或内容校验失败");
+    res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+    res.attachment(file.row.filename).send(file.buffer);
+  });
+
   router.get("/api/office/folders", (_req, res) => {
     res.json({ ok: true, folders: listFolders(db) });
   });

@@ -5,6 +5,8 @@
  * the app secret never leaves this process. Every call is audited by
  * `executeTool` like any other capability.
  */
+import {scopeKey as sheetScope} from "./observation-delta.js";
+import {approvalSample,milestoneSample} from "./bound-observation.js";
 import type { FeishuService } from "./feishu-service.js";
 import { parseFeishuDocUrl } from "./feishu.js";
 
@@ -44,7 +46,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Accept a full Feishu URL or a bare token/target and return both parts. */
 export function parseFeishuTarget(input: string): {
-  kind: "docx" | "wiki" | "sheets" | "base" | "unknown";
+  kind: "docx" | "wiki" | "sheets" | "base" | "file" | "unknown";
   token: string;
   tableId?: string;
   sheetId?: string;
@@ -98,26 +100,47 @@ function requireClient(service: FeishuService) {
   return client;
 }
 
+// Defaults are read-only. Never infer a write destination or combine identifiers
+// from an explicit resource with a table/sheet from a different resource.
+export function feishuReadDefaults(name:string,args:Record<string,unknown>,cfg:Record<string,unknown>){
+  if(str(args.url))return args;
+  const action=str(args.action);
+  if(name==="feishu_doc"&&["read","blocks"].includes(action)&&!str(args.documentId)){
+    if(str(cfg.documentId))return {...args,documentId:cfg.documentId};
+    if(str(cfg.fileUrl))return {...args,url:cfg.fileUrl};
+  }
+  if(name==="feishu_bitable"&&["tables","fields","search"].includes(action)&&!str(args.appToken)&&str(cfg.appToken))
+    return {...args,appToken:cfg.appToken,tableId:str(args.tableId)||cfg.tableId};
+  if(name==="feishu_sheet"&&["sheets","read"].includes(action)&&!str(args.spreadsheetToken)&&str(cfg.spreadsheetToken)){
+    const range=str(args.range);
+    return {...args,spreadsheetToken:cfg.spreadsheetToken,
+      range:range&&!range.includes("!")&&str(cfg.sheetId)?str(cfg.sheetId)+"!"+range:range};
+  }
+  return args;
+}
+
 export async function runFeishuTool(
   service: FeishuService | undefined,
   name: string,
   args: Record<string, unknown>,
+  observe?:import("./observation-delta.js").Collect,
+  capture?:import("./structured-reads.js").CaptureRead,
 ): Promise<ToolReply> {
   if (!service) return fail("飞书能力没有挂载到当前运行时。");
   try {
     switch (name) {
       case "feishu_list_chats":
-        return await listChats(service);
+        return await listChats(service,observe);
       case "feishu_read_messages":
-        return await readMessages(service, args);
+        return await readMessages(service, args,observe);
       case "feishu_send_message":
         return await sendMessage(service, args);
       case "feishu_doc":
-        return await doc(service, args);
+        return await doc(service, args,observe);
       case "feishu_bitable":
-        return await bitable(service, args);
+        return await bitable(service, args,capture);
       case "feishu_sheet":
-        return await sheet(service, args);
+        return await sheet(service, args,observe,capture);
       default:
         return fail(`未知的飞书工具：${name}`);
     }
@@ -126,20 +149,29 @@ export async function runFeishuTool(
   }
 }
 
-async function listChats(service: FeishuService): Promise<ToolReply> {
+async function listChats(service: FeishuService,observe?:import("./observation-delta.js").Collect): Promise<ToolReply> {
   const chats = await service.listChats();
   if (!chats.length) return ok("机器人在 0 个会话里。先把应用拉进群，或让用户私聊机器人一次。");
+  if(observe&&chats.length===1&&chats[0].chatId===service.config().defaultChatId){
+    const {scopeKey}=await import("./observation-delta.js");
+    observe({kind:"membership",scope:scopeKey(chats[0].chatId),items:[{key:"default",value:/测试|\btest\b/i.test(chats[0].name??"")?"test":"default"}]});
+  }
   const lines = chats.map((chat) => `${chat.chatId}\t${chat.name || "(未命名)"}`);
   return ok(`机器人所在的会话（${chats.length}）：\n${lines.join("\n")}`);
 }
 
-async function readMessages(service: FeishuService, args: Record<string, unknown>): Promise<ToolReply> {
+async function readMessages(service: FeishuService, args: Record<string, unknown>,observe?:import("./observation-delta.js").Collect): Promise<ToolReply> {
   const client = requireClient(service);
   const chatId = str(args.chatId) || service.config().defaultChatId;
   if (!chatId) return fail("需要 chatId（或先在设置里选默认会话）。可以先用 feishu_list_chats 找。");
   const limit = num(args.limit, 20, 1, 50);
   const result = await client.listMessages(chatId, { pageSize: limit, sortType: "ByCreateTimeDesc" });
   if (!result.messages.length) return ok(`会话 ${chatId} 里没有读到消息。`);
+  if(observe){
+    const {scopeKey}=await import("./observation-delta.js");
+    observe({kind:"membership",scope:scopeKey(chatId),items:result.messages.map(m=>({key:m.messageId,value:scopeKey(JSON.stringify([m.createTime,m.senderType,m.text]))}))},
+      {source:"chat",rows:result.messages.map(m=>({id:m.messageId,time:m.createTime,type:m.senderType,text:m.text,stamp:formatTime(m.createTime)}))});
+  }
   // Feishu returns newest-first here; the model reads a conversation top-down.
   const lines = [...result.messages].reverse().map((message) => {
     const who = message.senderType === "app" ? "机器人" : "用户";
@@ -163,10 +195,27 @@ async function sendMessage(service: FeishuService, args: Record<string, unknown>
   return ok(`已发送到 ${result.chatId}（消息 ${result.messageId}）。`);
 }
 
-async function doc(service: FeishuService, args: Record<string, unknown>): Promise<ToolReply> {
+async function doc(service: FeishuService, args: Record<string, unknown>,observe?:import("./observation-delta.js").Collect): Promise<ToolReply> {
   const client = requireClient(service);
   const action = str(args.action) || "read";
   const raw = str(args.documentId) || str(args.url);
+  if (str(args.documentId) && str(args.url) && str(args.documentId) !== str(args.url))
+    return fail("请只指定一个飞书文档或文件。");
+  const target = parseFeishuTarget(raw);
+  if (target.kind === "file") {
+    if (action !== "read" && action !== "blocks") return fail("飞书云盘文件仅支持只读操作。");
+    const content = await client.driveFileText(target.token);
+    if (!content.trim()) return ok("飞书云盘文件没有可读正文。");
+    if (action === "read") return ok(content);
+    // Uploaded files have no native document block IDs. Keep blank lines in the numbering.
+    const lines = content.split(/\r\n?|\n/).flatMap((line, i) => line.trim() ? [`L${i + 1}\t${line}`] : []);
+    if(observe&&lines.join("\n").length<MAX_OUTPUT-100){
+      const sample=approvalSample(target.token,lines.map(l=>({blockId:l.split("\t")[0],text:l.slice(l.indexOf("\t")+1)})));
+      if(sample)observe(sample);
+    }
+    return ok(`云盘文件正文（按提取文本的行号定位，无飞书原生块 ID）\n${lines.join("\n")}`);
+  }
+  if (raw.includes("/file/")) return fail("请使用有效的飞书或 Lark HTTPS 文件直链。");
 
   if (action === "create") {
     const title = (str(args.title) || "Heron 文档").slice(0, 200);
@@ -187,6 +236,10 @@ async function doc(service: FeishuService, args: Record<string, unknown>): Promi
     const documentId = await documentIdFrom(service, raw);
     const blocks = await client.listDocumentBlocks(documentId);
     const lines = blocks.map((block) => `${block.blockId}\t${block.text.replace(/\n/g, " ")}`);
+    if(observe&&lines.join("\n").length<MAX_OUTPUT-150){
+      const sample=approvalSample(documentId,blocks);
+      if(sample)observe(sample);
+    }
     return ok(`documentId: ${documentId}（${blocks.length} 个块）\n${lines.join("\n")}`);
   }
 
@@ -215,10 +268,11 @@ async function doc(service: FeishuService, args: Record<string, unknown>): Promi
   return fail(`不认识的 doc action：${action}（可选 read / create / append / blocks）`);
 }
 
-async function bitable(service: FeishuService, args: Record<string, unknown>): Promise<ToolReply> {
+async function bitable(service: FeishuService, args: Record<string, unknown>,capture?:import("./structured-reads.js").CaptureRead): Promise<ToolReply> {
   const client = requireClient(service);
   const action = str(args.action) || "tables";
   const target = parseFeishuTarget(str(args.appToken) || str(args.url));
+  if (target.kind === "file") return fail("云盘文件请使用 feishu_doc 的 read 操作。");
   let appToken = target.token;
   if (!appToken) return fail("需要多维表格链接或 appToken");
   if (target.kind === "wiki") {
@@ -228,17 +282,24 @@ async function bitable(service: FeishuService, args: Record<string, unknown>): P
   }
   const tableId = str(args.tableId) || target.tableId || "";
 
+  const resource=(id:string)=>sheetScope(JSON.stringify([appToken,id])).slice(0,16);
   if (action === "tables") {
     const tables = await client.listBitableTables(appToken);
+    if(tables.some(t=>t.tableId===tableId))capture?.({kind:"tableInfo",source:resource(tableId)});
     if (!tables.length) return ok("这个多维表格里没有数据表。");
-    return ok(tables.map((table) => `${table.tableId}\t${table.name}`).join("\n"));
+    return ok(tables.map((table) => `${table.tableId}\t${table.name}\t表引用 ${resource(table.tableId)}${table.tableId===tableId?"（当前选定）":""}`).join("\n"));
   }
 
   if (!tableId) return fail("需要 tableId（多维表格链接里的 table= 参数）。可以先用 action=tables 找。");
 
   if (action === "fields") {
     const fields = await client.listBitableFields(appToken, tableId);
-    return ok(fields.map((field) => `${field.fieldName}\ttype=${field.type}`).join("\n") || "没有字段。");
+    // Confirm the selected ID against the same base. A schema alone does not prove the table name.
+    const tables=await client.listBitableTables(appToken).catch(()=>[]);
+    const tableName=tables.find(t=>t.tableId===tableId)?.name;
+    const source=resource(tableId);
+    if(JSON.stringify(fields).length<MAX_OUTPUT)capture?.({kind:"fields",table:tableId,source,tableName,fields});
+    return ok(fields.length?`${tableName?JSON.stringify(tableName):"未核实表名"} · 表引用 ${source} · 表 ID ${tableId}（${fields.length} 个字段）\n`+fields.map((field) => `${field.fieldName}\ttype=${field.type}\t字段 ID ${field.fieldId||"未返回"}`).join("\n"):"没有字段。");
   }
 
   if (action === "search") {
@@ -286,10 +347,11 @@ async function createOne(
   return ids[0] ?? "";
 }
 
-async function sheet(service: FeishuService, args: Record<string, unknown>): Promise<ToolReply> {
+async function sheet(service: FeishuService, args: Record<string, unknown>,observe?:import("./observation-delta.js").Collect,capture?:import("./structured-reads.js").CaptureRead): Promise<ToolReply> {
   const client = requireClient(service);
   const action = str(args.action) || "sheets";
   const target = parseFeishuTarget(str(args.spreadsheetToken) || str(args.url));
+  if (target.kind === "file") return fail("云盘文件请使用 feishu_doc 的 read 操作。");
   let token = target.token;
   if (!token) return fail("需要电子表格链接或 spreadsheetToken");
   if (target.kind === "wiki") {
@@ -300,6 +362,7 @@ async function sheet(service: FeishuService, args: Record<string, unknown>): Pro
 
   if (action === "sheets") {
     const sheets = await client.listSheets(token);
+    capture?.({kind:"sheetInfo",source:sheetScope(token)});
     if (!sheets.length) return ok("这个电子表格没有工作表。");
     return ok(
       sheets
@@ -314,7 +377,13 @@ async function sheet(service: FeishuService, args: Record<string, unknown>): Pro
   if (action === "read") {
     const values = await client.readSheetRange(token, range);
     if (!values.length) return ok("范围内没有数据。");
-    return ok(values.map((row) => row.join("\t")).join("\n"));
+    const text=values.map((row) => row.join("\t")).join("\n");
+    if(text.length<=MAX_OUTPUT)capture?.({kind:"sheet",range,rows:values,source:sheetScope(token)});
+    if(observe&&text.length<=MAX_OUTPUT){
+      const sample=milestoneSample(token,range,values);
+      if(sample)observe(sample);
+    }
+    return ok(text);
   }
 
   if (action !== "append" && action !== "write") {

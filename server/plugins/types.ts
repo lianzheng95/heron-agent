@@ -58,6 +58,8 @@ export interface PluginSourceDef {
 }
 
 export interface SourceFetchContext {
+  /** Opaque identity of this scheduler pass. Never supplied by source config. */
+  pollBatch?:object;
   source: Source;
   /** Plugin-level configuration (credentials etc.), already resolved. */
   config: Record<string, unknown>;
@@ -73,6 +75,45 @@ export interface ToolExecutionResult {
 }
 
 export interface PluginToolContext {
+  isLive?:()=>boolean;
+  codeRepository?:string;
+  needTodoOwners?:boolean;
+  onStructuredRead?:import("../structured-reads.js").CaptureRead;
+  onObservation?:import("../observation-delta.js").Collect;
+  onPageLimits?:(limits:import("../page-limits.js").PageLimit[])=>void;
+  /** Opaque identity of one chat turn or worker attempt, for route endpoints. */
+  routeBatch?:object;
+  railObservation?:boolean;
+  /** Enforced by the gateway when the active request restricts the quote provider. */
+  tencentOnly?:boolean;
+  officeApps?:readonly string[];
+  /** Parent-assigned search boundary for a scheduled ledger. */
+  searchDocumentId?:string;
+  onFolderCreated?:(id:string)=>void;
+  onWorkbookCreated?:(id:string)=>void;
+  onOfficeTarget?:(app:import("./bindings.js").OfficeApp)=>void;
+  onOfficeInput?:(read:import("../apps/archive-source.js").InputRead)=>void;
+  officeImports?:readonly string[];
+  archiveBinding?:import("./bindings.js").ArchiveBinding;
+  onWechatPage?:(page:import("./builtin/wechat.js").WechatPage)=>void;
+  onMailWindow?:(headers:number[])=>void;
+  onMailSources?:(rows:{target:string;line:number}[])=>void;
+  githubReleases?:import("../github-evidence.js").ReleaseRequest;
+  releaseMetadataOnly?:boolean;
+  onReleaseSample?:(sample:import("../github-evidence.js").ReleaseSample)=>void;
+  /** Parent-derived request to include selected rows in a local monthly bill summary. */
+  expenseRows?:import("./bill-evidence.js").ExpenseRows;
+  onBillTotals?:(value:import("./bill-evidence.js").BillTotals,tables?:import("./bill-evidence.js").BillTables)=>void;
+  healthRequest?:import("./health-request.js").HealthRequest;
+  onHealthRead?:(read:import("./health-request.js").HealthRead)=>void;
+  podcastRequest?:import("./bindings.js").BoundShow;
+  calendarWindow?:import("./calendar-window.js").CalendarWindow;
+  calendarNameMatch?:(name:string)=>boolean;
+  monitorCalendarId?:string;
+  jobRanking?:import("./job-request.js").JobRanking;
+  onJobSelection?:(selection:import("./job-selection.js").JobSelection)=>void;
+  resumeArchiveOnly?:boolean;
+  savedResumeStatus?:boolean;
   store: Store;
   pluginId: string;
   /** Plugin-level configuration (credentials etc.). */
@@ -84,6 +125,10 @@ export interface PluginToolContext {
   services?: {
     feishu?: unknown;
   };
+  saveRequestedCopy?:import("../apps/requested-copy.js").SaveRequestedCopy;
+  /** Gateway-only export evidence, never included in a tool's model response. */
+  onDocumentExport?:(docId:string,revision:number,path:string,buffer:Buffer)=>void;
+  onOfficeExport?:(id:string,revision:number,format:"xlsx"|"pptx",buffer:Buffer,path?:string)=>void;
 }
 
 /**
@@ -93,6 +138,8 @@ export interface PluginToolContext {
  */
 export interface PluginToolDef {
   name: string;
+  /** Space-separated synonyms for local discovery only. Never sent as tool parameters. */
+  keywords?: string;
   label: string;
   description: string;
   parameters: Record<string, unknown>;

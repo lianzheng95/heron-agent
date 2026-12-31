@@ -2350,10 +2350,13 @@ function normalizeBlock(
   const indent = intValue(value.indent, 0, 0, 8);
   if (indent > 0) block.indent = indent;
 
+  // Tool callers may supply plain text for a rich-text block. Explicit spans,
+  // including an empty array used to clear a block, remain authoritative.
+  const spans = value.spans === undefined && typeof value.text === "string" ? [{ text: value.text }] : value.spans;
   switch (type) {
     case "heading":
       block.level = intValue(value.level, 1, 1, MAX_HEADING_LEVEL);
-      block.spans = normalizeSpans(value.spans);
+      block.spans = normalizeSpans(spans);
       break;
     case "code": {
       const source = typeof value.text === "string" ? value.text : textOf(normalizeSpans(value.spans));
@@ -2436,7 +2439,7 @@ function normalizeBlock(
     }
     case "toggle": {
       block.expanded = value.expanded !== false;
-      block.spans = normalizeSpans(value.spans);
+      block.spans = normalizeSpans(spans);
       if (depth >= MAX_DEPTH) {
         state.truncatedDepth = true;
       } else if (columnDepth !== undefined && columnDepth >= MAX_COLUMN_DEPTH) {
@@ -2458,12 +2461,12 @@ function normalizeBlock(
     }
     case "todo":
       block.checked = value.checked === true;
-      block.spans = normalizeSpans(value.spans);
+      block.spans = normalizeSpans(spans);
       break;
     case "callout":
       block.emoji = rawText(value.emoji, 16).trim() || "💡";
       block.tone = pickEnum<CalloutTone>(value.tone, CALLOUT_TONES, "blue");
-      block.spans = normalizeSpans(value.spans);
+      block.spans = normalizeSpans(spans);
       break;
     case "bookmark": {
       const url = sanitizeLink(value.url);
@@ -2614,7 +2617,7 @@ function normalizeBlock(
     case "bulleted_list":
     case "numbered_list":
     default:
-      block.spans = normalizeSpans(value.spans);
+      block.spans = normalizeSpans(spans);
       break;
   }
   return block;

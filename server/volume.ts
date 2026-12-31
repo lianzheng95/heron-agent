@@ -4,7 +4,8 @@ const MIN_INTERVAL_MINUTES = 1;
 const MAX_INTERVAL_MINUTES = 10_080;
 const MIN_TOP_K = 1;
 const MAX_TOP_K = 50;
-const MIN_DAILY_TASKS = 1;
+// Zero is unlimited. Positive values already stored on monitors remain explicit caps.
+const MIN_DAILY_TASKS = 0;
 const MAX_DAILY_TASKS = 200;
 export const MAX_PENDING_ITEMS = 200;
 
@@ -30,7 +31,6 @@ export function defaultVolumePolicy(sourceIds: string[], sources: Source[]): Vol
       (source.type === "arxiv" ||
         source.type === "hackernews" ||
         source.type === "huggingface" ||
-        source.type === "reddit" ||
         source.type === "v2ex" ||
         source.type === "scholar_feeds"),
   );
@@ -38,7 +38,7 @@ export function defaultVolumePolicy(sourceIds: string[], sources: Source[]): Vol
     mode: highFrequency ? "continuous" : "immediate",
     minIntervalMinutes: highFrequency ? 60 : 5,
     topK: 5,
-    maxTasksPerDay: 50,
+    maxTasksPerDay: 0,
   };
 }
 
@@ -69,18 +69,21 @@ export function estimateBatchCost(policy: VolumePolicy): number {
 
 export function formatCostEstimate(policy: VolumePolicy): string {
   const batch = estimateBatchCost(policy);
-  const daily = Math.max(1, policy.maxTasksPerDay) * ESTIMATED_COST_PER_ITEM_USD;
+  if (!policy.maxTasksPerDay) return `每篇约 $${ESTIMATED_COST_PER_ITEM_USD.toFixed(3)}` +
+    (policy.mode === "immediate" ? "" : `，每批最多 ${policy.topK} 篇（约 $${batch.toFixed(3)}）`);
+  const daily = policy.maxTasksPerDay * ESTIMATED_COST_PER_ITEM_USD;
   return `每篇约 $${ESTIMATED_COST_PER_ITEM_USD.toFixed(3)}，每次最多 ${policy.topK} 篇（约 $${batch.toFixed(3)}），每天上限 $${daily.toFixed(2)}`;
 }
 
 export function formatVolumePolicy(policy: VolumePolicy): string {
-  if (policy.mode === "immediate") return `每条即时 · 每日 ≤${policy.maxTasksPerDay}`;
-  if (policy.mode === "continuous") return `有新内容就分析 · 每次最多 ${policy.topK} 条 · 每日 ≤${policy.maxTasksPerDay}`;
+  const cap = policy.maxTasksPerDay > 0 ? `每日 ≤${policy.maxTasksPerDay}` : "每日不限条数";
+  if (policy.mode === "immediate") return `每条即时 · ${cap}`;
+  if (policy.mode === "continuous") return `有新内容就分析 · 每次最多 ${policy.topK} 条 · ${cap}`;
   const interval =
     policy.minIntervalMinutes >= 60
       ? `${Math.round((policy.minIntervalMinutes / 60) * 10) / 10}h`
       : `${policy.minIntervalMinutes}m`;
-  return `每 ${interval} 最多 ${policy.topK} 条 · 每日 ≤${policy.maxTasksPerDay}`;
+  return `每 ${interval} 最多 ${policy.topK} 条 · ${cap}`;
 }
 
 export function isBatchDue(monitor: Monitor, now: Date): boolean {

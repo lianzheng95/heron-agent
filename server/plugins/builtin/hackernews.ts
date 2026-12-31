@@ -159,9 +159,15 @@ export async function hnRequestJson<T>(
   throw new HackerNewsApiError(`连接 Hacker News 失败：${msg}`);
 }
 
+export function isHnQuestionTitle(title:string):boolean{
+  // A visible question mark is a lexical filter, not a claim about the
+  // author's intent. Do not mistake a URL query string for a question.
+  return /[?？]/u.test(title.replace(/(?:https?:\/\/|www\.)\S+/gi,""));
+}
+
 export function normalizeHnHits(
   raw: unknown,
-  options: { minPoints?: number; limit?: number } = {},
+  options: { minPoints?: number; limit?: number; questionTitlesOnly?: boolean } = {},
 ): HnStory[] {
   const container = asRecord(raw);
   const hits = Array.isArray(raw) ? raw : Array.isArray(container?.hits) ? container.hits : [];
@@ -176,6 +182,7 @@ export function normalizeHnHits(
     const id = str(item.objectID) || (typeof item.story_id === "number" ? String(item.story_id) : "");
     const title = str(item.title) || str(item.story_title);
     if (!id || !title || seen.has(id)) continue;
+    if (options.questionTitlesOnly && !isHnQuestionTitle(title)) continue;
     const points = clampInt(item.points, 0, 0, 1_000_000);
     if (points < minPoints) continue;
     seen.add(id);
@@ -232,6 +239,7 @@ export async function fetchHnStories(
     minPoints?: number;
     limit?: number;
     sortBy?: "relevance" | "date";
+    questionTitlesOnly?: boolean;
   },
   options: HnFetchOptions = {},
 ): Promise<HnStory[]> {
@@ -264,7 +272,7 @@ export async function fetchHnStories(
   if (minPoints > 0) search.set("numericFilters", `points>=${minPoints}`);
 
   const payload = await hnRequestJson<unknown>(`${endpoint}?${search.toString()}`, options);
-  return normalizeHnHits(payload, { minPoints, limit });
+  return normalizeHnHits(payload, { minPoints, limit, questionTitlesOnly:feed==="ask_hn"&&params.questionTitlesOnly===true });
 }
 
 export async function fetchHackerNewsSourceItems(
@@ -408,12 +416,13 @@ export const hackernewsPlugin: PluginManifest = {
     {
       name: "hn_top_stories",
       label: "查 HN 热门帖子",
-      description: "Fetch current Hacker News front page, Show HN, Ask HN, or latest stories with optional point threshold.",
+      description: "Fetch current Hacker News front page, Show HN, Ask HN, or latest stories with optional point threshold. Ask HN 也包含陈述，选问题时可用 questionTitlesOnly 并逐条确认提问。",
       risk: "read",
       parameters: {
         type: "object",
         properties: {
           feed: { type: "string", enum: ["front_page", "show_hn", "ask_hn", "latest"], description: "Feed kind (default front_page)" },
+          questionTitlesOnly: { type:"boolean", description:"For ask_hn only. Use true to select actual question candidates by visible question marks in titles before limiting. Keep off for an unfiltered feed." },
           minPoints: { type: "number", description: "Minimum points filter (default plugin setting)" },
           limit: { type: "number", description: "Max stories (1-20, default 10)" },
         },
@@ -421,19 +430,27 @@ export const hackernewsPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         const feed = normalizeHnFeed(args.feed ?? "front_page");
+        const questionTitlesOnly=args.questionTitlesOnly===true;
+        if(questionTitlesOnly&&feed!=="ask_hn")return toolFail("标题问号筛选只适用于 ask_hn。");
         const defaultMin = clampInt(context.config.defaultMinPoints, 50, 0, 5_000);
         const minPoints = clampInt(args.minPoints, defaultMin, 0, 5_000);
         const limit = clampInt(args.limit, 10, 1, 20);
         const stories = await fetchHnStories(
-          { feed: feed === "search" ? "front_page" : feed, minPoints, limit },
+          { feed: feed === "search" ? "front_page" : feed, minPoints, limit, questionTitlesOnly },
           { apiBaseUrl: normalizeApiBase(context.config.apiBaseUrl) },
         );
+        if(stories.length)context.onObservation?.({kind:"score",scope:JSON.stringify([feed,minPoints,limit,questionTitlesOnly]),
+          items:stories.map(s=>({key:s.id,value:s.points}))});
+        if(questionTitlesOnly){
+          return toolOk(`Hacker News（ask_hn，本页 ≥${minPoints} 分，标题含问号的候选 ${stories.length} 条，按原顺序）。需按原文确认具体提问。\n${stories.map(formatStoryLine).join("\n")}`);
+        }
         if (!stories.length) return toolOk(`Hacker News（${feed}，≥${minPoints} 分）暂无符合条件的帖子。`);
         return toolOk(`Hacker News（${feed}，共 ${stories.length} 条）：\n${stories.map(formatStoryLine).join("\n")}`);
       },
     },
     {
       name: "hn_search",
+      keywords: "hacker news hn 技术论坛 技术社区",
       label: "搜索 Hacker News",
       description: "Search Hacker News stories by keyword, sorted by relevance or date, with optional minimum points.",
       risk: "read",

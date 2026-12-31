@@ -11,6 +11,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
+import {billTables,billTotals,expenseEvidence} from "../bill-evidence.js";
 import {
   clampInt,
   finiteNum,
@@ -51,6 +52,7 @@ export interface FinanceTransaction {
 }
 
 export interface ParsedFinanceLoad {
+  incomplete?:boolean;
   root: string;
   transactions: FinanceTransaction[];
   filesRead: number;
@@ -467,14 +469,14 @@ function matchesFormatExtension(filePath: string, format: FinanceFormat): "wecha
   return undefined;
 }
 
-async function readBoundedText(filePath: string, maxBytes: number): Promise<string> {
+async function readBoundedText(filePath: string, maxBytes: number) {
   const handle = await fsp.open(filePath, "r");
   try {
     const stat = await handle.stat();
     const length = Math.max(0, Math.min(stat.size, maxBytes));
     const buf = Buffer.alloc(length);
     const read = length > 0 ? await handle.read(buf, 0, length, 0) : { bytesRead: 0 };
-    return decodeFinanceText(buf.subarray(0, read.bytesRead));
+    return {text:decodeFinanceText(buf.subarray(0, read.bytesRead)),truncated:read.bytesRead<stat.size};
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -590,13 +592,15 @@ export async function loadFinanceTransactions(
   const byId = new Map<string, FinanceTransaction>();
   let filesRead = 0;
   let skippedFiles = 0;
+  let incomplete = false;
 
   for (const file of discovered.slice(0, maxFiles)) {
     try {
       const safeFile = resolveContainedFinancePath(realRoot, file.realPath);
-      const text = await readBoundedText(safeFile, MAX_FINANCE_BYTES);
+      const {text,truncated} = await readBoundedText(safeFile, MAX_FINANCE_BYTES);
       filesRead += 1;
       const parsed = file.kind === "wechat_csv" ? parseWechatPayCsv(text) : parseBeancountText(text);
+      if(truncated||!parsed.length)incomplete=true;
       for (const tx of parsed) {
         if (!byId.has(tx.id)) byId.set(tx.id, tx);
       }
@@ -606,7 +610,7 @@ export async function loadFinanceTransactions(
   }
 
   const transactions = [...byId.values()].sort((a, b) => b.ms - a.ms);
-  return { root: realRoot, transactions, filesRead, skippedFiles };
+  return { root: realRoot, transactions, filesRead, skippedFiles,...(incomplete?{incomplete}:{}) };
 }
 
 function formatMoney(amount: number, currency: string): string {
@@ -694,6 +698,7 @@ function formatTransactionLine(tx: FinanceTransaction): string {
     tx.category,
     tx.counterparty,
     tx.description && tx.description !== tx.counterparty ? tx.description : "",
+    tx.source==="wechat_csv" ? (tx.orderId?"交易标识(单号摘要): ":"交易标识(无单号，字段摘要): ")+tx.id : "",
   ].filter(Boolean);
   return `- ${parts.join(" · ")}`;
 }
@@ -815,6 +820,7 @@ export const personalFinancePlugin: PluginManifest = {
   tools: [
     {
       name: "finance_transactions",
+      keywords: "beancount 复式账本 复式记账 微信支付 微信账单",
       label: "查询个人交易明细",
       description: "Search local WeChat Pay CSV and Beancount transactions by month (YYYY-MM), keyword, and minAmount.",
       risk: "read",
@@ -851,10 +857,11 @@ export const personalFinancePlugin: PluginManifest = {
             return true;
           });
 
-          if (!filtered.length) return toolOk("未找到符合条件的交易记录。");
+          const coverage=loaded.incomplete||loaded.skippedFiles?"部分文件未完全读取，不能据此推断完整账本。":"";
+          if (!filtered.length) return toolOk(coverage+"本次筛选条件下未命中交易。"+(query?"关键词仅匹配交易字段，不代表该期间没有交易或相关支出。":""));
           const shown = filtered.slice(0, limit);
           return toolOk(
-            `共匹配 ${filtered.length} 笔交易（展示前 ${shown.length} 笔）：\n${shown.map(formatTransactionLine).join("\n")}`,
+            coverage+`共匹配 ${filtered.length} 笔交易（展示前 ${shown.length} 笔）：\n${shown.map(formatTransactionLine).join("\n")}`,
           );
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
@@ -863,6 +870,7 @@ export const personalFinancePlugin: PluginManifest = {
     },
     {
       name: "finance_summary",
+      keywords: "beancount 复式账本 复式记账 微信支付 微信账单",
       label: "个人收支月度汇总",
       description: "Summarize monthly income/expense totals, top spending categories, and top counterparties from local bills/Beancount.",
       risk: "read",
@@ -916,6 +924,11 @@ export const personalFinancePlugin: PluginManifest = {
               `- 支出前 ${topParties.length} 交易方：${topParties.map((g) => `${g.name} ¥${g.total.toFixed(2)}（${g.count}笔）`).join("；")}`,
             );
           }
+          if(context.onBillTotals){
+            const totals=billTotals(context.expenseRows,monthParsed.month,scoped,loaded,MAX_FINANCE_FILES);
+            if(totals)context.onBillTotals(totals,billTables(context.expenseRows,expenses,topCats,topParties));
+          }
+          if(scoped.every(tx=>tx.currency==="CNY"))lines.push(...expenseEvidence(context.expenseRows,monthParsed.month,expenses));
           return toolOk(lines.join("\n"));
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));

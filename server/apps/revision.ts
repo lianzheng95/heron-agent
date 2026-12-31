@@ -17,9 +17,21 @@
  * which keeps the HTTP/tool contracts backward compatible (scripts, older tools).
  */
 import type { OfficeDb } from "./db.js";
+import {AsyncLocalStorage} from "node:async_hooks";
 
 export const OFFICE_TABLES = ["office_docs", "office_sheets", "office_slides"] as const;
 export type OfficeTable = (typeof OFFICE_TABLES)[number];
+
+// Only the gateway installs a listener, scoped to one tool execution.
+// A revision observed here is provisional until the tool returns success.
+export type OfficeWrite = {table:OfficeTable; id:string; revision:number};
+const observer=new AsyncLocalStorage<(db:OfficeDb,write:OfficeWrite)=>void>();
+export function observeOfficeWrites<T>(record:(db:OfficeDb,write:OfficeWrite)=>void,run:()=>T):T{
+  return observer.run(record,run);
+}
+export function observeOfficeCreation(db:OfficeDb,table:OfficeTable,id:string,revision:number){
+  observer.getStore()?.(db,{table,id,revision});
+}
 
 /** 409 error raised when a writer's expected revision is stale. */
 export class RevisionConflictError extends Error {
@@ -77,7 +89,9 @@ export function assertExpectedRevision(
 export function bumpRevision(db: OfficeDb, table: OfficeTable, id: string): number {
   db.run(`UPDATE ${table} SET revision = revision + 1 WHERE id = ?`, id);
   const row = db.get<{ revision?: unknown }>(`SELECT revision FROM ${table} WHERE id = ?`, id);
-  return readRevision(row);
+  const revision=readRevision(row);
+  observer.getStore()?.(db,{table,id,revision});
+  return revision;
 }
 
 /**

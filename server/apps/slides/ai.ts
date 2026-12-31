@@ -19,7 +19,7 @@
  *     上游失败都返回中文错误（不抛异常），HTTP 层据此返回 400 / 502；
  *   - 本模块只读 store / deck 与入参，不写数据库、不推进 revision。
  */
-import { Agent } from "@earendil-works/pi-agent-core";
+import { HeronAgent } from "../../harness.js";
 import type { Store } from "../../store.js";
 import { cleanText, intValue } from "../util.js";
 import { LAYOUT_LABELS } from "./layouts.js";
@@ -662,7 +662,7 @@ async function resolveSlidesAiModel(store: Store): Promise<ResolvedSlidesAiModel
  */
 function createAgentRunner(store: Store, resolved: ResolvedSlidesAiModel): SlidesAiRunner {
   return async ({ system, user, temperature }) => {
-    const agent = new Agent({
+    const agent = new HeronAgent({
       initialState: {
         systemPrompt: system,
         model: resolved.model,
@@ -691,7 +691,7 @@ function createAgentRunner(store: Store, resolved: ResolvedSlidesAiModel): Slide
       await Promise.race([
         agent.prompt(user),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new SlidesAiTimeoutError()), SLIDES_AI_TIMEOUT_MS);
+          timer = setTimeout(() => { agent.abort(); reject(new SlidesAiTimeoutError()); }, SLIDES_AI_TIMEOUT_MS);
         }),
       ]);
     } finally {

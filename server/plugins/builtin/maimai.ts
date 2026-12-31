@@ -8,6 +8,7 @@
  * 3. Resume-driven official search matrix & personalized Maimai referral/HR outreach draft.
  */
 import {
+  draftJobGreeting,
   formatMatchedJobMarkdown,
   inspectUserResume,
   scoreJobAgainstResume,
@@ -18,8 +19,14 @@ import type { Source } from "../../types.js";
 import type { PluginManifest } from "../types.js";
 import {
   buildSourceItem,
+  checkedPostings,
   clampInt,
+  handoffRoles,
   isWithinClockWindow,
+  jobLinkLabel,
+  jobResponse,
+  jobSourceUrl,
+  monitorHandoff,
   maimaiSearchUrl,
   parseClock,
   pluginRequestText,
@@ -29,6 +36,13 @@ import {
   toolOk,
   type JobPosting,
 } from "./life/kit.js";
+
+type MaimaiBrowserSearch = (keyword: string, city: string) => Promise<JobPosting[]>;
+// Only the search tool may use a host-bound browser. No profile path in tool arguments.
+const browserSearches = new WeakMap<Store, MaimaiBrowserSearch>();
+export function bindMaimaiSearch(store: Store, search: MaimaiBrowserSearch): void {
+  browserSearches.set(store, search);
+}
 
 async function readMaimaiFeed(
   url: string,
@@ -51,19 +65,14 @@ async function readMaimaiFeed(
   } catch {
     throw new Error("脉脉职位接口返回了无法解析的 JSON。");
   }
-  const root = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  const rows = Array.isArray(root.jobs)
-    ? root.jobs
-    : Array.isArray(root.items)
-      ? root.items
-      : Array.isArray(parsed)
-        ? parsed
-        : [];
+  const root = jobResponse(Array.isArray(parsed) ? { jobs: parsed } : parsed);
+  const rows = Array.isArray(root.jobs) ? root.jobs : root.items;
+  if (!Array.isArray(rows)) throw Error("脉脉职位接口未返回可识别的职位列表。");
   const jobs: JobPosting[] = [];
   for (const raw of rows) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    const title = str(item.title ?? item.jobName ?? item.position);
+    const title = str(item.title) || str(item.jobName) || str(item.position);
     if (!title) continue;
     const tags = Array.isArray(item.tags ?? item.skills)
       ? ((item.tags ?? item.skills) as unknown[]).map((x) => str(x)).filter(Boolean)
@@ -72,16 +81,16 @@ async function readMaimaiFeed(
       id: str(item.id) || `${title}:${str(item.company ?? item.companyName)}`,
       title,
       company: str(item.company ?? item.companyName) || "未知公司",
-      location: str(item.location ?? item.city) || "未知地点",
+      location: str(item.location) || str(item.city) || "地点未提供",
       salary: str(item.salary) || undefined,
-      url: /^https?:\/\//.test(str(item.url)) ? str(item.url) : maimaiSearchUrl(keyword),
+      url: jobSourceUrl(item.url, maimaiSearchUrl(keyword)),
       source: "maimai",
       tags,
       description: str(item.description ?? item.detail) || undefined,
       publishedAt: str(item.publishedAt ?? item.createdAt) || undefined,
     });
   }
-  return jobs;
+  return checkedPostings(rows, jobs);
 }
 
 async function searchMaimaiWithCookie(
@@ -109,19 +118,21 @@ async function searchMaimaiWithCookie(
   } catch {
     throw new Error("脉脉网页接口未返回 JSON（可能 Cookie 已过期或触发登录校验）。");
   }
-  const data = (parsed.data && typeof parsed.data === "object" ? parsed.data : parsed) as Record<string, unknown>;
+  const root = jobResponse(parsed);
+  const data = root.data == null ? root : jobResponse(root.data);
   const list = Array.isArray(data.jobs)
     ? data.jobs
     : Array.isArray(data.list)
       ? data.list
       : Array.isArray(data.items)
         ? data.items
-        : [];
+        : undefined;
+  if (!list) throw new Error("脉脉网页未返回可识别的职位列表。");
   const jobs: JobPosting[] = [];
   for (const entry of list) {
     if (!entry || typeof entry !== "object") continue;
     const raw = ((entry as Record<string, unknown>).job ?? entry) as Record<string, unknown>;
-    const title = str(raw.position ?? raw.title ?? raw.job_name);
+    const title = str(raw.position) || str(raw.title) || str(raw.job_name);
     if (!title) continue;
     const id = str(raw.jid ?? raw.ejid ?? raw.id) || `${title}:${str(raw.company)}`;
     const tags = Array.isArray(raw.tags) ? (raw.tags as unknown[]).map((x) => str(x)).filter(Boolean) : [];
@@ -129,15 +140,15 @@ async function searchMaimaiWithCookie(
       id,
       title,
       company: str(raw.company ?? raw.company_name) || "脉脉招聘企业",
-      location: str(raw.city ?? raw.province ?? raw.location) || city,
+      location: str(raw.city) || str(raw.location) || str(raw.province) || "地点未提供",
       salary: str(raw.salary ?? raw.salary_str) || undefined,
-      url: /^https?:\/\//.test(str(raw.url)) ? str(raw.url) : maimaiSearchUrl(`${title} ${str(raw.company)}`),
+      url: jobSourceUrl(raw.url, maimaiSearchUrl(`${title} ${str(raw.company)}`)),
       source: "maimai",
       tags,
       description: str(raw.description) || undefined,
     });
   }
-  return jobs;
+  return checkedPostings(list, jobs);
 }
 
 function buildMaimaiMatchedItems(
@@ -161,7 +172,8 @@ function buildMaimaiMatchedItems(
           m.matchedReasons.length ? `匹配亮点：${m.matchedReasons.join("；")}` : "",
           m.gapNotes.length ? `留意事项：${m.gapNotes.join("；")}` : "",
           `定制脉脉内推 / HR 破冰私信（可直接复制）：\n${m.greetingDraft}`,
-          `脉脉直达链接：${m.job.url}`,
+          `${jobLinkLabel(m.job.url)}：${m.job.url}`,
+          "投递与沟通需本人在官方渠道确认。",
         ]
           .filter(Boolean)
           .join("\n"),
@@ -174,7 +186,7 @@ function buildMaimaiMatchedItems(
       externalId: `maimai:${job.id}`,
       title: `[脉脉职位] ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""}`,
       url: job.url,
-      abstract: `来自脉脉职位源；内推沟通与投递请在官方渠道由本人完成。`,
+      abstract: `${jobLinkLabel(job.url)}。投递与沟通需本人在官方渠道确认。`,
       publishedAt: job.publishedAt ?? new Date().toISOString(),
     }),
   );
@@ -202,14 +214,16 @@ export async function fetchMaimaiSource(
     return buildMaimaiMatchedItems(jobs, resume, minMatchScore);
   }
 
+  let availability = mode === "handoff" ? "本次使用手动检索。" : "未配置登录态或接口。";
   if (mode === "smart" && cookie) {
     try {
       const jobs = await searchMaimaiWithCookie(keyword, city, cookie, fetchImpl);
       if (jobs.length > 0) {
         return buildMaimaiMatchedItems(jobs, resume, minMatchScore);
       }
+      availability = "脉脉本次未读到匹配职位。";
     } catch {
-      // gracefully fall back to resume-tailored referral handoff
+      availability = "脉脉本次读取失败，无法确认是否有匹配职位。";
     }
   }
 
@@ -219,20 +233,7 @@ export async function fetchMaimaiSource(
   }
 
   const queryWithCity = `${keyword} ${city}`.trim();
-  const sampleMatch = resume
-    ? scoreJobAgainstResume(
-        {
-          id: `maimai-handoff-${keyword}-${city}`,
-          title: keyword,
-          company: `${city}目标大厂/独角兽团队`,
-          location: city,
-          url: maimaiSearchUrl(queryWithCity),
-          source: "maimai",
-          tags: resume.skills.slice(0, 5),
-        },
-        resume,
-      )
-    : undefined;
+  const greeting = resume ? draftJobGreeting({ title: keyword, company: "贵团队" }, resume, []) : undefined;
 
   return [
     buildSourceItem({
@@ -243,13 +244,11 @@ export async function fetchMaimaiSource(
       url: maimaiSearchUrl(queryWithCity),
       abstract: [
         resume ? `候选人画像：${resume.headline}` : `今天可以看看脉脉上的「${keyword}」机会或人脉。`,
-        `脉脉职位与内推搜索直达：${maimaiSearchUrl(queryWithCity)}`,
+        availability + "仅提供检索入口，没有实时岗位明细。",
+        `脉脉职位检索：${maimaiSearchUrl(queryWithCity)}`,
         `脉脉实名动态内推检索：${maimaiSearchUrl(`${keyword} 内推 ${city}`)}`,
-        sampleMatch
-          ? `\n定制脉脉同行内推 / HR 破冰私信（可直接复制）：\n${sampleMatch.greetingDraft}`
-          : "",
-        "",
-        "说明：可在「插件 → 脉脉」配置 apiUrl 或浏览器 Cookie 自动拉取结构化职位流并逐条按简历打分；未配置时自动提供定制内推检索与破冰话术接力，绝不自动群发消息。",
+        greeting ? `破冰私信草稿：\n${greeting}` : "",
+        "投递与沟通需本人在官方渠道确认。",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -303,9 +302,10 @@ export const maimaiPlugin: PluginManifest = {
   tools: [
     {
       name: "maimai_search",
+      keywords: "脉脉 maimai",
       label: "搜索脉脉职位与内推",
       description:
-        "Query Maimai jobs via configured apiUrl/sessionCookie (scoring against user's saved resume if present), or return official Maimai job & referral search links.",
+        "Read job IDs, employers, links and available requirements from Maimai without a resume. Report missing fields explicitly. A listing is not proof of an employee referral. Do not delegate a second lookup to a background task.",
       risk: "read",
       parameters: {
         type: "object",
@@ -319,42 +319,39 @@ export const maimaiPlugin: PluginManifest = {
       execute: async (context, args) => {
         const keyword = str(args.keyword);
         if (!keyword) return toolFail("需要提供关键词。");
-        const resume = inspectUserResume(context.store).profile;
-        const city = str(args.city) || resume?.preferredCities[0] || "北京";
+        const city = str(args.city) || "北京";
         const apiUrl = str(context.config.apiUrl);
         const cookie = str(context.config.sessionCookie);
+        let availability="当前未配置脉脉登录态或接口，未拉取实时职位或人脉。";
 
-        if (apiUrl || cookie) {
+        const browserSearch = browserSearches.get(context.store);
+        if (browserSearch || apiUrl || cookie) {
+          availability="脉脉本次未读到匹配职位。";
           try {
-            const jobs = apiUrl
-              ? await readMaimaiFeed(apiUrl, str(context.config.apiToken), keyword)
-              : await searchMaimaiWithCookie(keyword, city, cookie);
+            const jobs = browserSearch
+              ? await browserSearch(keyword, city)
+              : apiUrl
+                ? await readMaimaiFeed(apiUrl, str(context.config.apiToken), keyword)
+                : await searchMaimaiWithCookie(keyword, city, cookie);
+            if (browserSearch && !jobs.length) return toolFail('maimai_no_jobs');
             if (jobs.length > 0) {
-              if (resume) {
-                const matched = jobs
-                  .map((j) => scoreJobAgainstResume(j, resume))
-                  .sort((a, b) => b.score - a.score)
-                  .slice(0, 12);
-                return toolOk(
-                  `脉脉职位流与你的简历（${resume.headline}）匹配结果：\n\n` +
-                    matched.map((m, i) => formatMatchedJobMarkdown(m, i)).join("\n\n"),
-                );
-              }
+              context.onStructuredRead?.({kind:"maimai",keyword,city,jobs:jobs.slice(0,15)});
               return toolOk(
                 jobs
                   .slice(0, 15)
-                  .map((job) => `- ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""}\n  ${job.url}`)
+                  .map((job) => `- ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""} · 职位 ID ${job.id}\n  ${jobLinkLabel(job.url)}：${job.url}${job.tags.length?`\n  职位标签 ${job.tags.join("、")}`:""}${job.description?`\n  岗位要求摘录 ${JSON.stringify(job.description)}`:""}`)
                   .join("\n"),
               );
             }
           } catch (error) {
-            if (apiUrl) return toolFail(error instanceof Error ? error.message : String(error));
+            if (browserSearch || apiUrl) return toolFail(error instanceof Error ? error.message : String(error));
+            availability="脉脉本次读取失败，无法确认是否有匹配职位。";
           }
         }
         return toolOk(
           `脉脉职位搜索「${keyword} · ${city}」：${maimaiSearchUrl(`${keyword} ${city}`)}\n` +
             `脉脉部门内推搜索：${maimaiSearchUrl(`${keyword} 内推 ${city}`)}\n\n` +
-            `当前未配置 apiUrl/有效会话 Cookie，已返回脉脉官方直达检索入口（不编造职位）。`,
+            availability+"以上链接仅供手动检索。",
         );
       },
     },
@@ -381,11 +378,16 @@ export const maimaiPlugin: PluginManifest = {
         }
         const resume = resumeCheck.profile;
         const keyword = str(args.keyword) || resume.targetRoles[0] || "目标岗位";
-        const city = str(args.city) || resume.preferredCities[0] || "北京";
         const apiUrl = str(context.config.apiUrl);
         const cookie = str(context.config.sessionCookie);
+        const handoff = !cookie && !apiUrl && !str(args.keyword)
+          ? monitorHandoff(context, "maimai", str(args.city), resume) : undefined;
+        if (handoff && "error" in handoff) return toolFail(handoff.error);
+        const city = handoff?.city || str(args.city) || resume.preferredCities[0] || "北京";
+        let availability="当前未配置脉脉登录态或接口，未拉取实时职位或人脉。";
 
         if (apiUrl || cookie) {
+          availability="脉脉本次未读到匹配职位。";
           try {
             const jobs = apiUrl
               ? await readMaimaiFeed(apiUrl, str(context.config.apiToken), keyword)
@@ -401,32 +403,25 @@ export const maimaiPlugin: PluginManifest = {
               );
             }
           } catch {
-            // fall back to referral matrix
+            availability="脉脉本次读取失败，无法确认是否有匹配职位。";
           }
         }
 
-        const roleQueries = (resume.targetRoles.length ? resume.targetRoles : [keyword]).slice(0, 3);
+        const requested = handoff?.keyword || str(args.keyword);
+        const roleQueries = handoffRoles(requested, resume.targetRoles);
         const blocks = roleQueries.map((role) => {
-          const sample = scoreJobAgainstResume(
-            {
-              id: role,
-              title: role,
-              company: `${city}业务团队`,
-              location: city,
-              url: maimaiSearchUrl(`${role} 内推 ${city}`),
-              source: "maimai",
-              tags: resume.skills.slice(0, 5),
-            },
-            resume,
-          );
+          const company = requested ? "贵团队" : `${city}业务团队`;
+          const greeting = draftJobGreeting({ title: role, company }, resume, []);
           return (
             `### 方向：「${role}」（${city}）\n` +
             `- 脉脉岗位检索：${maimaiSearchUrl(`${role} ${city}`)}\n` +
             `- 脉脉同行直招/内推帖检索：${maimaiSearchUrl(`${role} 内推 ${city}`)}\n` +
-            `- 定制脉脉内推破冰话术：\n  > ${sample.greetingDraft}`
+            `- 定制脉脉内推破冰话术：\n  > ${greeting}`
           );
         });
-        return toolOk(`已基于你的简历（${resume.headline}）生成脉脉岗位+内推检索矩阵与破冰私信：\n\n${blocks.join("\n\n")}`);
+        const intro = requested ? "投递与沟通需本人在官方渠道确认。" :
+          `已基于你的简历（${resume.headline}）生成脉脉岗位+内推检索矩阵与破冰私信：`;
+        return toolOk(availability + "以下仅提供官方检索入口和话术草稿，未联系任何人。\n\n" + intro + "\n\n" + blocks.join("\n\n"));
       },
     },
     {
@@ -450,26 +445,13 @@ export const maimaiPlugin: PluginManifest = {
         const city = str(args.city) || resume?.preferredCities[0] || "北京";
         const company = str(args.company) || "贵司团队";
         const url = maimaiSearchUrl(`${keyword} ${company !== "贵司团队" ? company : city}`);
-        const match = resume
-          ? scoreJobAgainstResume(
-              {
-                id: "outreach",
-                title: keyword,
-                company,
-                location: city,
-                url,
-                source: "maimai",
-                tags: resume.skills.slice(0, 5),
-              },
-              resume,
-            )
-          : undefined;
+        const greeting = resume ? draftJobGreeting({ title: keyword, company }, resume, []) : undefined;
         return toolOk(
           [
             `脉脉内推 / HR 沟通接力（请本人发送）：`,
-            `- 脉脉直达搜索：${url}`,
-            match
-              ? `- 针对你简历定制的内推/HR 破冰私信（可直接复制）：\n  > ${match.greetingDraft}`
+            `- ${jobLinkLabel(url)}：${url}`,
+            greeting
+              ? `- 针对你简历定制的内推/HR 破冰私信（可直接复制）：\n  > ${greeting}`
               : `- 提示：录入简历（resume_save）后可自动生成针对你技术栈与项目亮点的定制内推话术。`,
             `- 建议：优先联系带「直招/急招/部门负责人」标识的实名脉脉动态，附上 PDF 简历，Heron 绝不自动群发消息。`,
           ].join("\n"),

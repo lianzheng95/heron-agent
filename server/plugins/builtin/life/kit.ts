@@ -5,8 +5,8 @@
  * Why this file exists: the Chinese consumer platforms split into two very
  * different worlds.
  *
- * - A few expose a real, documented partner API that an individual can use
- *   (12306's public query endpoints, JD Union, Taobao's TBK/TOP APIs).
+ * - A few, such as 12306, provide public query endpoints.
+ *   Shopping on JD and Taobao uses the local browser session.
  * - The rest only expose merchant/ISV APIs or no consumer API at all
  *   (Meituan/Dianping, BOSS直聘, 脉脉). For those the honest integration is a
  *   "handoff": build the exact search/order link, deep-link the user into the
@@ -17,10 +17,12 @@
  */
 import { createHash } from "node:crypto";
 import type { SourceItem } from "../../../types.js";
+import type { PluginToolContext } from "../../types.js";
 import {
   asRecord,
   clampInt,
   finiteNum,
+  PluginHttpError,
   pluginRequestText,
   str,
   toolFail,
@@ -30,8 +32,6 @@ import {
 export { asRecord, clampInt, finiteNum, pluginRequestText, str, toolFail, toolOk };
 
 export const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
-export const DEFAULT_JD_API_BASE = "https://api.jd.com/routerjson";
-export const DEFAULT_TAOBAO_API_BASE = "https://eco.taobao.com/router/rest";
 export const DEFAULT_RAIL_API_BASE = "https://kyfw.12306.cn";
 export const DEFAULT_BOSS_API_BASE = "https://www.zhipin.com";
 export const DEFAULT_REMOTIVE_API_BASE = "https://remotive.com";
@@ -64,15 +64,6 @@ export function shanghaiClock(date = new Date()): string {
 export function shanghaiMinutes(date = new Date()): number {
   const shifted = shanghaiDate(date);
   return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
-}
-
-/** Taobao TOP / JD Union expect `yyyy-MM-dd HH:mm:ss` in GMT+8. */
-export function shanghaiTimestamp(date = new Date()): string {
-  const shifted = shanghaiDate(date);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(
-    shifted.getUTCHours(),
-  )}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
 }
 
 export function isValidIsoDate(raw: unknown): boolean {
@@ -262,7 +253,7 @@ export function rail12306Url(): string {
 
 export function bossCityCode(city: string): string {
   const map: Record<string, string> = {
-    北京: "100010000",
+    北京: "101010100",
     上海: "101020100",
     广州: "101280100",
     深圳: "101280600",
@@ -287,14 +278,14 @@ export function bossSearchUrl(keyword: string, city = "北京"): string {
   return `https://www.zhipin.com/web/geek/job?query=${encodeURIComponent(keyword.trim())}&city=${bossCityCode(city)}`;
 }
 
-export function bossJobUrl(encryptJobId: string): string {
+export function bossJobUrl(encryptJobId: string, fallback?: string): string {
   return /^[A-Za-z0-9_-]+$/.test(encryptJobId)
     ? `https://www.zhipin.com/job_detail/${encryptJobId}.html`
-    : bossSearchUrl(encryptJobId);
+    : fallback ?? bossSearchUrl(encryptJobId);
 }
 
 export function maimaiSearchUrl(keyword: string): string {
-  return `https://maimai.cn/web/search?query=${encodeURIComponent(keyword.trim())}`;
+  return `https://maimai.cn/web/search_center?type=feed&highlight=true&query=${encodeURIComponent(keyword.trim())}`;
 }
 
 export function ctripFlightUrl(from: string, to: string, date: string): string {
@@ -343,258 +334,6 @@ export function platformSearchUrl(platform: LifePlatform, keyword: string): stri
     case "trip":
       return tripFlightUrl(keyword, keyword, shanghaiDay());
   }
-}
-
-/* -------------------------------------------------------------------------- */
-/* JD Union (京东联盟)                                                        */
-/* -------------------------------------------------------------------------- */
-
-export interface JdCredentials {
-  appKey: string;
-  appSecret: string;
-  unionId?: string;
-  apiBase?: string;
-}
-
-export interface LifeProduct {
-  id: string;
-  title: string;
-  price?: number;
-  originalPrice?: number;
-  coupon?: number;
-  shop?: string;
-  url: string;
-  imageUrl?: string;
-  sales?: number;
-}
-
-/**
- * JD Union signature: strip empty values and `sign`, sort keys ASCII, prefix
- * and suffix the app secret, then MD5 uppercase.
- * `sign = MD5(secret + k1v1k2v2... + secret).toUpperCase()`
- */
-export function jdSign(params: Record<string, string>, appSecret: string): string {
-  const keys = Object.keys(params)
-    .filter((key) => key !== "sign" && params[key] !== "")
-    .sort();
-  const raw = `${appSecret}${keys.map((key) => `${key}${params[key]}`).join("")}${appSecret}`;
-  return createHash("md5").update(raw, "utf8").digest("hex").toUpperCase();
-}
-
-function firstRecord(...values: unknown[]): Record<string, unknown> | undefined {
-  for (const value of values) {
-    const record = asRecord(value);
-    if (record) return record;
-  }
-  return undefined;
-}
-
-function parseJsonRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value === "string") {
-    try {
-      return asRecord(JSON.parse(value));
-    } catch {
-      return undefined;
-    }
-  }
-  return asRecord(value);
-}
-
-export interface JdSearchOptions {
-  keyword: string;
-  minPrice?: number;
-  maxPrice?: number;
-  pageSize?: number;
-  sort?: "price_asc" | "price_desc" | "sales";
-  fetchImpl?: typeof fetch;
-  skipPublicUrlCheck?: boolean;
-}
-
-export async function searchJdUnion(
-  options: JdSearchOptions,
-  credentials: JdCredentials,
-): Promise<LifeProduct[]> {
-  const apiBase = str(credentials.apiBase) || DEFAULT_JD_API_BASE;
-  const business: Record<string, unknown> = {
-    keyword: options.keyword,
-    pageIndex: 1,
-    pageSize: clampInt(options.pageSize, 10, 1, 50),
-    sortName: options.sort === "price_asc" ? "price_asc" : options.sort === "price_desc" ? "price_desc" : "inOrderSales",
-    sort: options.sort === "sales" ? "desc" : "asc",
-    owner: "g",
-  };
-  if (options.minPrice !== undefined) business.priceFrom = options.minPrice;
-  if (options.maxPrice !== undefined) business.priceTo = options.maxPrice;
-
-  const params: Record<string, string> = {
-    method: "jd.union.open.goods.query",
-    app_key: credentials.appKey,
-    timestamp: shanghaiTimestamp(),
-    format: "json",
-    v: "1.0",
-    sign_method: "md5",
-    "360buy_param_json": JSON.stringify({ goodsReqDTO: business }),
-  };
-  params.sign = jdSign(params, credentials.appSecret);
-  const body = new URLSearchParams(params).toString();
-
-  const { text } = await pluginRequestText(apiBase, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
-    body,
-    providerLabel: "京东联盟",
-    fetchImpl: options.fetchImpl,
-    skipPublicUrlCheck: options.skipPublicUrlCheck,
-  });
-  let root: Record<string, unknown>;
-  try {
-    root = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    throw new Error("京东联盟返回了无法解析的 JSON，请检查网关地址或网络。");
-  }
-  const response = firstRecord(
-    root["jd_union_open_goods_query_responce"],
-    root["jd_union_open_goods_query_response"],
-    root,
-  );
-  if (!response) throw new Error("京东联盟响应缺少 goods.query 结果。");
-  const code = str(response.code);
-  if (code && code !== "0" && code !== "200") {
-    throw new Error(`京东联盟返回错误 ${code}：${str(response.message) || "未知错误"}`);
-  }
-  const result = parseJsonRecord(response.queryResult ?? response.result ?? response.getResult);
-  const data = Array.isArray(result?.data) ? result.data : Array.isArray(result?.result) ? result.result : [];
-  const products: LifeProduct[] = [];
-  for (const raw of data) {
-    const item = asRecord(raw);
-    if (!item) continue;
-    const skuId = str(item.skuId ?? item.sku_id ?? item.id);
-    const priceInfo = asRecord(item.priceInfo) ?? {};
-    const couponInfo = asRecord(item.couponInfo) ?? {};
-    const couponList = Array.isArray(couponInfo.couponList) ? couponInfo.couponList : [];
-    const firstCoupon = asRecord(couponList[0]);
-    const price = parsePrice(priceInfo.price ?? priceInfo.lowestPrice ?? item.price);
-    const coupon = parsePrice(firstCoupon?.discount ?? firstCoupon?.quota ?? item.couponAmount);
-    const url = safeHttpsUrl(item.materialUrl ?? item.link ?? item.url, jdItemUrl(skuId));
-    products.push({
-      id: skuId || shortHash(str(item.skuName)),
-      title: str(item.skuName ?? item.name) || "京东商品",
-      price,
-      originalPrice: parsePrice(item.originalPrice ?? priceInfo.originPrice),
-      coupon,
-      shop: str(item.shopName ?? asRecord(item.shop)?.name) || undefined,
-      url,
-      imageUrl: safeHttpsUrl(item.imageUrl ?? item.imgUrl) || undefined,
-      sales: finiteNum(item.inOrderCount30Days ?? item.comments),
-    });
-  }
-  return products;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Taobao TOP / TBK (淘宝客)                                                  */
-/* -------------------------------------------------------------------------- */
-
-export interface TaobaoCredentials {
-  appKey: string;
-  appSecret: string;
-  adzoneId?: string;
-  apiBase?: string;
-}
-
-/** Taobao TOP signature: sort keys, concatenate key+value, wrap with secret, MD5 uppercase. */
-export function taobaoSign(params: Record<string, string>, appSecret: string): string {
-  const keys = Object.keys(params)
-    .filter((key) => key !== "sign" && params[key] !== "")
-    .sort();
-  const raw = `${appSecret}${keys.map((key) => `${key}${params[key]}`).join("")}${appSecret}`;
-  return createHash("md5").update(raw, "utf8").digest("hex").toUpperCase();
-}
-
-export interface TaobaoSearchOptions {
-  keyword: string;
-  minPrice?: number;
-  maxPrice?: number;
-  pageSize?: number;
-  sort?: "price_asc" | "price_desc" | "sales";
-  fetchImpl?: typeof fetch;
-  skipPublicUrlCheck?: boolean;
-}
-
-export async function searchTaobaoTbk(
-  options: TaobaoSearchOptions,
-  credentials: TaobaoCredentials,
-): Promise<LifeProduct[]> {
-  const apiBase = str(credentials.apiBase) || DEFAULT_TAOBAO_API_BASE;
-  const params: Record<string, string> = {
-    method: "taobao.tbk.dg.material.optional",
-    app_key: credentials.appKey,
-    timestamp: shanghaiTimestamp(),
-    format: "json",
-    v: "2.0",
-    sign_method: "md5",
-    adzone_id: str(credentials.adzoneId),
-    q: options.keyword,
-    page_no: "1",
-    page_size: String(clampInt(options.pageSize, 10, 1, 100)),
-    sort: options.sort === "price_asc" ? "price_asc" : options.sort === "price_desc" ? "price_desc" : "total_sales_des",
-  };
-  if (options.minPrice !== undefined) params.start_price = String(options.minPrice);
-  if (options.maxPrice !== undefined) params.end_price = String(options.maxPrice);
-  params.sign = taobaoSign(params, credentials.appSecret);
-
-  const { text } = await pluginRequestText(apiBase, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
-    body: new URLSearchParams(params).toString(),
-    providerLabel: "淘宝开放平台",
-    fetchImpl: options.fetchImpl,
-    skipPublicUrlCheck: options.skipPublicUrlCheck,
-  });
-  let root: Record<string, unknown>;
-  try {
-    root = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    throw new Error("淘宝开放平台返回了无法解析的 JSON，请检查网关地址或网络。");
-  }
-  if (root.error_response) {
-    const error = asRecord(root.error_response) ?? {};
-    throw new Error(`淘宝开放平台返回错误：${str(error.msg ?? error.sub_msg) || "未知错误"}`);
-  }
-  const response = firstRecord(
-    root["taobao_tbk_dg_material_optional_response"],
-    root["taobao_tbk_item_get_response"],
-    root,
-  );
-  const resultList = firstRecord(response?.result_list, response?.results, response);
-  const rows = Array.isArray(resultList?.map_data)
-    ? resultList.map_data
-    : Array.isArray(resultList?.n_tbk_item)
-      ? resultList.n_tbk_item
-      : [];
-  const products: LifeProduct[] = [];
-  for (const raw of rows) {
-    const item = asRecord(raw);
-    if (!item) continue;
-    const id = str(item.item_id ?? item.num_iid ?? item.id);
-    const coupon = parsePrice(item.coupon_amount);
-    const price = parsePrice(item.zk_final_price ?? item.reserve_price);
-    products.push({
-      id: id || shortHash(str(item.title)),
-      title: str(item.title ?? item.short_title) || "淘宝商品",
-      price: price !== undefined && coupon ? Math.max(0, Math.round((price - coupon) * 100) / 100) : price,
-      originalPrice: parsePrice(item.reserve_price),
-      coupon,
-      shop: str(item.shop_title ?? item.nick) || undefined,
-      url: safeHttpsUrl(
-        item.coupon_share_url ?? item.click_url ?? item.url,
-        id ? `https://item.taobao.com/item.htm?id=${encodeURIComponent(id)}` : taobaoSearchUrl(options.keyword),
-      ),
-      imageUrl: safeHttpsUrl(item.pict_url) || undefined,
-      sales: finiteNum(item.volume ?? item.total_sales),
-    });
-  }
-  return products;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -733,6 +472,9 @@ export function parseRailRow(row: string, stationNames: Map<string, string> = ne
 }
 
 export interface RailQuery {
+  routeBatch?: object;
+  exactStations?: boolean;
+  sleepImpl?: (ms:number)=>Promise<void>;
   from: string;
   to: string;
   date: string;
@@ -741,21 +483,50 @@ export interface RailQuery {
   skipPublicUrlCheck?: boolean;
 }
 
+// Read the public page as data only. Never execute a script or follow an
+// arbitrary target from HTML. Anonymous cookies live for one same-site lookup.
+async function railSession(base:string,query:RailQuery){
+  if(base!==DEFAULT_RAIL_API_BASE)return;
+  const init=await pluginRequestText(base+"/otn/leftTicket/init",{
+    providerLabel:"铁路12306",fetchImpl:query.fetchImpl,skipPublicUrlCheck:query.skipPublicUrlCheck,
+    timeoutMs:6500,maxRetries:0,maxRedirects:0,
+  });
+  const match=/\bCLeftTicketUrl\s*=\s*["']leftTicket\/(query[A-Z]?)["']/.exec(init.text);
+  if(!match){
+    if(/验证码|访问受限|请求过于频繁|访问频繁|captcha/i.test(init.text))
+      throw new PluginHttpError("12306 暂时限制访问，等待下一次调度。",403);
+    return;
+  }
+  const cookie=init.headers.getSetCookie().map(v=>v.split(";")[0].trim())
+    .filter(pair=>/^[\w.-]+=[^;\r\n\s]+$/.test(pair)).join("; ");
+  return {endpoint:match[1],cookie};
+}
+
+// Only remember exhausted failures, scoped to this route/date and this
+// worker or foreground turn. Every new observation gets a fresh read.
+const failedRailQueries=new WeakMap<object,Set<string>>();
 export async function queryRailTickets(query: RailQuery): Promise<{ tickets: RailTicket[]; stations: RailStation[] }> {
   const apiBase = (str(query.apiBase) || DEFAULT_RAIL_API_BASE).replace(/\/+$/, "");
-  const stationText = await pluginRequestText(`${apiBase}/otn/resources/js/framework/station_name.js?station_version=1.0`, {
-    providerLabel: "铁路12306",
-    headers: { referer: "https://kyfw.12306.cn/otn/leftTicket/init" },
-    fetchImpl: query.fetchImpl,
-    skipPublicUrlCheck: query.skipPublicUrlCheck,
-  });
-  const stations = parseStationList(stationText.text);
+  const fingerprint=JSON.stringify([apiBase,str(query.from),str(query.to),query.date]);
+  if(query.routeBatch&&failedRailQueries.get(query.routeBatch)?.has(fingerprint))
+    throw new Error("本次同线路同日期的 12306 查询已连续失败，无法确认余票。停止重复请求，勿将失败记作无票或无变化。");
+  if (!isValidIsoDate(query.date)) throw new Error("乘车日期必须是 YYYY-MM-DD。");
+  const referer=apiBase+"/otn/leftTicket/init";
+  let stations:RailStation[]=Object.entries(STATION_ALIASES).map(([name,code])=>({name,code,pinyin:""}));
+  if(![query.from,query.to].every(n=>stations.some(s=>s.name===n||s.code===n))){
+    const stationText=await pluginRequestText(`${apiBase}/otn/resources/js/framework/station_name.js?station_version=1.0`,{
+      providerLabel:"铁路12306",headers:{referer},fetchImpl:query.fetchImpl,skipPublicUrlCheck:query.skipPublicUrlCheck,
+      timeoutMs:6000,maxRetries:0,
+    });
+    stations=parseStationList(stationText.text);
+  }
   const stationNames = new Map(stations.map((station) => [station.code, station.name]));
-  const fromCode = resolveRailStation(query.from, stations);
-  const toCode = resolveRailStation(query.to, stations);
+  const resolve=(raw:string)=>query.exactStations?
+    stations.find(s=>s.code===raw||s.name===raw)?.code:resolveRailStation(raw,stations);
+  const fromCode = resolve(query.from);
+  const toCode = resolve(query.to);
   if (!fromCode) throw new Error(`无法识别出发站「${query.from}」，请填写 12306 站名（如 北京南）或三字码。`);
   if (!toCode) throw new Error(`无法识别到达站「${query.to}」，请填写 12306 站名（如 上海虹桥）或三字码。`);
-  if (!isValidIsoDate(query.date)) throw new Error("乘车日期必须是 YYYY-MM-DD。");
 
   const params = new URLSearchParams({
     "leftTicketDTO.train_date": query.date,
@@ -764,13 +535,20 @@ export async function queryRailTickets(query: RailQuery): Promise<{ tickets: Rai
     purpose_codes: "ADULT",
   });
   let lastError: unknown;
-  for (const endpoint of ["queryZ", "queryA", "queryB", "query"]) {
+  const pause=query.sleepImpl??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
+  const legacy=["query","queryZ","queryA","queryB"];
+  let session:Awaited<ReturnType<typeof railSession>>;
+  for(let attempt=0;attempt<(apiBase===DEFAULT_RAIL_API_BASE?3:legacy.length);attempt++){
+    if(attempt)await pause(800*2**(attempt-1));
     try {
+      if(!attempt||session)session=await railSession(apiBase,query);
+      const endpoint=session?.endpoint??legacy[attempt];
       const { text } = await pluginRequestText(`${apiBase}/otn/leftTicket/${endpoint}?${params.toString()}`, {
         providerLabel: "铁路12306",
+        timeoutMs:7500,maxRetries:0,maxRedirects:0,
         headers: {
           accept: "application/json, text/javascript, */*; q=0.01",
-          referer: "https://kyfw.12306.cn/otn/leftTicket/init",
+          referer,...(session?.cookie?{cookie:session.cookie}:{}),
         },
         fetchImpl: query.fetchImpl,
         skipPublicUrlCheck: query.skipPublicUrlCheck,
@@ -779,19 +557,38 @@ export async function queryRailTickets(query: RailQuery): Promise<{ tickets: Rai
       try {
         parsed = JSON.parse(text) as Record<string, unknown>;
       } catch {
-        throw new Error("12306 返回了非 JSON 响应（可能触发了风控），请稍后重试。");
+        if(/验证码|访问受限|请求过于频繁|访问频繁|captcha/i.test(text))
+          throw new PluginHttpError("12306 暂时限制访问，等待下一次调度。",403);
+        throw new Error("12306 返回了非 JSON 响应，请稍后重试。");
       }
-      const data = asRecord(parsed.data);
-      const rows = Array.isArray(data?.result) ? data.result : [];
+      const data = asRecord(parsed?.data);
+      if(parsed?.status===false||!Array.isArray(data?.result))
+        throw new Error("12306 返回的余票数据格式异常，无法确认余票。");
+      const rows = data.result;
+      if(query.exactStations&&rows.some(row=>typeof row!=="string"||!["Y","N"].includes(row.split("|")[11])))
+        throw new Error("12306 购票标志格式异常，无法确认可买状态。");
       const tickets = rows
         .map((row) => parseRailRow(String(row), stationNames))
         .filter((ticket): ticket is RailTicket => Boolean(ticket));
-      return { tickets, stations };
+      if(tickets.length!==rows.length)throw new Error("12306 车次记录格式异常，无法确认完整余票。");
+      const route=query.exactStations?tickets.filter(t=>
+        (t.fromStation===stationNames.get(fromCode)||t.fromStation===fromCode)&&
+        (t.toStation===stationNames.get(toCode)||t.toStation===toCode)):tickets;
+      if(query.exactStations&&!route.length)throw new Error("未取得精确匹配两站的车次，无法判断余票。");
+      return { tickets:route, stations };
     } catch (error) {
       lastError = error;
+      if(error instanceof PluginHttpError&&[400,401,403,429].includes(error.status??0))break;
     }
   }
-  throw lastError instanceof Error ? lastError : new Error("12306 余票查询失败。");
+  if(query.routeBatch){
+    const failed=failedRailQueries.get(query.routeBatch)??new Set<string>();
+    failed.add(fingerprint);
+    failedRailQueries.set(query.routeBatch,failed);
+  }
+  const reason=lastError instanceof PluginHttpError?"12306 请求未成功"+(lastError.status?"（HTTP "+lastError.status+"）":"")+"。":
+    lastError instanceof Error?lastError.message:"12306 余票查询失败。";
+  throw new Error(reason+" 无法确认余票。请停止本次重复查询，等待下次调度或通过 12306 官方渠道核实。");
 }
 
 export function formatRailTickets(tickets: RailTicket[], limit = 12): string {
@@ -823,6 +620,77 @@ export interface JobPosting {
   tags: string[];
   description?: string;
   publishedAt?: string;
+  remote?: boolean;
+}
+
+// A handoff URL lets the user search. It does not identify a vacancy.
+export function jobSourceUrl(value: unknown, fallback: string): string {
+  const url = safeHttpsUrl(value);
+  if (!url || /[\s<>\\]/.test(url)) return fallback;
+  try {
+    const parsed = new URL(url);
+    return parsed.username || parsed.password ? fallback : url;
+  } catch {
+    return fallback;
+  }
+}
+
+export function jobLinkLabel(url: string): string {
+  if (!jobSourceUrl(url, "")) return "职位链接未提供";
+  const link = new URL(url);
+  if ((link.hostname === "www.zhipin.com" && /^\/web\/geek\/job\/?$/.test(link.pathname)) ||
+      (link.hostname === "maimai.cn" && /^\/web\/search(?:_center)?\/?$/.test(link.pathname))) {
+    return "检索入口（非岗位详情）";
+  }
+  return (link.origin === "https://maimai.cn" && /^\/n\/job\/geo\/[\w-]+$/.test(link.pathname)) ||
+    (link.origin === "https://www.zhipin.com" && /^\/job_detail\/[\w-]+\.html$/.test(link.pathname))
+    ? "岗位详情" : "来源链接";
+}
+
+export function handoffRoles(requested: string, targetRoles: string[]): string[] {
+  if (requested) return [requested];
+  return targetRoles.length ? targetRoles.slice(0, 3) : ["目标岗位"];
+}
+
+// Only infer a missing keyword for a local handoff created by this plugin.
+// A monitor may have several sources on the same platform. Never take the
+// first source or extract a query from the title, abstract or URL.
+export function monitorHandoff(ctx: PluginToolContext, platform: "boss" | "maimai", city: string,
+  resume: { targetRoles: string[]; preferredCities: string[] }) {
+  if (!ctx.taskId || !ctx.monitorId || !ctx.runId) return;
+  const stale = { error: "无法核对本次检索提醒对应的来源与方向，未生成检索入口。" } as const;
+  const task = ctx.store.getTask(ctx.taskId);
+  if (!task) return stale;
+  if (task.triggerKind !== "monitor" || task.instruction || task.scheduleId ||
+      !task.externalId.startsWith(platform + "-handoff:")) return;
+  const monitor = ctx.store.getMonitor(ctx.monitorId);
+  const source = ctx.store.getSource(task.sourceId);
+  if (ctx.pluginId !== platform || task.runId !== ctx.runId || task.status !== "running" ||
+      !task.eventId || task.monitorId !== ctx.monitorId || !monitor?.enabled ||
+      !source || source.type !== platform || !monitor.sourceIds.includes(source.id) ||
+      task.url !== ctx.taskUrl) return stale;
+  const keyword = str(source.config.keyword) || resume.targetRoles[0];
+  const target = str(source.config.city) || resume.preferredCities[0] || "北京";
+  const identity = /^(?:boss|maimai)-handoff:\d{4}-\d{2}-\d{2}:(.+)$/.exec(task.externalId);
+  if (!keyword || (city && city !== target) || identity?.[1] !== keyword + ":" + target) return stale;
+  const expected = platform === "boss" ? bossSearchUrl(keyword, target) : maimaiSearchUrl(keyword + " " + target);
+  return expected === task.url ? { keyword, city: target } : stale;
+}
+
+export function checkedPostings(rows: unknown[], jobs: JobPosting[]): JobPosting[] {
+  if (rows.length && !jobs.length) throw new Error("职位列表中没有可识别的岗位名称。");
+  return jobs;
+}
+
+// Explicit failure markers take precedence over a placeholder empty list.
+// Never put an upstream error message or authentication payload in a draft.
+export function jobResponse(value: unknown): Record<string, unknown> {
+  const data = asRecord(value);
+  if (!data || data.ok === false || data.success === false || data.error === true ||
+      str(data.error) || asRecord(data.error)) {
+    throw new Error("职位源未返回有效的查询结果。");
+  }
+  return data;
 }
 
 export interface BossSearchOptions {
@@ -868,29 +736,35 @@ export async function searchBossJobs(options: BossSearchOptions): Promise<JobPos
   } catch {
     throw new Error("BOSS直聘返回了非 JSON 响应，通常是登录态或风控失效；请在插件里更新 Cookie，或改用搜索接力。");
   }
-  const data = asRecord(root.zpData) ?? asRecord(root.data) ?? {};
-  const list = Array.isArray(data.jobList) ? data.jobList : Array.isArray(data.list) ? data.list : [];
+  jobResponse(root);
+  const data = jobResponse(root.zpData ?? root.data);
+  const list = Array.isArray(data.jobList) ? data.jobList : Array.isArray(data.list) ? data.list : undefined;
+  if (!list) throw new Error("BOSS 直聘未返回可识别的职位列表。");
   const jobs: JobPosting[] = [];
   for (const raw of list) {
     const item = asRecord(raw);
     if (!item) continue;
-    const jobId = str(item.encryptJobId ?? item.encryptJobID ?? item.jobId);
+    const title = str(item.jobName) || str(item.title);
+    if (!title) continue;
+    const encrypted = str(item.encryptJobId) || str(item.encryptJobID);
+    const jobId = encrypted || str(item.jobId);
     jobs.push({
-      id: jobId || shortHash(`${str(item.jobName)}:${str(item.brandName)}`),
-      title: str(item.jobName) || "职位",
+      id: jobId || shortHash(`${title}:${str(item.brandName)}`),
+      title,
       company: str(item.brandName ?? item.companyName) || "未知公司",
-      location: str(item.cityName ?? item.locationName) || city,
+      location: str(item.cityName) || str(item.locationName) || str(item.location) || "地点未提供",
       salary: str(item.salaryDesc) || undefined,
-      url: bossJobUrl(jobId),
+      url: bossJobUrl(encrypted, jobSourceUrl(item.url, bossSearchUrl(options.keyword, city))),
       source: "boss",
       tags: Array.isArray(item.skills) ? item.skills.map((tag) => str(tag)).filter(Boolean) : [],
       publishedAt: new Date().toISOString(),
     });
   }
-  return jobs;
+  return checkedPostings(list, jobs);
 }
 
 export interface PublicJobSearchOptions {
+  provider?: "remotive" | "arbeitnow";
   keyword: string;
   location?: string;
   remoteOnly?: boolean;
@@ -908,15 +782,22 @@ function plainText(value: unknown): string {
     .trim();
 }
 
-export async function searchPublicJobs(options: PublicJobSearchOptions): Promise<JobPosting[]> {
+export type JobPool={jobs:JobPosting[];sources:{name:"remotive"|"arbeitnow";ok:boolean;matches:number}[]};
+
+// Keep provider response order separate from network completion order.
+// Score/filter the whole fetched sample before applying an output limit.
+export async function collectPublicJobs(options: PublicJobSearchOptions): Promise<JobPool> {
   const keyword = str(options.keyword);
   const limit = clampInt(options.limit, 20, 1, 50);
   const location = str(options.location).toLowerCase();
-  const jobs: JobPosting[] = [];
-
+  const remotive:JobPosting[]=[],arbeitnow:JobPosting[]=[];
+  if (options.provider && !["remotive","arbeitnow"].includes(options.provider)) throw Error("未知职位源");
   const requests: Array<Promise<void>> = [];
-  requests.push(
-    (async () => {
+  const batches: {name:"remotive"|"arbeitnow";rows:JobPosting[]}[]=[];
+  if(options.provider!=="arbeitnow"){
+    // Preserve the single-provider request even when it returns no matches.
+    batches.push({name:"remotive",rows:remotive});
+    requests.push((async () => {
       const base = (str(options.remotiveApiBase) || DEFAULT_REMOTIVE_API_BASE).replace(/\/+$/, "");
       const { text } = await pluginRequestText(
         `${base}/api/remote-jobs?search=${encodeURIComponent(keyword)}&limit=${limit}`,
@@ -927,19 +808,23 @@ export async function searchPublicJobs(options: PublicJobSearchOptions): Promise
         },
       );
       const parsed = JSON.parse(text) as Record<string, unknown>;
-      const rows = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+      if(!Array.isArray(parsed.jobs))throw Error("Remotive 返回缺少职位列表");
+      const rows = parsed.jobs;
       for (const raw of rows) {
         const item = asRecord(raw);
         if (!item) continue;
         const title = str(item.title);
         const description = plainText(item.description);
-        if (!matchKeywords(`${title} ${description}`, splitKeywords(keyword), "all")) continue;
+        if (!matchKeywords(`${title} ${description} ${str(item.category)} ${Array.isArray(item.tags)?item.tags.join(" "):""}`, splitKeywords(keyword), "all")) continue;
         if (location && !str(item.candidate_required_location).toLowerCase().includes(location)) continue;
-        jobs.push({
-          id: `remotive:${str(item.id) || shortHash(title)}`,
+        if(!title)continue;
+        const originalId=typeof item.id==="number"&&Number.isSafeInteger(item.id)?String(item.id):str(item.id);
+        remotive.push({
+          id: `remotive:${originalId || shortHash(JSON.stringify([title,item.company_name,item.candidate_required_location,item.url]))}`,
           title,
           company: str(item.company_name) || "未知公司",
-          location: str(item.candidate_required_location) || "Remote",
+          location: str(item.candidate_required_location) || "地点未提供",
+          remote:true,
           salary: str(item.salary) || undefined,
           url: safeHttpsUrl(item.url),
           source: "remotive",
@@ -947,10 +832,10 @@ export async function searchPublicJobs(options: PublicJobSearchOptions): Promise
           publishedAt: str(item.publication_date) || undefined,
         });
       }
-    })(),
-  );
-
-  if (!options.remoteOnly) {
+    })());
+  }
+  if (options.provider==="arbeitnow"||(!options.provider&&!options.remoteOnly)) {
+    batches.push({name:"arbeitnow",rows:arbeitnow});
     requests.push(
       (async () => {
         const base = (str(options.arbeitnowApiBase) || DEFAULT_ARBEITNOW_API_BASE).replace(/\/+$/, "");
@@ -960,24 +845,29 @@ export async function searchPublicJobs(options: PublicJobSearchOptions): Promise
           skipPublicUrlCheck: options.skipPublicUrlCheck,
         });
         const parsed = JSON.parse(text) as Record<string, unknown>;
-        const rows = Array.isArray(parsed.data) ? parsed.data : [];
+        if(!Array.isArray(parsed.data))throw Error("Arbeitnow 返回缺少职位列表");
+        const rows = parsed.data;
         for (const raw of rows) {
           const item = asRecord(raw);
           if (!item) continue;
           const title = str(item.title);
           const description = plainText(item.description);
           if (!matchKeywords(`${title} ${description}`, splitKeywords(keyword), "all")) continue;
+          if(options.remoteOnly && item.remote!==true)continue;
           const jobLocation = str(item.location);
           if (location && !jobLocation.toLowerCase().includes(location)) continue;
-          jobs.push({
-            id: `arbeitnow:${str(item.slug) || shortHash(title)}`,
+          if(!title)continue;
+          const published=typeof item.created_at==="number"?new Date(item.created_at*1000):undefined;
+          arbeitnow.push({
+            id: `arbeitnow:${str(item.slug) || shortHash(JSON.stringify([title,item.company_name,jobLocation,item.url]))}`,
             title,
             company: str(item.company_name) || "未知公司",
-            location: jobLocation || "Remote",
+            location: jobLocation || (item.remote===true?"Remote":"地点未提供"),
+            remote:typeof item.remote==="boolean"?item.remote:undefined,
             url: safeHttpsUrl(item.url),
             source: "arbeitnow",
             tags: Array.isArray(item.tags) ? item.tags.map((tag) => str(tag)).filter(Boolean).slice(0, 8) : [],
-            publishedAt: str(item.created_at) || undefined,
+            publishedAt: published&&Number.isFinite(published.getTime())?published.toISOString():str(item.created_at)||undefined,
           });
         }
       })(),
@@ -986,34 +876,35 @@ export async function searchPublicJobs(options: PublicJobSearchOptions): Promise
 
   const settled = await Promise.allSettled(requests);
   const failures = settled.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (jobs.length === 0 && failures.length === settled.length) {
+  if (failures.length === settled.length) {
     const first = failures[0];
     throw first?.reason instanceof Error ? first.reason : new Error("公共职位源暂时不可用。");
   }
-  const seen = new Set<string>();
-  return jobs
-    .filter((job) => {
-      const key = `${job.title}:${job.company}`.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, limit);
+  const sources:JobPool["sources"]=settled.map((result,i)=>({
+    name:batches[i].name,ok:result.status==="fulfilled",
+    matches:result.status==="fulfilled"?batches[i].rows.length:0,
+  }));
+  const ids=new Set<string>(),urls=new Set<string>();
+  const jobs=sources.flatMap((s,i)=>s.ok?batches[i].rows:[]).filter(job=>{
+    // A shared title and company alone do not establish identical vacancies.
+    if(ids.has(job.id)||job.url&&urls.has(job.url))return false;
+    ids.add(job.id);
+    if(job.url)urls.add(job.url);
+    return true;
+  });
+  return {jobs,sources};
+}
+
+export async function searchPublicJobs(options: PublicJobSearchOptions): Promise<JobPosting[]> {
+  return (await collectPublicJobs(options)).jobs.slice(0,clampInt(options.limit,20,1,50));
 }
 
 export function formatJobPostings(jobs: JobPosting[], limit = 12): string {
   if (jobs.length === 0) return "没有匹配到职位。可以放宽关键词、城市或远程条件后再试。";
   return jobs
     .slice(0, limit)
-    .map((job) => `- [${job.source}] ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""}\n  ${job.url}`)
+    .map((job) => `- [${job.source}] ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""} · 远程标志 ${job.remote===undefined?"未注明":job.remote?"是":"否"} · ID ${job.id}${job.tags.length?" · 标签 "+job.tags.join("、"):""}${job.publishedAt ? ` · 发布 ${job.publishedAt}` : ""}\n  ${job.url}`)
     .join("\n");
-}
-
-export function jobSearchLinks(keyword: string, city = "北京"): string {
-  return [
-    `- BOSS直聘：${bossSearchUrl(keyword, city)}`,
-    `- 脉脉：${maimaiSearchUrl(keyword)}`,
-  ].join("\n");
 }
 
 /* -------------------------------------------------------------------------- */

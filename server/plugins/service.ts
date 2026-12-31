@@ -6,6 +6,7 @@
  * belongs to this task?". Because state is read from config.json on every call,
  * toggling a plugin takes effect on the next scheduler tick without a restart.
  */
+import { revokeSkydive } from "../skydive.js";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,6 +74,10 @@ export class PluginService {
           const manifest = mod.default ?? mod.plugin;
           if (!manifest || typeof manifest.id !== "string" || typeof manifest.name !== "string" || !Array.isArray(manifest.tools)) {
             errors.push({ file, error: "缺少合法的 PluginManifest 导出（需包含 id、name、tools）" });
+            continue;
+          }
+          if (manifest.tools.some(tool => tool.name === "tool_search")) {
+            errors.push({file,error:"tool_search 是系统保留的发现工具名称"});
             continue;
           }
           if (builtinIds.has(manifest.id)) {
@@ -147,7 +152,13 @@ export class PluginService {
     } catch {
       legacy = {};
     }
-    return { ...defaultsFor(manifest.fields), ...legacy, ...(this.state(id).config ?? {}) };
+    // Stored keys from previous releases must not enter a new plugin context.
+    const stored = this.state(id).config ?? {};
+    const config = { ...defaultsFor(manifest.fields), ...legacy };
+    for (const { key } of manifest.fields) {
+      if (Object.hasOwn(stored, key)) config[key] = stored[key];
+    }
+    return config;
   }
 
   toolEnabled(pluginId: string, toolName: string): boolean {
@@ -214,7 +225,7 @@ export class PluginService {
   workerInstructionsFor(
     sourceType: SourceType,
     toolNames: string[],
-    options: { explicitTools?: boolean } = {},
+    options: { explicitTools?: boolean; limitedOffice?:boolean } = {},
   ): string[] {
     const ids = new Set<string>(["core"]);
     const sourcePlugin = this.sourcePluginFor(sourceType);
@@ -228,6 +239,7 @@ export class PluginService {
     const fragments: string[] = [];
     for (const id of ids) {
       const manifest = this.byId.get(id);
+      if(options.limitedOffice&&id.startsWith("office_")&&manifest?.tools.some(t=>!toolNames.includes(t.name)))continue;
       if (manifest?.workerInstructions?.trim()) {
         fragments.push(manifest.workerInstructions.trim());
       }
@@ -242,11 +254,57 @@ export class PluginService {
     return fragments;
   }
 
-  chatHints(): string[] {
+  // Match the path actually queried by the built-in bill tools, including
+  // their first-source fallback. Never expose the configured absolute path.
+  billDirectories(turn:{message:string,root:string},allowPartial=false){
+    const matches:{id:string;directory:string;prefix:string}[]=[];
+    for(const [id,field,prefix] of [["personal_finance","dataPath","finance"],["alipay","billsDir","alipay"]]){
+      const manifest=this.get(id);
+      if(!manifest||!this.enabled(id))continue;
+      const active=manifest.tools.filter(t=>this.toolEnabled(id,t.name));
+      if(!active.length||!allowPartial&&active.length!==manifest.tools.length)continue;
+      const value=this.config(id)[field];
+      const configured=typeof value==="string"&&value.trim()?value.trim():
+        this.store.listSources().find(s=>s.type===id&&typeof s.config.path==="string"&&s.config.path.trim())?.config.path;
+      if(typeof configured!=="string")continue;
+      if(!path.isAbsolute(configured.trim()))continue;
+      const relative=path.relative(turn.root,configured.trim()).split(path.sep).join("/");
+      if(!relative||relative.startsWith("..")||path.isAbsolute(relative))continue;
+      const normalized=turn.message.replaceAll("\\","/");
+      const pos=normalized.indexOf(relative);
+      if(pos<0||/[\p{L}\d_.\-/:]$/u.test(normalized.slice(0,pos))||
+        !/^\/?(?:$|[\s`"'。，、；？:：,;」』）)])/.test(normalized.slice(pos+relative.length)))continue;
+      matches.push({id,directory:relative,prefix});
+    }
+    return matches;
+  }
+
+  matchBillDirectory(turn:{message:string,root:string},allowPartial=false){
+    const matches=this.billDirectories(turn,allowPartial);
+    if(matches.length===1)return matches[0];
+  }
+
+  chatHints(allowedTools?: string[], turn?:{message:string,root:string}): string[] {
+    // A plugin-level hint can advertise more than one tool. For a partial
+    // grant rely on the actual schemas instead of promising disabled actions.
+    const visible = (manifest: PluginManifest) => this.enabled(manifest.id) &&
+      (!allowedTools || (manifest.tools.length > 0 && manifest.tools.every(t => allowedTools.includes(t.name))));
     const hints = this.manifests
-      .filter((manifest) => this.enabled(manifest.id) && manifest.chatHint?.trim())
+      .filter((manifest) => visible(manifest) && manifest.chatHint?.trim())
       .map((manifest) => `- ${manifest.name}：${manifest.chatHint!.trim()}`);
-    const activePlaybooks = this.store.listPlaybooks().filter((p) => p.enabled && this.enabled(p.pluginId)).slice(0, 6);
+    // Prefer the domain parser only for an exact directory requested in
+    // this turn. Never interpolate a private directory or grant a new tool.
+    if(turn){
+      for(const {id,prefix} of this.billDirectories(turn)){
+        const manifest=this.get(id);
+        if(!manifest||!visible(manifest))continue;
+        hints.push(`- ${manifest.name}已配置到本轮提及的目录。分析该目录账单时优先用 ${prefix}_summary 汇总月份、${prefix}_transactions 查明细。必要时再按用户授权核对原表。`);
+      }
+    }
+    const activePlaybooks = this.store.listPlaybooks().filter(p => {
+      const owner = this.get(p.pluginId);
+      return p.enabled && owner && visible(owner);
+    }).slice(0, 6);
     for (const pb of activePlaybooks) {
       hints.push(`- [经验手册/${pb.pluginId}] ${pb.title}：${pb.guidance}`);
     }
@@ -268,7 +326,7 @@ export class PluginService {
   }
 
   /** Poll adapter dispatch; disabled plugins stop being observed immediately. */
-  async fetchSource(source: Source): Promise<SourceItem[]> {
+  async fetchSource(source: Source, pollBatch?:object): Promise<SourceItem[]> {
     if (source.type === "demo") {
       const { demoItems } = await import("../sources.js");
       return demoItems();
@@ -277,7 +335,8 @@ export class PluginService {
     if (!plugin) throw new Error(`没有插件提供 source 类型 ${source.type}`);
     if (!this.enabled(plugin.id)) throw new Error(`插件「${plugin.name}」已停用`);
     if (!plugin.source?.fetch) return [];
-    return plugin.source.fetch({ source, config: this.config(plugin.id), store: this.store });
+    return plugin.source.fetch({ source, config: this.config(plugin.id), store: this.store,
+      ...(pollBatch&&plugin.id==="amap"?{pollBatch}:{}) });
   }
 
   /** Deliver an outbound notification or automation result through an enabled channel plugin. */
@@ -294,23 +353,6 @@ export class PluginService {
       return;
     }
     const fullText = `${message.title}\n${message.body}`.trim();
-    if (channel === "telegram") {
-      const res = await this.executeTool("telegram_send_message", ctx, {
-        ...(message.target ? { chatId: message.target } : {}),
-        text: fullText,
-      });
-      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
-      return;
-    }
-    if (channel === "slack_app") {
-      const res = await this.executeTool("slack_post_message", ctx, {
-        ...(message.target ? { channelId: message.target } : {}),
-        ...(message.replyTo ? { threadTs: message.replyTo } : {}),
-        text: fullText,
-      });
-      if (res.isError) throw new Error(res.content.map((c) => c.text).join("\n"));
-      return;
-    }
     if (channel === "dingtalk_app") {
       const res = await this.executeTool("dingtalk_send", ctx, {
         title: message.title,
@@ -502,6 +544,7 @@ export class PluginService {
       }
       next.tools = tools;
     }
+    if (id === "skydive" && next.enabled === false) revokeSkydive(this.store);
     this.persist(id, next);
     return this.view(id);
   }

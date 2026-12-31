@@ -3,6 +3,7 @@ import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
 import { USER_AGENT } from "../../version.js";
+import { describeSample, type ReleaseRequest } from "../../github-evidence.js";
 
 export const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -21,6 +22,8 @@ export interface GithubFetchOptions {
 }
 
 export interface GithubRelease {
+  creationFallback?: boolean;
+  unknownTrack?: boolean;
   id: number | string;
   tagName: string;
   name: string;
@@ -133,9 +136,14 @@ export function resolveGithubRepo(
 
 function formatRateLimitReset(header: string | null): string {
   const seconds = Number(header);
-  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 8640000000000) return "";
   return `（配额将于 ${new Date(seconds * 1000).toISOString()} 重置）`;
 }
+
+// Only the anonymous GitHub.com REST core bucket is shared. Cache no
+// request contents, tokens or repository information. Custom origins,
+// injected transports and authenticated callers do not share a cooldown.
+const anonymousReset = new WeakMap<typeof fetch,number>();
 
 export class GithubApiError extends Error {
   readonly status?: number;
@@ -161,6 +169,11 @@ export async function githubRequestJson<T>(
   }
 
   const doFetch = options.fetchImpl ?? fetch;
+  const anonymous = !options.token && base===DEFAULT_GITHUB_API_BASE && /^\/repos\//.test(endpointPath);
+  const blockedUntil = anonymous ? anonymousReset.get(doFetch) : undefined;
+  if(blockedUntil && blockedUntil>Date.now()){
+    throw new GithubApiError("GitHub API 仍在限流，未重复请求。配额预计 "+new Date(blockedUntil).toISOString()+" 重置。",403);
+  }
   const sleep = options.sleepImpl ?? defaultSleep;
   const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 60_000);
   const headers: Record<string, string> = {
@@ -190,6 +203,11 @@ export async function githubRequestJson<T>(
       const rateLimit =
         rateLimitRaw !== "" && Number.isFinite(Number(rateLimitRaw)) ? Number(rateLimitRaw) : undefined;
 
+      if(anonymous && rateRemaining===0 && response.headers.get("x-ratelimit-resource")==="core"){
+        const until=Number(response.headers.get("x-ratelimit-reset"))*1000;
+        const now=Date.now();
+        if(until>now && until<=now+3600000)anonymousReset.set(doFetch,until);
+      }
       if (response.ok) {
         try {
           const data = (await response.json()) as T;
@@ -216,7 +234,10 @@ export async function githubRequestJson<T>(
         );
       }
       if (response.status === 429) {
-        const retryAfter = clampInt(response.headers.get("retry-after"), 1, 1, 5);
+        const header=response.headers.get("retry-after")?.trim();
+        const seconds=header && /^\d+$/.test(header)?Number(header):header?Math.ceil((Date.parse(header)-Date.now())/1000):1;
+        if (!Number.isFinite(seconds)||seconds>5)throw new GithubApiError("GitHub API 请求过于频繁（HTTP 429），请等候服务端指定的重试时间。",429);
+        const retryAfter = Math.max(1,seconds);
         if (attempt < MAX_RETRIES) {
           await sleep(retryAfter * 1000);
           continue;
@@ -277,6 +298,8 @@ export function normalizeReleases(raw: unknown, options: { includePrereleases?: 
       name: str(item.name) || tagName || String(id),
       body: str(item.body),
       htmlUrl,
+      ...(!str(item.published_at)&&str(item.created_at)?{creationFallback:true}:{}),
+      ...(typeof item.prerelease!=="boolean"?{unknownTrack:true}:{}),
       publishedAt: publishedAt && Number.isFinite(Date.parse(publishedAt)) ? new Date(publishedAt).toISOString() : undefined,
       prerelease,
       draft,
@@ -538,11 +561,33 @@ export async function testGithubConnection(
   }
 }
 
-function formatReleaseLine(release: GithubRelease): string {
-  const when = release.publishedAt ? release.publishedAt.slice(0, 10) : "日期未知";
-  const head = `- ${release.tagName}${release.name && release.name !== release.tagName ? ` (${release.name})` : ""} [${when}]${release.prerelease ? " [prerelease]" : ""}`;
-  const snippet = release.body ? `  ${release.body.replace(/\s+/g, " ").slice(0, 240)}` : "";
+function formatReleaseLine(release: GithubRelease,bodyLimit:number): string {
+  const when = release.publishedAt&&!release.creationFallback ? release.publishedAt.slice(0, 10) : "日期未知";
+  const label=release.unknownTrack?" [类型未知]":release.prerelease?" [prerelease]":"";
+  const title=release.name&&release.name!==release.tagName?`${release.tagName} (${release.name})`:release.tagName;
+  const head = `- ${title.replace(/[\r\n]+/g," ")} [${when}]${label}`;
+  // Flatten untrusted Markdown so a body cannot inject another release
+  // header. Keep multiple changes for focused lookups and flag truncation.
+  const body=bodyLimit>0?release.body.replace(/\s+/g," ").trim():"";
+  const snippet=body?"  "+(body.length>bodyLimit?
+    body.slice(0,bodyLimit).replace(/[\uD800-\uDBFF]$/,"")+"… [发布说明截断]":body):"";
   return [head, snippet, release.htmlUrl ? `  ${release.htmlUrl}` : ""].filter(Boolean).join("\n");
+}
+
+export async function queryGithubReleases(repo:string,args:Record<string,unknown>,request:ReleaseRequest|undefined,
+                                         options:GithubFetchOptions,asOf?:Date,metadataOnly=false) {
+  const limit=clampInt(args.limit,request?.latestStable?1:5,1,20);
+  const explicit=typeof args.includePrereleases==="boolean";
+  const inferred=args.includePrereleases===undefined&&request?.mixed===true;
+  const includePrereleases=args.includePrereleases===true||inferred;
+  const {slug,releases}=await fetchGithubReleases(repo,{...options,limit,includePrereleases});
+  const {sample,summary}=describeSample(releases,limit,explicit?"argument":inferred?"request":"default",
+    includePrereleases,request?.days,asOf??new Date());
+  const bodyLimit=metadataOnly?0:Math.min(3600,Math.floor(5400/Math.max(1,releases.length)));
+  const scope=request?.latestStable?"当前问题只问最新正式版。对照发布时间和类型选取目标版本，其余返回项仅供筛选。":"";
+  return {sample,latest:!includePrereleases&&releases.every(r=>!r.unknownTrack&&!r.prerelease&&!r.creationFallback&&r.publishedAt)?
+    releases.slice().sort((a,b)=>Date.parse(b.publishedAt!)-Date.parse(a.publishedAt!))[0]:undefined,
+    text:[`仓库 ${slug} ${summary}`,scope,...releases.map(r=>formatReleaseLine(r,bodyLimit))].filter(Boolean).join("\n")};
 }
 
 function formatIssueLine(item: GithubIssueOrPr): string {
@@ -649,8 +694,9 @@ export const githubPlugin: PluginManifest = {
   tools: [
     {
       name: "github_repo_releases",
+      keywords: "版本发布 仓库动态 release",
       label: "查仓库版本发布",
-      description: "Fetch the latest GitHub releases (tag, date, changelog snippet, URL) for a repository.",
+      description: "Fetch GitHub releases (tag, date, changelog snippet, URL). For the latest stable release only, use limit=1 and includePrereleases=false. Distinguish release notes from your proposed tests.",
       risk: "read",
       parameters: {
         type: "object",
@@ -666,14 +712,16 @@ export const githubPlugin: PluginManifest = {
         if (!target) {
           return toolFail("需要 repo（格式 owner/repo），或在「插件 → GitHub 仓库动态」里设置默认仓库 / 添加 GitHub 来源。");
         }
-        const { slug, releases } = await fetchGithubReleases(target.slug, {
+        const { sample, text,latest } = await queryGithubReleases(target.slug, args, context.githubReleases, {
           apiBaseUrl: normalizeApiBase(context.config.apiBaseUrl),
           token: resolveToken(context.config),
-          limit: clampInt(args.limit, 5, 1, 20),
-          includePrereleases: Boolean(args.includePrereleases),
-        });
-        if (!releases.length) return toolOk(`仓库 ${slug} 暂无符合条件的版本发布。`);
-        return toolOk(`仓库 ${slug} 最近 ${releases.length} 个版本：\n${releases.map(formatReleaseLine).join("\n")}`);
+        },undefined,context.releaseMetadataOnly);
+        context.onReleaseSample?.(sample);
+        if(latest?.tagName&&context.onObservation){
+          context.onObservation({kind:"version",scope:target.slug,items:[{key:"stable",value:latest.tagName,stamp:latest.publishedAt,link:latest.htmlUrl}]});
+          return toolOk(text+"\n本页最新正式版 "+latest.tagName+" 发布于 "+latest.publishedAt+" "+latest.htmlUrl);
+        }
+        return toolOk(text);
       },
     },
     {

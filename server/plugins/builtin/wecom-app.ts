@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { assertPublicUrl } from "../../net.js";
-import type { Source, SourceItem } from "../../types.js";
+import { responseCode } from "../response-check.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
 import {
   PluginHttpError,
@@ -9,7 +9,6 @@ import {
   finiteNum,
   normalizeBaseUrl,
   pluginRequestJson,
-  safeIsoFromSec,
   str,
   toolFail,
   toolOk,
@@ -29,19 +28,6 @@ export interface WecomFetchOptions {
   now?: Date;
   /** Skip DNS/SSRF check only in unit tests mocking fetchImpl. */
   skipPublicUrlCheck?: boolean;
-}
-
-export interface WecomSchedule {
-  scheduleId: string;
-  summary: string;
-  description: string;
-  location: string;
-  organizer: string;
-  startTimeSec: number;
-  endTimeSec: number;
-  startIso?: string;
-  endIso?: string;
-  calId?: string;
 }
 
 interface CachedWecomToken {
@@ -95,8 +81,8 @@ function assertWecomEnvelope(raw: unknown, fallbackLabel: string): Record<string
   if (!obj) {
     throw new PluginHttpError(`${fallbackLabel}返回了无法识别的响应格式。`);
   }
-  const errcode = finiteNum(obj.errcode);
-  if (errcode !== undefined && errcode !== 0) {
+  const errcode = responseCode(obj.errcode,fallbackLabel);
+  if (errcode !== 0) {
     throw new PluginHttpError(mapWecomError(errcode, str(obj.errmsg)));
   }
   return obj;
@@ -169,7 +155,9 @@ export async function sendWecomAppMessage(
   if (agentId === undefined || agentId <= 0) {
     throw new PluginHttpError("发送企业微信应用消息需要配置有效的整数 agentId。");
   }
-  const toUser = str(params.toUser) || "@all";
+  const toUser = str(params.toUser);
+  if (!toUser || toUser.split("|").some(id=>!id.trim()||(id.trim().toLowerCase()==="@all"&&toUser!=="@all")))
+    throw new PluginHttpError("企业微信需要明确的接收人。全员通知须单独指定 @all。");
   const msgType = str(params.msgType).toLowerCase() === "markdown" ? "markdown" : "text";
   const token = await getWecomAccessToken(options);
   const base = normalizeBaseUrl(options.apiBaseUrl, DEFAULT_WECOM_API_BASE);
@@ -189,7 +177,7 @@ export async function sendWecomAppMessage(
         body: JSON.stringify(payload),
         providerLabel: "企业微信应用消息",
         timeoutMs: options.timeoutMs,
-        maxRetries: options.maxRetries ?? 0,
+        maxRetries: 0,
         fetchImpl: options.fetchImpl,
         sleepImpl: options.sleepImpl,
         skipPublicUrlCheck: options.skipPublicUrlCheck,
@@ -202,6 +190,8 @@ export async function sendWecomAppMessage(
     throw new PluginHttpError(redactSecret(error instanceof Error ? error.message : String(error), token));
   }
   const obj = assertWecomEnvelope(raw, "企业微信应用消息");
+  if (["invaliduser","invalidparty","invalidtag","unlicenseduser"].some(k=>str(obj[k])))
+    throw new PluginHttpError("企业微信有接收人无效或未获授权，不能确认全部送达，请核对发送记录，勿重复群发。");
   return { msgid: str(obj.msgid) || undefined };
 }
 
@@ -233,157 +223,13 @@ export async function sendWecomRobotMessage(
     body: JSON.stringify(payload),
     providerLabel: "企业微信群机器人",
     timeoutMs: options.timeoutMs,
-    maxRetries: options.maxRetries ?? 0,
+    maxRetries: 0,
     fetchImpl: options.fetchImpl,
     sleepImpl: options.sleepImpl,
     skipPublicUrlCheck: options.skipPublicUrlCheck,
   });
   assertWecomEnvelope(raw, "企业微信群机器人");
   return { ok: true };
-}
-
-export function normalizeWecomSchedules(
-  raw: unknown,
-  options: { query?: string; upcomingOnly?: boolean; limit?: number; now?: Date; calId?: string } = {},
-): WecomSchedule[] {
-  const obj = asRecord(raw);
-  const rows = Array.isArray(raw) ? raw : Array.isArray(obj?.schedule_list) ? obj.schedule_list : [];
-  const query = str(options.query).toLowerCase();
-  const upcomingOnly = options.upcomingOnly ?? false;
-  const limit = clampInt(options.limit, 15, 1, 50);
-  const nowSec = Math.floor((options.now ? options.now.getTime() : Date.now()) / 1000);
-
-  const out: WecomSchedule[] = [];
-  const seen = new Set<string>();
-
-  for (const entry of rows) {
-    const item = asRecord(entry);
-    if (!item) continue;
-    const scheduleId = str(item.schedule_id);
-    const summary = str(item.summary);
-    if (!scheduleId || !summary) continue;
-
-    const startTimeSec = Math.floor(finiteNum(item.start_time) ?? 0);
-    const endTimeSec = Math.floor(finiteNum(item.end_time) ?? startTimeSec);
-    const key = `${scheduleId}:${startTimeSec}`;
-    if (seen.has(key)) continue;
-
-    if (upcomingOnly && endTimeSec > 0 && endTimeSec < nowSec) continue;
-
-    const description = str(item.description).slice(0, 2_000);
-    const location = str(item.location);
-    const organizer = str(item.organizer);
-    if (query) {
-      const hay = `${summary}\n${description}\n${location}\n${organizer}`.toLowerCase();
-      if (!hay.includes(query)) continue;
-    }
-
-    seen.add(key);
-    out.push({
-      scheduleId,
-      summary,
-      description,
-      location,
-      organizer,
-      startTimeSec,
-      endTimeSec,
-      startIso: safeIsoFromSec(startTimeSec),
-      endIso: safeIsoFromSec(endTimeSec),
-      calId: str(item.cal_id) || options.calId,
-    });
-  }
-
-  out.sort((a, b) => a.startTimeSec - b.startTimeSec);
-  return out.slice(0, limit);
-}
-
-export async function fetchWecomSchedules(
-  params: { calId: string; query?: string; upcomingOnly?: boolean; limit?: number },
-  options: WecomFetchOptions,
-): Promise<WecomSchedule[]> {
-  const calId = str(params.calId);
-  if (!calId) {
-    throw new PluginHttpError("查询企业微信日程需要提供日历 ID（calId）。");
-  }
-  const limit = clampInt(params.limit, 15, 1, 50);
-  const token = await getWecomAccessToken(options);
-  const base = normalizeBaseUrl(options.apiBaseUrl, DEFAULT_WECOM_API_BASE);
-
-  let raw: unknown;
-  try {
-    raw = await pluginRequestJson<unknown>(
-      `${base}/cgi-bin/oa/schedule/get_by_calendar?access_token=${encodeURIComponent(token)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cal_id: calId, offset: 0, limit: Math.min(100, limit * 2) }),
-        providerLabel: "企业微信日程",
-        timeoutMs: options.timeoutMs,
-        maxRetries: options.maxRetries,
-        fetchImpl: options.fetchImpl,
-        sleepImpl: options.sleepImpl,
-        skipPublicUrlCheck: options.skipPublicUrlCheck,
-      },
-    );
-  } catch (error) {
-    if (error instanceof PluginHttpError) {
-      throw new PluginHttpError(redactSecret(error.message, token), error.status, error.bodySnippet);
-    }
-    throw new PluginHttpError(redactSecret(error instanceof Error ? error.message : String(error), token));
-  }
-  const obj = assertWecomEnvelope(raw, "企业微信日程");
-  return normalizeWecomSchedules(obj, {
-    query: params.query,
-    upcomingOnly: params.upcomingOnly,
-    limit,
-    now: options.now,
-    calId,
-  });
-}
-
-export function wecomScheduleToSourceItem(sched: WecomSchedule): SourceItem {
-  const externalId = `wecom:sched:${sched.scheduleId}:${sched.startTimeSec}`;
-  const timeRange = [sched.startIso, sched.endIso].filter(Boolean).join(" ~ ");
-  const meta = [
-    timeRange ? `时间：${timeRange}` : "",
-    sched.location ? `地点：${sched.location}` : "",
-    sched.organizer ? `组织者：${sched.organizer}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return {
-    externalId,
-    title: `[企微日程] ${sched.summary}`.slice(0, 200),
-    url: `https://work.weixin.qq.com/wework_admin/frame#schedule/${encodeURIComponent(sched.scheduleId)}`,
-    abstract: [meta, sched.description].filter(Boolean).join("\n\n").slice(0, 3_500) || undefined,
-    publishedAt: sched.startIso,
-  };
-}
-
-export async function fetchWecomAppSourceItems(
-  source: Pick<Source, "config">,
-  pluginConfig: Record<string, unknown>,
-  options: Omit<WecomFetchOptions, "apiBaseUrl" | "corpId" | "corpSecret"> = {},
-): Promise<SourceItem[]> {
-  const calId = str(source.config.calId) || str(pluginConfig.defaultCalId);
-  if (!calId) {
-    throw new PluginHttpError("企业微信日程轮询缺少日历 ID（calId），请在来源或插件设置中填写。");
-  }
-  const schedules = await fetchWecomSchedules(
-    {
-      calId,
-      query: str(source.config.query) || undefined,
-      upcomingOnly: true,
-      limit: clampInt(source.config.maxItems, 15, 1, 50),
-    },
-    {
-      ...options,
-      apiBaseUrl: str(pluginConfig.apiBaseUrl) || undefined,
-      corpId: str(pluginConfig.corpId) || undefined,
-      corpSecret: resolveCorpSecret(pluginConfig),
-    },
-  );
-  return schedules.map(wecomScheduleToSourceItem);
 }
 
 export async function testWecomAppConnection(
@@ -436,21 +282,15 @@ export async function testWecomAppConnection(
   };
 }
 
-function formatScheduleLine(s: WecomSchedule): string {
-  const start = s.startIso ? s.startIso.slice(0, 16).replace("T", " ") : "未知时间";
-  const loc = s.location ? ` · ${s.location}` : "";
-  return `- [${start}] ${s.summary}${loc}${s.organizer ? `（组织者：${s.organizer}）` : ""}`;
-}
-
 export const wecomAppPlugin: PluginManifest = {
   id: "wecom_app",
   name: "企业微信应用",
-  description: "通过企业微信自建应用 API 发送应用消息与轮询企业日历日程，同时支持企业微信群机器人通知。",
+  description: "通过企业微信自建应用或群机器人发送通知。",
   icon: "🏢",
   category: "channel",
   version: "1.0.0",
   defaultEnabled: false,
-  value: "让助理自动盯紧企业微信日历会议提醒，并将重要情报与汇报直达企业微信应用或群聊。",
+  value: "将重要情报与汇报发送到指定的企业微信应用或群聊。",
   setupHint: "在企业微信管理后台创建自建应用，填入 corpId、corpSecret 与 agentId；或仅填写群机器人 Webhook URL。",
   fields: [
     {
@@ -477,15 +317,7 @@ export const wecomAppPlugin: PluginManifest = {
       key: "defaultToUser",
       label: "默认接收人（toUser）",
       type: "text",
-      default: "@all",
-      placeholder: "@all 或用 | 分隔的成员 ID",
-    },
-    {
-      key: "defaultCalId",
-      label: "默认日历 ID（可选）",
-      type: "text",
-      placeholder: "wcjgewCwAA...",
-      hint: "日程轮询的日历 ID。",
+      placeholder: "用 | 分隔的成员 ID，全员通知须在发送时单独指定",
     },
     {
       key: "robotWebhookUrl",
@@ -501,35 +333,6 @@ export const wecomAppPlugin: PluginManifest = {
       placeholder: DEFAULT_WECOM_API_BASE,
     },
   ],
-  source: {
-    types: ["wecom_app"],
-    label: "企业微信日历日程",
-    description: "定时通过企业微信日程 API 轮询指定日历的近期会议与日程。",
-    observe: "poll",
-    sourceFields: [
-      {
-        key: "calId",
-        label: "日历 ID（留空使用插件默认值）",
-        type: "text",
-        placeholder: "企业微信日历 cal_id",
-      },
-      {
-        key: "query",
-        label: "关键词过滤（可选）",
-        type: "text",
-        placeholder: "例如 评审、周会",
-      },
-      {
-        key: "maxItems",
-        label: "单次最多抓取条数",
-        type: "number",
-        default: 15,
-        min: 1,
-        max: 50,
-      },
-    ],
-    fetch: ({ source, config }) => fetchWecomAppSourceItems(source, config),
-  },
   tools: [
     {
       name: "wecom_send_message",
@@ -549,10 +352,13 @@ export const wecomAppPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const recipient = args.toUser===undefined ? str(context.config.defaultToUser) : str(args.toUser);
+          if (args.toUser===undefined && recipient.toLowerCase()==="@all")
+            return toolFail("企业微信不会使用默认全员接收人。请指定本次接收人。");
           const res = await sendWecomAppMessage(
             {
               content: str(args.content),
-              toUser: str(args.toUser) || str(context.config.defaultToUser) || "@all",
+              toUser: recipient,
               msgType: str(args.msgType) || "text",
               agentId: finiteNum(args.agentId) ?? finiteNum(context.config.agentId),
             },
@@ -563,43 +369,6 @@ export const wecomAppPlugin: PluginManifest = {
             },
           );
           return toolOk(`已发送企业微信应用消息${res.msgid ? `（msgid: ${res.msgid}）` : ""}。`);
-        } catch (error) {
-          return toolFail(error instanceof Error ? error.message : String(error));
-        }
-      },
-    },
-    {
-      name: "wecom_schedules",
-      label: "查企业微信日程",
-      description: "Query schedules in a WeCom calendar by calId with optional keyword filter.",
-      risk: "read",
-      parameters: {
-        type: "object",
-        properties: {
-          calId: { type: "string", description: "Calendar ID (defaults to plugin defaultCalId)" },
-          query: { type: "string", description: "Optional keyword filter" },
-          upcomingOnly: { type: "boolean", description: "Only return upcoming schedules (default true)" },
-          limit: { type: "number", description: "Max schedules (1-30, default 15)" },
-        },
-        additionalProperties: false,
-      },
-      execute: async (context, args) => {
-        try {
-          const schedules = await fetchWecomSchedules(
-            {
-              calId: str(args.calId) || str(context.config.defaultCalId),
-              query: str(args.query) || undefined,
-              upcomingOnly: args.upcomingOnly === undefined ? true : Boolean(args.upcomingOnly),
-              limit: clampInt(args.limit, 15, 1, 30),
-            },
-            {
-              apiBaseUrl: str(context.config.apiBaseUrl) || undefined,
-              corpId: str(context.config.corpId) || undefined,
-              corpSecret: resolveCorpSecret(context.config),
-            },
-          );
-          if (!schedules.length) return toolOk("企业微信该日历下暂无符合条件的日程。");
-          return toolOk(`企业微信日程（共 ${schedules.length} 条）：\n${schedules.map(formatScheduleLine).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -639,8 +408,8 @@ export const wecomAppPlugin: PluginManifest = {
     },
   ],
   workerInstructions:
-    "【企业微信应用插件】可用工具：wecom_schedules（查询企业日历日程）、wecom_send_message（发送自建应用消息）、wecom_robot_send（发送群机器人通知）。",
-  chatHint: "查询企业微信日历日程，并通过自建应用或群机器人发送通知。",
+    "【企业微信应用插件】可用工具有 wecom_send_message（发送自建应用消息）、wecom_robot_send（发送群机器人通知）。",
+  chatHint: "通过企业微信自建应用或群机器人发送通知。",
   test: (context) => testWecomAppConnection(context),
   onConfigChanged: () => clearWecomTokenCache(),
 };

@@ -1,9 +1,8 @@
 import type { RunBudgetLimits } from "./types.js";
 
 /**
- * Per-run hard limits. An always-on agent that cannot bound a single run is a
- * billing accident waiting for a tool loop; the worker checks these before
- * every tool call and the parent enforces a wall-clock deadline.
+ * Always count usage. Only an explicit user/operator limit caps cost or steps.
+ * A wall-clock deadline remains in force for a stalled worker.
  */
 const PRICES_PER_MILLION: Record<string, { input: number; output: number }> = {
   "deepseek-flash": { input: 0.28, output: 0.42 },
@@ -21,10 +20,13 @@ function parseBoundedNumber(raw: string | undefined, fallback: number, min: numb
   return Math.max(min, parsed);
 }
 
+export const MODEL_REQUEST_TIMEOUT_MS = 120_000;
+const explicitRuntime=(env:NodeJS.ProcessEnv)=>Number.isFinite(Number(env.RUN_MAX_RUNTIME_MS))&&Number(env.RUN_MAX_RUNTIME_MS)>0;
 export const DEFAULT_BUDGET: RunBudgetLimits = {
-  maxSteps: parseBoundedNumber(process.env.RUN_MAX_STEPS, 8, 1),
-  maxCostUsd: parseBoundedNumber(process.env.RUN_MAX_COST_USD, 0.05, 0.001),
-  maxRuntimeMs: parseBoundedNumber(process.env.RUN_MAX_RUNTIME_MS, 115_000, 5_000),
+  maxSteps: parseBoundedNumber(process.env.RUN_MAX_STEPS, Number.MAX_SAFE_INTEGER, 1),
+  maxCostUsd: parseBoundedNumber(process.env.RUN_MAX_COST_USD, Number.MAX_SAFE_INTEGER, 0.001),
+  maxRuntimeMs: parseBoundedNumber(process.env.RUN_MAX_RUNTIME_MS, MODEL_REQUEST_TIMEOUT_MS, 5_000),
+  idleTimeout: !explicitRuntime(process.env),
 };
 
 export function budgetFromEnv(env: NodeJS.ProcessEnv = process.env): RunBudgetLimits {
@@ -32,6 +34,7 @@ export function budgetFromEnv(env: NodeJS.ProcessEnv = process.env): RunBudgetLi
     maxSteps: parseBoundedNumber(env.RUN_MAX_STEPS, DEFAULT_BUDGET.maxSteps, 1),
     maxCostUsd: parseBoundedNumber(env.RUN_MAX_COST_USD, DEFAULT_BUDGET.maxCostUsd, 0.001),
     maxRuntimeMs: parseBoundedNumber(env.RUN_MAX_RUNTIME_MS, DEFAULT_BUDGET.maxRuntimeMs, 5_000),
+    idleTimeout: !explicitRuntime(env) && DEFAULT_BUDGET.idleTimeout,
   };
 }
 
@@ -56,10 +59,19 @@ export class RunBudget {
   ) {
     this.limits = limits;
     this.startedAt = options.startedAt ?? Date.now();
+    this.lastProgress = this.startedAt;
     this.clock = options.clock ?? (() => Date.now());
   }
 
   private readonly clock: () => number;
+  private lastProgress: number;
+
+  progress(): void {
+    if (!this.limits.idleTimeout) return;
+    const now = this.clock();
+    // A response arriving after the timeout cannot revive an expired run.
+    if (now - this.lastProgress < this.limits.maxRuntimeMs) this.lastProgress = now;
+  }
 
   addStep(count = 1): void {
     if (Number.isFinite(count) && count > 0) this.steps += count;
@@ -84,13 +96,13 @@ export class RunBudget {
   }
 
   remainingMs(): number {
-    return Math.max(0, this.limits.maxRuntimeMs - this.elapsedMs);
+    return Math.max(0, this.limits.maxRuntimeMs - (this.clock() - this.lastProgress));
   }
 
   get exhausted(): BudgetExhaustedReason | null {
     if (this.steps >= this.limits.maxSteps) return "steps";
     if (this.costUsd >= this.limits.maxCostUsd) return "cost";
-    if (this.elapsedMs >= this.limits.maxRuntimeMs) return "time";
+    if (!this.remainingMs()) return "time";
     return null;
   }
 

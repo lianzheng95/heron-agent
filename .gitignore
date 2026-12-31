@@ -29,6 +29,7 @@ release/
 secrets/
 .secrets*
 config.json
+!test/scenarios/**/config.json
 config.local.json
 account.json
 USER.md
@@ -94,6 +95,10 @@ tests/
 tsconfig.test.json
 .editorconfig
 .nvmrc
+
+# scenario acceptance test runtime state and private test-user inputs (never publish)
+test/.state/
+test/.private/
 
 # Python caches / virtualenvs (the pet-animation pipeline and brand scripts are Python)
 __pycache__/

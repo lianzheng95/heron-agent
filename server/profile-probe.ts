@@ -14,7 +14,7 @@
  * counters, so `recordProbeAnswer` can resolve a question id later without
  * reading chat rows.
  */
-import { Agent } from "@earendil-works/pi-agent-core";
+import { HeronAgent } from "./harness.js";
 import { extractAssistantText, getModels, resolveModel } from "./pi.js";
 import { hasProviderEnv } from "./providers.js";
 import type { Store } from "./store.js";
@@ -583,7 +583,7 @@ async function askProbeQuestionModel(
   if (!hasProviderEnv(context.provider) && !store.apiKeyFor(context.provider)) return undefined;
   const models = getModels();
   const model = resolveModel(models, context.provider, context.model);
-  const agent = new Agent({
+  const agent = new HeronAgent({
     initialState: { systemPrompt: SYSTEM, model, tools: [], thinkingLevel: "off" },
     streamFn: models.streamSimple.bind(models),
     getApiKey: (provider: string) => store.apiKeyFor(provider),
@@ -603,7 +603,12 @@ async function askProbeQuestionModel(
     "已有 USER.md：",
     context.profile || "（还没有记录）",
   ].join("\n");
-  await withTimeout(agent.prompt(prompt), MODEL_TIMEOUT_MS, "profile probe model timeout");
+  try {
+    await withTimeout(agent.prompt(prompt), MODEL_TIMEOUT_MS, "profile probe model timeout");
+  } catch (error) {
+    agent.abort();
+    throw error;
+  }
   return text;
 }
 

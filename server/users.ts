@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Router } from "express";
+import { pruneSkydive } from "./skydive.js";
 import { Store } from "./store.js";
 import { Runtime } from "./runtime.js";
 import { ensureMemoryFiles } from "./memory.js";
@@ -97,7 +98,7 @@ export class UserRegistry {
   constructor(root: string) {
     this.baseDir = root;
     this.usersRoot = root;
-    fs.mkdirSync(this.usersRoot, { recursive: true });
+    fs.mkdirSync(this.usersRoot, { recursive: true, mode: 0o700 });
     this.activeProfilePath = path.join(globalStateDir(root), "active-profile.json");
   }
 
@@ -376,7 +377,7 @@ export class UserRegistry {
     if (path.dirname(dir) !== path.resolve(this.usersRoot)) {
       throw new Error(`user directory escapes users root: ${username}`);
     }
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     // v0.9 kept the database at the top of the user folder; move it into `.heron/`.
     upgradeFlatUserDir(dir);
     // A user directory with config/memory but no database means the DB was
@@ -405,6 +406,7 @@ export class UserRegistry {
       if (process.env.DEMO_MODE === "1") store.updateSettings({ demoMode: true });
       ensureUserLayout(dir);
       ensureMemoryFiles(store);
+      pruneSkydive(store);
       const runtime = new Runtime(store);
       runtime.start();
       const app = buildUserApp(store, runtime);

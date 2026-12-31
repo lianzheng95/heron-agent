@@ -107,11 +107,12 @@ export function requeueForShutdown(store: Store, taskId: string, owner: string):
 export function claimNextTask(
   store: Store,
   owner: string,
-  options: { now?: Date; leaseMs?: number; perMonitorLimit?: number } = {},
+  options: { now?: Date; leaseMs?: number; perMonitorLimit?: number; initializing?: ReadonlySet<string> } = {},
 ): Task | undefined {
   const now = options.now ?? new Date();
   const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
   const perMonitorLimit = options.perMonitorLimit ?? 1;
+  const initializing = options.initializing?.size ? JSON.stringify([...options.initializing]) : undefined;
 
   // Filtering in SQL (instead of `continue`-ing past ineligible rows inside a
   // LIMIT window) is what stops one monitor's backlog from starving every
@@ -121,13 +122,14 @@ export function claimNextTask(
        LEFT JOIN monitors m ON m.id = t.monitor_id
       WHERE t.status = 'queued'
         AND (t.monitor_id IS NULL OR m.enabled = 1)
+        ${initializing ? "AND NOT EXISTS (SELECT 1 FROM json_each(?) a WHERE a.value = t.monitor_id OR a.value = t.schedule_id)" : ""}
         AND (t.monitor_id IS NULL OR (
               SELECT COUNT(*) FROM tasks r
                WHERE r.monitor_id = t.monitor_id AND r.status = 'running'
             ) < ?)
       ORDER BY t.priority DESC, t.created_at ASC
       LIMIT 50`,
-    perMonitorLimit,
+    ...(initializing ? [initializing] : []), perMonitorLimit,
   );
 
   for (const row of queued) {

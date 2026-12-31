@@ -1,0 +1,24 @@
+2026-10-01 open Assets:Cash CNY
+2026-10-01 open Income:Bonus CNY
+2026-10-01 open Expenses:Transit CNY
+2026-10-01 open Expenses:Food CNY
+
+2026-11-01 * "青松" "津贴"
+  Income:Bonus  -800.00 CNY
+  Assets:Cash  800.00 CNY
+
+2026-11-03 * "北岸交通" "交通地铁"
+  Expenses:Transit  18.00 CNY
+  Assets:Cash  -18.00 CNY
+
+2026-11-05 * "北岸交通" "交通公交"
+  Expenses:Transit  32.00 CNY
+  Assets:Cash  -32.00 CNY
+
+2026-11-25 * "南岸小馆" "晚餐"
+  Expenses:Food  100.00 CNY
+  Assets:Cash  -100.00 CNY
+
+2026-12-01 * "北岸交通" "交通公交"
+  Expenses:Transit  20.00 CNY
+  Assets:Cash  -20.00 CNY

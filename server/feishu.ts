@@ -9,7 +9,7 @@
  * malformed response fails loudly instead of silently producing an empty list.
  */
 import type { SourceItem } from "./types.js";
-import { assertPublicUrlSyntax } from "./net.js";
+import { assertPublicUrlSyntax, readBytesWithLimit } from "./net.js";
 
 export const FEISHU_DEFAULT_DOMAIN = "https://open.feishu.cn";
 
@@ -399,7 +399,7 @@ export class FeishuClient {
   private async send(
     method: string,
     path: string,
-    input: { query?: Record<string, string | number | undefined>; body?: unknown; auth?: boolean },
+    input: { query?: Record<string, string | number | undefined>; body?: unknown; auth?: boolean; redirect?: RequestRedirect },
   ): Promise<Response> {
     const url = new URL(`${this.domain}${path}`);
     assertPublicUrlSyntax(url.toString());
@@ -413,6 +413,7 @@ export class FeishuClient {
     return doFetch(url.toString(), {
       method,
       headers,
+      redirect: input.redirect,
       body: input.body === undefined ? undefined : JSON.stringify(input.body),
       signal: AbortSignal.timeout(this.options.requestTimeoutMs ?? 20_000),
     });
@@ -632,6 +633,52 @@ export class FeishuClient {
       { body: { msg_type: "text", content: JSON.stringify({ text }) } },
     );
     return textOf(data.message_id);
+  }
+
+  /** Drive files return bytes, unlike the JSON envelopes used for online documents. */
+  async driveFileText(fileToken: string): Promise<string> {
+    if (!/^[A-Za-z0-9_-]+$/.test(fileToken)) throw new FeishuError("飞书文件标识无效");
+    const path = `/open-apis/drive/v1/files/${fileToken}/download`;
+    for (let attempt = 0; ; attempt++) {
+      const response = await this.send("GET", path, { redirect: "error" });
+      const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+      const disposition = response.headers.get("content-disposition") ?? "";
+      const bytes = await readBytesWithLimit(response.body);
+      if (response.status !== 200 || (mime === "application/json" && !disposition)) {
+        let code = -1;
+        const scopes = new Set<string>();
+        try {
+          const parsed = JSON.parse(bytes.toString("utf8"));
+          if (Number.isInteger(parsed?.code)) code = parsed.code;
+          if (code === 99991672 && Array.isArray(parsed.error?.permission_violations)) {
+            for (const entry of parsed.error.permission_violations) {
+              if (typeof entry?.subject === "string" && /^drive:[a-z._:]{1,64}$/.test(entry.subject))
+                scopes.add(entry.subject);
+            }
+          }
+        } catch { /* Some errors have a non-JSON body. Do not expose it. */ }
+        if (!attempt && (response.status === 401 || code === 99991663 || code === 99991661)) {
+          await this.tenantToken(true);
+          continue;
+        }
+        const hint = hintFor(code) || (response.status === 403 ? "，请检查应用的云盘下载权限及文件访问授权" : "");
+        const required = scopes.size ? "，可选权限包括 " + [...scopes].join("、") : "";
+        throw new FeishuError(`飞书文件下载失败（HTTP ${response.status}，错误码 ${code}）${hint}${required}`, code, response.status);
+      }
+      if (bytes.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4])) &&
+          (mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || /\.docx(?=[";\s]|$)/i.test(disposition))) {
+        const { parseDocx } = await import("./apps/docs/import-docx.js");
+        const { blocksToMarkdown } = await import("./apps/docs/markdown.js");
+        return blocksToMarkdown(parseDocx(bytes).content);
+      }
+      const unsupported = new FeishuError("飞书文件无法按文本读取，请提供 UTF-8 文本（如 Markdown、TXT、CSV）或 DOCX 文件。");
+      if (mime === "text/html" || bytes.subarray(0, 5).toString() === "%PDF-") throw unsupported;
+      let text: string;
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw unsupported; }
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text) || /^\s*<(?:!doctype html|html\b)/i.test(text)) throw unsupported;
+      return text;
+    }
   }
 
   // --------------------------------------------------------------------- docx
@@ -944,8 +991,21 @@ function normalizeGrid(values: unknown): string[][] {
   );
 }
 
+/** Only take the token from the share URL. Never fetch the share host or forward query parameters. */
+export function feishuFileToken(input: string): string | undefined {
+  if (!input.includes("/file/") || /[\r\n\0\\]/.test(input)) return;
+  try {
+    const url = new URL(input);
+    if (url.protocol !== "https:" || url.port || url.username || url.password ||
+        !/^(?:[\w-]+\.)*(?:feishu\.cn|larksuite\.com)$/.test(url.hostname)) return;
+    return /^\/file\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname)?.[1];
+  } catch { return; }
+}
+
 /** `https://x.feishu.cn/docx/ABC123` / `/wiki/XYZ` → kind + token, or undefined. */
-export function parseFeishuDocUrl(input: string): { kind: "docx" | "wiki" | "sheets" | "base"; token: string } | undefined {
+export function parseFeishuDocUrl(input: string): { kind: "docx" | "wiki" | "sheets" | "base" | "file"; token: string } | undefined {
+  const file = feishuFileToken(input);
+  if (file) return { kind: "file", token: file };
   const match = input.match(/\/(docx|wiki|sheets|base)\/([A-Za-z0-9_-]+)/);
   if (!match) return undefined;
   return { kind: match[1] as "docx" | "wiki" | "sheets" | "base", token: match[2] };

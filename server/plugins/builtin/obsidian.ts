@@ -538,6 +538,16 @@ function toolOk(text: string): ToolExecutionResult {
   return { content: [{ type: "text", text }], isError: false };
 }
 
+// The reviewer receives the tool response, never the plugin's private config.
+// A vault path can be registered under more than one label.
+function vaultResult(ctx: PluginToolContext, vault: string, text: string) {
+  const matches=ctx.store.listSources().filter(s=>s.type==="obsidian" &&
+    str(s.config.path) && path.resolve(str(s.config.path))===path.resolve(vault));
+  const label=matches.length===1 ? str(matches[0].name) : "";
+  if(!label || label.length>100 || /[\\/\r\n=:]|(?:token|password|secret|api[_-]?key)/i.test(label))return toolOk(text);
+  return toolOk("知识库："+label+"\n"+text);
+}
+
 function toolFail(text: string): ToolExecutionResult {
   return { content: [{ type: "text", text }], isError: true };
 }
@@ -630,13 +640,15 @@ export const obsidianPlugin: PluginManifest = {
             subfolder: str(args.folder) || undefined,
             limit: clampInt(args.limit, 10, 1, 30),
           });
-          if (!notes.length) return toolOk("知识库里没有符合条件的 Markdown 笔记。");
+          if (!notes.length) return vaultResult(context,vault,"知识库里没有符合条件的 Markdown 笔记。");
+          context.onObservation?.({kind:"file",scope:createHash("sha256").update(JSON.stringify([vault,args.folder??"",args.tag??"",args.limit??10])).digest("hex"),
+            items:notes.map(n=>({key:n.relativePath,value:n.contentHash,stamp:n.modifiedAt}))});
           const lines = notes.map((n) => {
             const tags = n.tags.length ? ` [${n.tags.map((t) => `#${t}`).join(" ")}]` : "";
             const todos = n.openTodos > 0 ? ` · ${n.openTodos}待办` : "";
             return `- ${n.modifiedAt.slice(0, 16).replace("T", " ")} ${n.title} (${n.relativePath})${tags}${todos}`;
           });
-          return toolOk(`最近更新的 ${notes.length} 篇笔记：\n${lines.join("\n")}`);
+          return vaultResult(context,vault,`最近更新的 ${notes.length} 篇笔记：\n${lines.join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -644,6 +656,7 @@ export const obsidianPlugin: PluginManifest = {
     },
     {
       name: "notes_search",
+      keywords: "笔记 随手记 知识库 备忘 双链 vault",
       label: "搜索本地笔记",
       description: "Search local Obsidian Markdown notes by keyword, tag, or wikilink name.",
       risk: "read",
@@ -668,13 +681,13 @@ export const obsidianPlugin: PluginManifest = {
             ignoreDirs: context.config.ignoreDirs,
             limit: clampInt(args.limit, 10, 1, 20),
           });
-          if (!hits.length) return toolOk(`在本地知识库中没有找到匹配的笔记。`);
+          if (!hits.length) return vaultResult(context,vault,`在本地知识库中没有找到匹配的笔记。`);
           const lines = hits.map(({ note, matches }) => {
             const head = `- ${note.title} (${note.relativePath})${note.tags.length ? ` [${note.tags.map((t) => `#${t}`).join(" ")}]` : ""}`;
             const snippets = matches.map((m) => `  L${m.line}: ${m.snippet}`).join("\n");
             return snippets ? `${head}\n${snippets}` : head;
           });
-          return toolOk(`找到 ${hits.length} 篇相关笔记：\n${lines.join("\n")}`);
+          return vaultResult(context,vault,`找到 ${hits.length} 篇相关笔记：\n${lines.join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -702,6 +715,7 @@ export const obsidianPlugin: PluginManifest = {
             ignoreDirs: context.config.ignoreDirs,
             maxChars: clampInt(args.maxChars, 8_000, 200, 20_000),
           });
+          context.onObservation?.({kind:"file",scope:"note-detail",items:[{key:note.relativePath,value:note.contentHash,stamp:note.modifiedAt}]});
           const header = [
             `文件: ${note.relativePath}`,
             note.tags.length ? `标签: ${note.tags.map((t) => `#${t}`).join(" ")}` : "",
@@ -709,7 +723,7 @@ export const obsidianPlugin: PluginManifest = {
           ]
             .filter(Boolean)
             .join(" · ");
-          return toolOk(`${header}\n\n${content}${clipped ? "\n…（内容已截断）" : ""}`);
+          return vaultResult(context,vault,`${header}\n\n${content}${clipped ? "\n…（内容已截断）" : ""}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }

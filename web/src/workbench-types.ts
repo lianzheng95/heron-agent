@@ -33,11 +33,13 @@ export interface WorkbenchScenario {
   instructions: string;
   entryPoints: WorkbenchEntryPoint[];
   skillIds: string[];
+  pluginIds: string[];
   tools: string[];
   artifactKinds: WorkbenchArtifactKind[];
 }
 
 export interface WorkbenchCatalog {
+  plugins: {id:string; name:string; enabled:boolean}[];
   categories: string[];
   scenarios: WorkbenchScenario[];
   skills: WorkbenchSkill[];
@@ -53,6 +55,7 @@ export interface Workbench {
   category: string;
   instructions: string;
   skillIds: string[];
+  pluginIds?: string[];
   chatSessionId?: string;
   workspaceDir?: string;
   pinned: boolean;
@@ -95,6 +98,10 @@ export interface WorkbenchArtifact {
 }
 
 export interface WorkbenchDetail {
+  scope?: {
+    tools: string[];
+    plugins: Array<{ id: string; name: string; tools: string[] }>;
+  };
   workbench: Workbench;
   scenario: WorkbenchScenario;
   runs: WorkbenchRun[];

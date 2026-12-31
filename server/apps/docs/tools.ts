@@ -12,8 +12,9 @@
 import { officeDb } from "../db.js";
 import type { OfficeDb } from "../db.js";
 import type { PluginToolContext, PluginToolDef, ToolExecutionResult } from "../../plugins/types.js";
-import { RevisionConflictError } from "../revision.js";
-import { BLOCK_TYPES, commentRichTextToPlainText, effectivePageSetup, extractOutline, extractToc, hasImageCrop, imageCommentAnchorLabel, imageCropLabel, imageMaskLabel, pageSetupLabel, parseCommentRichText, quoteContainerLabel, resolveDocPage, tocConfigOf } from "./model.js";
+import { observeOfficeCreation, RevisionConflictError } from "../revision.js";
+import { commentRichTextToPlainText, effectivePageSetup, extractOutline, extractToc, hasImageCrop, imageCommentAnchorLabel, imageCropLabel, imageMaskLabel, pageSetupLabel, parseCommentRichText, quoteContainerLabel, resolveDocPage, tocConfigOf } from "./model.js";
+import { BLOCK_ARRAY_PARAM } from "./block-parameters.js";
 import type { DocBlock, DocContent } from "./model.js";
 import {
   addComment,
@@ -53,75 +54,6 @@ import { cleanText, intValue } from "../util.js";
 
 // --------------------------------------------------------------- shared schema
 
-const SPAN_SCHEMA: Record<string, unknown> = {
-  type: "object",
-  properties: {
-    text: { type: "string" },
-    bold: { type: "boolean" },
-    italic: { type: "boolean" },
-    underline: { type: "boolean" },
-    strike: { type: "boolean" },
-    code: { type: "boolean" },
-    highlight: { type: "boolean" },
-    link: { type: "string" },
-    equation: { type: "string" },
-    mention: { type: "object" },
-    footnote: { type: "object", description: "脚注：{id,text}" },
-    reminder: { type: "object", description: "提醒：{at,text,done}" },
-  },
-};
-
-const BLOCK_SCHEMA: Record<string, unknown> = {
-  type: "object",
-  description: "文档块",
-  required: ["type"],
-  properties: {
-    type: { type: "string", enum: [...BLOCK_TYPES] },
-    spans: { type: "array", items: SPAN_SCHEMA },
-    level: { type: "number", description: "标题层级 1-6（仅 heading）" },
-    checked: { type: "boolean" },
-    text: { type: "string" },
-    language: { type: "string" },
-    src: { type: "string" },
-    url: { type: "string" },
-    name: { type: "string" },
-    mime: { type: "string" },
-    size: { type: "number" },
-    kind: { type: "string", enum: ["video", "web"] },
-    latex: { type: "string" },
-    caption: { type: "string" },
-    align: { type: "string", enum: ["left", "center", "right"] },
-    width: { type: "number" },
-    crop: { type: "object" },
-    mask: { type: "string", enum: ["rect", "rounded", "circle"] },
-    rows: { type: "array", items: { type: "array", items: { type: "string" } } },
-    merges: { type: "array", items: { type: "string" } },
-    headerColumn: { type: "boolean" },
-    colWidths: { type: "array", items: { type: "number" } },
-    cellStyles: { type: "object" },
-    widthRatios: { type: "array", items: { type: "number" } },
-    /** Batch 9：子页面列表块的显示层级 / 空态隐藏（仅 subpage_list 块有效）。 */
-    showDepth: { type: "number", description: "子页面显示层级：1 或 2" },
-    hideEmpty: { type: "boolean", description: "没有子页面时隐藏列表块" },
-    /** Batch 10：目录块的显示设置（仅 table_of_contents 块有效）。 */
-    levels: { type: "array", items: { type: "number" }, description: "目录层级：1-6 子集" },
-    hiddenHeadings: { type: "array", items: { type: "string" }, description: "按标题文本隐藏目录项" },
-    showPageNumbers: { type: "boolean", description: "目录显示页码（HTML/打印）" },
-    style: {
-      type: "string",
-      enum: ["bullet", "numbered", "plain", "default", "note", "warning", "tip"],
-      description: "目录 / 引用容器样式",
-    },
-    children: {
-      type: "array",
-      items: { type: "object" },
-      description: "子块（折叠块 / 引用容器：段落/列表/待办/代码）",
-    },
-    columns: { type: "array" },
-  },
-};
-
-const BLOCK_ARRAY_PARAM = { type: "array", items: BLOCK_SCHEMA };
 const MARKDOWN_PARAM = { type: "string" };
 const DOC_ID_PARAM = { type: "string" };
 const BLOCK_ID_PARAM = { type: "string" };
@@ -187,12 +119,18 @@ function failResult(result: ServiceFail): ToolExecutionResult {
  * 其它异常仍按原样冒泡。
  */
 function guardWriteTool(execute: NonNullable<PluginToolDef["execute"]>): NonNullable<PluginToolDef["execute"]> {
-  return async (context, args) => {
+  const handle = (error: unknown) => {
+    if (error instanceof RevisionConflictError) return failure(error.message);
+    throw error;
+  };
+  // Local text replacement must finish inside the Office transaction.
+  // Preserve the synchronous return of local tools and guard async ones too.
+  return (context, args) => {
     try {
-      return await execute(context, args);
+      const result = execute(context, args);
+      return result instanceof Promise ? result.catch(handle) : result;
     } catch (error) {
-      if (error instanceof RevisionConflictError) return failure(error.message);
-      throw error;
+      return handle(error);
     }
   };
 }
@@ -345,14 +283,16 @@ export function buildDocsTools(): PluginToolDef[] {
           limit: intValue(args.limit, 30, 1, 100),
         });
         const view = args.trashed === true ? "回收站" : "文档";
+        if(items.length)context.onOfficeTarget?.("docs");
         if (!items.length) {
-          return text(args.trashed === true ? "回收站里没有文档。" : "还没有在线文档，可以用 docs_create 新建一篇。");
+          return text(args.trashed === true ? "回收站里没有匹配的文档。" : "没有找到匹配的在线文档。");
         }
         return text(`共找到 ${items.length} 篇${view}：\n${items.map((item, index) => listLine(item, index)).join("\n")}`);
       },
     },
     {
       name: "docs_search",
+      keywords: "云文档 在线文档 文稿",
       label: "搜索文档",
       description: "搜索文档标题与正文，返回 id、标题、片段；跨应用搜索用 office_search。",
       risk: "read",
@@ -367,8 +307,9 @@ export function buildDocsTools(): PluginToolDef[] {
       execute(context, args) {
         const query = cleanText(args.query, 200);
         if (!query) return failure("缺少 query");
-        const items = listDocs(dbOf(context), { query, limit: intValue(args.limit, 20, 1, 50) });
+        const items = listDocs(dbOf(context), { query, docId:context.searchDocumentId, limit: intValue(args.limit, 20, 1, 50) });
         if (!items.length) return text(`没有找到与「${query}」匹配的文档。`);
+        context.onOfficeTarget?.("docs");
         const lines = items.map(
           (item, index) => `${listLine(item, index)}${item.preview ? `\n   片段：${previewText(item.preview, 100)}` : ""}`,
         );
@@ -377,6 +318,7 @@ export function buildDocsTools(): PluginToolDef[] {
     },
     {
       name: "docs_create",
+      keywords: "创建在线文档 新建文档",
       label: "新建文档",
       description: "新建文档，可用 markdown 或 blocks 写内容。返回 id、块数、字数。",
       risk: "write",
@@ -401,15 +343,17 @@ export function buildDocsTools(): PluginToolDef[] {
           blocks: args.blocks,
         });
         if (!result.ok) return failResult(result);
+        observeOfficeCreation(dbOf(context),"office_docs",result.item.id,result.item.revision);
         const warning = result.warnings.length ? `\n注意：${result.warnings.join("；")}` : "";
         const parent = result.item.parentId ? `父页面：${result.item.parentId}，` : "";
         return text(
-          `已创建文档《${result.item.title}》（id：${result.item.id}，${parent}${result.item.blockCount} 块，${result.item.words} 字）。${warning}`,
+          `已创建文档《${result.item.title}》（id：${result.item.id}，${parent}${result.item.blockCount} 块，${result.item.words} 字）。${result.item.folderId?"云空间 folderId="+result.item.folderId:""}${warning}`,
         );
       },
     },
     {
       name: "docs_read",
+      keywords: "云文档 在线文档 文档内容",
       label: "读取文档",
       description:
         "读取文档；默认返回带块 id 的块列表（标题 H1-H6），format=markdown 取全文。写前先读。",
@@ -442,9 +386,14 @@ export function buildDocsTools(): PluginToolDef[] {
         const format = args.format === "markdown" || args.format === "json" ? args.format : "text";
         if (format === "json") {
           const payload = JSON.stringify({ item, content }, null, 2);
+          if(payload.length<=120_000)context.onOfficeInput?.({id:item.id,revision:item.revision});
           return text(`${header}\n\n${payload.length > 120_000 ? `${payload.slice(0, 120_000)}\n…（内容过长已截断）` : payload}`);
         }
-        if (format === "markdown") return text(`${header}\n\n${contentToMarkdown(content)}`);
+        if (format === "markdown") {
+          const markdown=contentToMarkdown(content);
+          context.onOfficeInput?.({id:item.id,revision:item.revision});
+          return text(`${header}\n\n${markdown}`);
+        }
         const limit = intValue(args.blockLimit, 200, 1, 2_000);
         const body = describeBlocks(content);
         const lines = body.split("\n");
@@ -1016,6 +965,7 @@ export function buildDocsTools(): PluginToolDef[] {
     },
     {
       name: "docs_export",
+      keywords: "导出 docx",
       label: "导出文档",
       description: "导出 Markdown/HTML/DOCX，返回文件相对路径。",
       risk: "write",
@@ -1024,6 +974,7 @@ export function buildDocsTools(): PluginToolDef[] {
         properties: {
           docId: DOC_ID_PARAM,
           format: { type: "string", enum: ["md", "html", "docx"] },
+          filename:{type:"string",description:"可指定 .docx 文件名，不含路径。"},
         },
         required: ["docId"],
       },
@@ -1037,13 +988,17 @@ export function buildDocsTools(): PluginToolDef[] {
         // Batch 9：HTML 导出按 subpage_list 设置渲染子页面树（一层孙页面足够显示 2 层）。
         const subpages = listSubpages(dbOf(context), docId, { depth: 2 });
         const exported = await exportDoc(context.store, view.row, view.content, format, {
+          filename:args.filename as string|undefined,
+          requestedCopy:context.saveRequestedCopy ? bytes=>context.saveRequestedCopy!(docId,view.row.revision,bytes) : undefined,
           subpages: subpages.ok ? subpages.subpages : [],
         });
         if (!exported.ok) return failure(exported.error);
+        if(!exported.saved)return failure("文件未能保存到导出目录，未生成可交付路径");
+        context.onDocumentExport?.(docId,view.row.revision,exported.file.relativePath,exported.file.buffer);
         // Batch 15：Markdown 不表达页眉 / 页脚 / 页码，导出时给中文提示（不阻断导出）。
         const notice = format === "md" ? pageSetupExportNotice(view.content) : "";
         return text(
-          `已导出《${view.row.title}》（${format.toUpperCase()}，${exported.file.buffer.length} 字节）：\n${exported.file.relativePath}\n相对路径位于用户的 files 目录下，可用 read_file 读取 md/html 文件，或直接下载。${notice ? `\n注意：${notice}` : ""}`,
+          `${exported.file.reused?"已复用同版副本":"已导出"}《${view.row.title}》（${format.toUpperCase()}，${exported.file.buffer.length} 字节）：\n${exported.file.relativePath}\n相对路径位于用户的 files 目录下，可用 read_file 读取 md/html 文件，或直接下载。${notice ? `\n注意：${notice}` : ""}`,
         );
       },
     },
@@ -1131,6 +1086,7 @@ export function buildDocsTools(): PluginToolDef[] {
     },
     {
       name: "docs_get_stats",
+      keywords: "在线文档 文档统计 字数",
       label: "文档统计",
       description: "返回字数/字符数/块数/阅读分钟与评论版本数。",
       risk: "read",

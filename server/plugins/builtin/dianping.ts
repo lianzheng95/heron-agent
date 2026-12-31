@@ -110,6 +110,7 @@ export const dianpingPlugin: PluginManifest = {
   tools: [
     {
       name: "dianping_search_links",
+      keywords: "大众点评",
       label: "生成大众点评搜索链接",
       description:
         "Build official Dianping/Meituan search links for a keyword. Never scrape reviews or invent ratings.",

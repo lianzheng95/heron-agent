@@ -15,7 +15,7 @@
  *     据此返回 400 / 502；
  *   - 本模块只读 store 与入参，不写数据库。
  */
-import { Agent } from "@earendil-works/pi-agent-core";
+import { HeronAgent } from "../../harness.js";
 import type { Store } from "../../store.js";
 import { cleanText } from "../util.js";
 
@@ -298,7 +298,7 @@ function createAgentRunner(
   timeoutMs = DOCS_AI_TIMEOUT_MS,
 ): DocsAiRunner {
   return async ({ system, user, temperature }) => {
-    const agent = new Agent({
+    const agent = new HeronAgent({
       initialState: {
         systemPrompt: system,
         model: resolved.model,
@@ -327,7 +327,7 @@ function createAgentRunner(
       await Promise.race([
         agent.prompt(user),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new DocsAiTimeoutError()), timeoutMs);
+          timer = setTimeout(() => { agent.abort(); reject(new DocsAiTimeoutError()); }, timeoutMs);
         }),
       ]);
     } finally {

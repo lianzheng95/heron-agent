@@ -21,6 +21,7 @@ npm install                 # 首次需要下载 Electron（约 100MB）
 npm run desktop             # 构建并打开桌面应用
 npm run desktop:pack        # 生成免安装目录 release/win-unpacked/（macOS: .app，Linux: linux-unpacked）
 npm run desktop:dist        # 生成正式安装包（Setup.exe / .dmg / .AppImage）到 release/
+npm run desktop:dist -- --review  # 本地审核版，独立输出到 release/review-<版本>-<日期>/，关闭发布
 ```
 
 国内网络下载 Electron / electron-builder 依赖较慢时，可设置镜像：
@@ -41,7 +42,7 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 
 - 可用 `HERON_WORKSPACE_ROOT` / `DATA_DIR` / `HERON_LOG_DIR` 覆盖；测试还支持 `HERON_USER_DATA_DIR`、`HERON_WINDOW_STATE`、`HERON_DOWNLOADS_DIR`。
 - 升级自动迁移：首次启动自动检测旧版 `data/users/<name>/` 并无损迁移到 `workspace/<name>/`（含 `.heron/`、`files/`、`conversations/`、`tasks/`、`checkpoints/`、`memory/`、`journal/`、`exports/`、`workbench-files/`、`pet/`）。
-- 服务端日志写入 `logs/server.log`，桌面壳日志写入 `logs/desktop.log`；托盘菜单可直接打开两个目录。
+- 服务端日志写入 `logs/server.log`，桌面壳日志写入 `logs/desktop.log`。访问记录按路由模板保留状态码、请求编号和耗时。桌面端过滤原始子进程输出。旧日志、备份和历史浏览器缓存仍由本机用户保管。
 - 端口优先使用 8787；被占用时自动选择空闲端口，窗口加载实际地址。
 
 ## 桌面行为
@@ -68,10 +69,10 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 
 ## 安全边界
 
-- 渲染进程：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`；预加载脚本只暴露版本信息与导出/工作区辅助函数。
-- 导出 IPC 校验发送方必须是当前应用页面，单文件上限 50MB，文件名限制在下载目录内。
+- 渲染进程启用 `contextIsolation` 和 `sandbox`，关闭 `nodeIntegration`。原生调用核对当前窗口、顶层页面与活动服务地址。主窗口与桌宠使用各自的权限。读取剪贴板要求主窗口获得焦点。
+- 文件导出要求来自主窗口，单文件上限 50 MB，输出限制在下载目录内且不覆盖已有文件。打开产物目录仅接受现有目录。
 - 窗口控制与更新安装 IPC 同样校验发送方是主窗口。渲染进程只能指定要下载的**版本号**：下载地址和 SHA-256 由主进程从本地服务 `/api/updates` 自行读取，地址必须是 GitHub 发布域名（或自定义更新源的同一域名），没有发布 SHA-256 的版本拒绝应用内下载；下载上限 400MB；安装只运行主进程自己校验过的那个文件，启动前重新计算 SHA-256。
-- 应用只连接 `127.0.0.1`，服务端安全模型（SSRF、路径隔离、密钥隔离、审批）与 Web 模式一致。
+- 桌面窗口连接 `127.0.0.1` 的本地服务，外部模型、插件和更新源可能使用网络。浏览器 API 请求须同源。失效的用户选择会停止业务操作。本地档案免密，其他本机程序可能访问同一服务。
 - **构建未签名**：Windows SmartScreen 可能提示，正式分发需要配置代码签名证书。
 
 ## 打包说明与工程加固
@@ -83,7 +84,7 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
   - macOS：`.dmg` + `.zip`（或 `release/mac*/Heron.app`）。
   - Linux：`.AppImage` + `.tar.gz`（或 `release/linux-unpacked/`）。
 - **构建防错与自愈机制**：
-  1. **工作区内隔离临时目录**：自动将 `TEMP`/`TMP`/`TMPDIR` 指向仓库 `.tmp-build` 并在结束后清理，根治 Windows 系统 `%TEMP%` 权限锁导致的 `esbuild-transpile Access is denied`。
+  1. **工作区内隔离临时目录**：编译和打包分别使用唯一的 `.tmp-build-*` 和 `.tmp-pack-*` 临时目录。服务端在空目录中编译成功后替换旧产物，避免已删除的模块残留。
   2. **Windows 完整性级别自动归一化与二进制冒烟自检**：当仓库位于 AI IDE 工作区或受保护解压目录时，子目录可能继承 `Mandatory Label\Low Mandatory Level`，导致生成的 `Setup.exe` 无法写入 `%LOCALAPPDATA%\Programs\Heron\Uninstall Heron.exe`、`Heron.exe` 因 Chromium 主进程完整性断言（`0x80000003`）静默退出。构建脚本会在打包前后自动执行 `icacls ... /setintegritylevel "(OI)(CI)M"`、清理 `:Zone.Identifier` 标记，并对 `Heron.exe` 进行进程实跑冒烟校验（`SMOKE_OK`）后才判定构建成功。
   3. **免管理员免签名默认配置**：未显式传入 `CSC_LINK` 时默认设置 `CSC_IDENTITY_AUTO_DISCOVERY=false`，避免非管理员权限解压 `winCodeSign` 符号链接报错。
   4. **无头会话 NSIS 卸载器纯 Node 回退**：在后台服务或无交互终端执行 `desktop:dist` 时，若 NSIS 卸载器 stub 无法在当前会话直接运行，自动回退到 `app-builder-lib` 内置的 `UninstallerReader` 纯 Node PE 解析器提取卸载器，并在异常时自动清理 `<10MB` 的半成品残骸，最后强制校验安装包体积（`≥ 30MB`）。
@@ -98,7 +99,7 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 
 ## 测试
 
-- Playwright Electron E2E：启动、免登直达工作区、SSE 对话、59 个插件目录、设置、日报导出下载、通知/剪贴板、关闭到托盘、退出停服、重启持久化、端口占用回退；另有 v0.33 标题栏/侧栏折叠/更新中心/生活订阅的 Playwright 验证。
+- Playwright Electron E2E：启动、免登直达工作区、SSE 对话、插件目录、设置、日报导出下载、通知/剪贴板、关闭到托盘、退出停服、重启持久化、端口占用回退；另有 v0.33 标题栏/侧栏折叠/更新中心/生活订阅的 Playwright 验证。
 - 打包后的 `release/win-unpacked/Heron.exe` 使用同一套 E2E 验证（对话、插件目录、导出）。
 - 单元测试覆盖窗口位置校验、下载去重命名、空闲端口探测。
 - Web 模式回归：`npm run typecheck`、构建、`/api/health`、私有回归套件。

@@ -357,7 +357,8 @@ export function registerAutomationRoutes(
         triggerKind: "schedule",
         scheduleId: schedule.id,
         workspaceDir: schedule.workspaceDir,
-        provenanceTags: ["manual_run_now"],
+        originChatSessionId: schedule.originChatSessionId,
+        provenanceTags: ["manual_run_now", ...(schedule.provenanceTags ?? [])],
       });
       emitActivityEvent(
         runtime.events,

@@ -8,7 +8,7 @@ import zlib from "node:zlib";
 import { parseDocx } from "./apps/docs/import-docx.js";
 import { blocksToMarkdown } from "./apps/docs/markdown.js";
 import { recordMemoryItem } from "./memory-rsi.js";
-import type { JobPosting } from "./plugins/builtin/life/kit.js";
+import { jobLinkLabel, type JobPosting } from "./plugins/builtin/life/kit.js";
 import type { Store } from "./store.js";
 
 export interface StructuredResumeProfile {
@@ -125,6 +125,20 @@ const KNOWN_SKILLS = [
   "UI",
   "UX",
 ];
+
+export function skillsMentioned(text:string){
+  const skills: string[] = [];
+  for (const skill of KNOWN_SKILLS) {
+    const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = /^[A-Za-z0-9+#.]+$/.test(skill)
+      ? new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i")
+      : new RegExp(escaped, "i");
+    if (re.test(text) && !skills.includes(skill)) {
+      skills.push(skill);
+    }
+  }
+  return skills;
+}
 
 const KNOWN_CITIES = [
   "北京",
@@ -498,16 +512,7 @@ export function parseResumeProfile(
   }
 
   // 5. Skills
-  const skills: string[] = [];
-  for (const skill of KNOWN_SKILLS) {
-    const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = /^[A-Za-z0-9+#.]+$/.test(skill)
-      ? new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i")
-      : new RegExp(escaped, "i");
-    if (re.test(cleaned) && !skills.includes(skill)) {
-      skills.push(skill);
-    }
-  }
+  const skills=skillsMentioned(cleaned);
 
   // 6. Preferred cities
   const preferredCities: string[] = [];
@@ -670,7 +675,7 @@ function tryDiscoverResumeFileInDir(dirPath: string | undefined): string | undef
  * Check whether Heron already possesses the user's resume (saved RESUME.md,
  * auto-discovered resume file in workspace, or configured `jobs_feed.resumeSummary`).
  */
-export function inspectUserResume(store: Store, activeWorkspaceDir?: string): ResumeInspectionResult {
+export function inspectUserResume(store: Store, activeWorkspaceDir?: string, options?: {storedOnly?:boolean}): ResumeInspectionResult {
   // 1. Saved structured profile JSON + RESUME.md
   try {
     if (fs.existsSync(resumeMetaPath(store))) {
@@ -690,7 +695,11 @@ export function inspectUserResume(store: Store, activeWorkspaceDir?: string): Re
     // continue to fallbacks
   }
 
-  // 2. Auto-discover a resume file (.pdf / .docx / .md / .txt) dropped or uploaded into active workspace or default files dir
+  // In a closed archive request only the gateway may read named files in
+  // the bound workspace. Do not silently substitute another resume.
+  if(options?.storedOnly)return {ready:false,missingReason:"未找到已保存的简历档案。"};
+  // 2. Preview a discovered file in memory. Only an explicit save or an
+  // upload flow may sync a profile, plugin configuration and memory.
   const dirsToCheck = [
     activeWorkspaceDir,
     store.getSettings().defaultWorkspaceDir,
@@ -703,10 +712,10 @@ export function inspectUserResume(store: Store, activeWorkspaceDir?: string): Re
         const buf = fs.readFileSync(found);
         const text = extractDocumentTextFromBuffer(buf, path.extname(found));
         if (text.length >= 20) {
-          const saved = saveUserResume(store, text, {
+          const profile = parseResumeProfile(text.trim(), {
             sourceLabel: `工作区简历文件 ${path.basename(found)}`,
           });
-          return { ready: true, profile: saved, autoDiscoveredPath: found };
+          return { ready: true, profile, autoDiscoveredPath: found };
         }
       } catch {
         // ignore corrupted candidate
@@ -748,6 +757,22 @@ function parseJobSalaryRangeK(salaryText?: string): { minK?: number; maxK?: numb
     return { minK: Number(wan[1]) * 10, maxK: Number(wan[2]) * 10 };
   }
   return {};
+}
+
+// A parsed profile may contain education, goals, employers and contact details
+// in "highlights". None of those establish project ownership or proficiency.
+export function draftJobGreeting(
+  job: Pick<JobPosting,"title"|"company">,
+  resume: Pick<StructuredResumeProfile,"yearsExperience"|"skills">,
+  matchedSkills: string[],
+) {
+  const years=resume.yearsExperience;
+  const experience=years!==undefined&&Number.isInteger(years)&&years>0?"我有 "+years+" 年经验。":"";
+  const skills=matchedSkills.filter(s=>resume.skills.includes(s));
+  const background=skills.length?skills:resume.skills;
+  const focus=background.length?"我的简历中列有 "+background.slice(0,4).join("、")+"。":"";
+  return "您好！我对"+job.company+"的「"+job.title+"」感兴趣。"+experience+focus+
+    "想了解这个岗位的具体职责和要求，方便发一份简历与您交流吗？";
 }
 
 export function scoreJobAgainstResume(job: JobPosting, resume: StructuredResumeProfile): JobResumeMatchResult {
@@ -816,6 +841,10 @@ export function scoreJobAgainstResume(job: JobPosting, resume: StructuredResumeP
       matchedReasons.push("支持远程办公");
     } else if (isRemoteJob) {
       cityScore = 12;
+    } else if (!job.location || /^(?:地点未提供|未知地点)$/.test(job.location)) {
+      // Keep the unverified-location score without claiming a known mismatch.
+      cityScore = 4;
+      gapNotes.push("未提供工作地点，需核实是否符合城市偏好");
     } else {
       cityScore = 4;
       gapNotes.push(`工作地点（${job.location}）不在简历偏好城市（${resume.preferredCities.join("/")}）内`);
@@ -824,7 +853,14 @@ export function scoreJobAgainstResume(job: JobPosting, resume: StructuredResumeP
 
   // 4. Salary alignment (0..10)
   let salaryScore = 8;
-  const jobSal = parseJobSalaryRangeK(job.salary);
+  // A foreign or annual pay range cannot establish coverage of a CNY
+  // monthly target. Preserve the source amount for independent review.
+  const publicFeed=job.source==="remotive"||job.source==="arbeitnow";
+  const pay=job.salary??"";
+  const comparable=!/(?:USD|EUR|GBP|\$|€|£|annual|year|annum|年薪|\/年)/i.test(pay)&&
+    (!publicFeed||/(?:CNY|RMB|人民币|元)/i.test(pay)&&/(?:月薪|每月|\/月|monthly|per month)/i.test(pay));
+  const jobSal = comparable?parseJobSalaryRangeK(job.salary):{};
+  if(!comparable&&pay&&resume.expectedSalaryMinK)gapNotes.push("薪资币种或计薪周期无法与期望月薪直接比较");
   if (resume.expectedSalaryMinK && jobSal.maxK) {
     if (jobSal.maxK >= resume.expectedSalaryMinK) {
       salaryScore = 10;
@@ -855,26 +891,7 @@ export function scoreJobAgainstResume(job: JobPosting, resume: StructuredResumeP
   const grade: JobResumeMatchResult["grade"] =
     score >= 78 ? "强烈推荐投递" : score >= 60 ? "值得沟通尝试" : "匹配度一般";
 
-  // Personalized BOSS直聘 / 脉脉 破冰打招呼话术
-  const expPhrase =
-    resume.yearsExperience !== undefined
-      ? resume.yearsExperience > 0
-        ? `有 ${resume.yearsExperience} 年相关实战经验`
-        : "目前具备扎实的对口项目实践"
-      : "长期深耕相关方向";
-  const skillPhrase =
-    matchedSkills.length > 0
-      ? `熟练掌握贵司岗位关注的 ${matchedSkills.slice(0, 4).join("、")}`
-      : resume.skills.length > 0
-        ? `核心技术/能力涵盖 ${resume.skills.slice(0, 4).join("、")}`
-        : "背景与岗位职责契合度较高";
-  const highlightPhrase = resume.highlights[0]
-    ? `，近期主导/参与过「${resume.highlights[0].slice(0, 48)}${resume.highlights[0].length > 48 ? "…" : ""}」`
-    : "";
-  const greetingDraft =
-    `您好！看到贵司（${job.company}）正在招聘「${job.title}」，非常感兴趣。` +
-    `我${expPhrase}，${skillPhrase}${highlightPhrase}。` +
-    `希望能有机会发份简历与您进一步沟通，看看能否为团队创造价值，感谢！`;
+  const greetingDraft=draftJobGreeting(job,resume,matchedSkills);
 
   return {
     job,
@@ -891,12 +908,14 @@ export function scoreJobAgainstResume(job: JobPosting, resume: StructuredResumeP
 export function formatMatchedJobMarkdown(match: JobResumeMatchResult, index?: number): string {
   const prefix = index !== undefined ? `${index + 1}. ` : "- ";
   const { job } = match;
+  const label = job.source === "boss" || job.source === "maimai" ? jobLinkLabel(job.url) : "官方投递直达";
   return [
     `${prefix}**【${match.score}分 · ${match.grade}】${job.title} — ${job.company}**（${job.location}${job.salary ? ` · ${job.salary}` : ""} · 来源：${job.source}）`,
-    match.matchedReasons.length ? `   - **匹配亮点**：${match.matchedReasons.join("；")}` : "",
+    "   - **匹配亮点**："+(match.matchedReasons.join("；")||"未识别到明确匹配项"),
+    !job.salary?.trim() ? "   - **薪资**：未提供" : "",
     match.gapNotes.length ? `   - **留意事项**：${match.gapNotes.join("；")}` : "",
     `   - **定制投递/打招呼话术**：> ${match.greetingDraft}`,
-    `   - **官方投递直达**：${job.url}`,
+    job.url ? `   - **${label}**：${job.url}` : "   - **职位链接**：未提供",
   ]
     .filter(Boolean)
     .join("\n");

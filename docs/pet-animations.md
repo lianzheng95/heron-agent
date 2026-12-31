@@ -109,10 +109,10 @@ python scripts/pet-anim/build-manifest.py
 |---|---|
 | 桌宠本体 | `npm run desktop` → 顶栏「🐾 桌宠」呼出；抽屉「场景」chips 可预览全部 50 个 |
 | 验收画廊 | `http://127.0.0.1:8787/?mode=pet-gallery`（`npm run desktop` 启动后端后）→ 分类分组、进度「已就绪 50 / 目标 50 · 视频 50 · 逐帧 0」、循环/单次角标、重播 |
-| 静态总览 | [screenshots/pet-anim/all-50-scenes.png](../screenshots/pet-anim/all-50-scenes.png) |
-| 画廊截图 | [final-gallery-top.png](../screenshots/pet-anim/final-gallery-top.png) / [final-gallery-full.png](../screenshots/pet-anim/final-gallery-full.png) / `final-gallery-section-0..3.png` |
-| 展示视频 | [50-scenes-showcase.mp4](../screenshots/pet-anim/50-scenes-showcase.mp4)（50 个动画带场景标签，约 80s） |
-| Electron 实测 | [final-electron-video-search.png](../screenshots/pet-anim/final-electron-video-search.png)、`final-electron-video-coffee.png`、`final-electron-frame-booking.png`、`final-electron-verification.json` |
+| 静态总览 | screenshots/pet-anim/all-50-scenes.png |
+| 画廊截图 | final-gallery-top.png / final-gallery-full.png / `final-gallery-section-0..3.png` |
+| 展示视频 | 50-scenes-showcase.mp4（50 个动画带场景标签，约 80s） |
+| Electron 实测 | final-electron-video-search.png、`final-electron-video-coffee.png`、`final-electron-frame-booking.png`、`final-electron-verification.json` |
 | 自动化证据 | `screenshots/pet-anim/final-verification.json`（50 卡/分组/视频播放/0 错误） |
 | 脚本复跑 | `node scripts/pet-anim/verify-ui.mjs`、`.tmp-qa/final-gallery-check.mjs`、`.tmp-qa/electron-final-check.mjs` |
 

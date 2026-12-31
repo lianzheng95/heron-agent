@@ -102,7 +102,8 @@ function normalizeSlides(input: unknown): ArtifactSlide[] {
       ? value.bullets.map((bullet) => clean(bullet, MAX_BULLET_CHARS)).filter(Boolean).slice(0, 12)
       : [];
     if (!title && !bullets.length) continue;
-    slides.push({ title: title || `第 ${slides.length + 1} 页`, bullets });
+    const notes = clean(value.notes, MAX_BODY);
+    slides.push({ title: title || `第 ${slides.length + 1} 页`, bullets, ...(notes ? { notes } : {}) });
   }
   return slides;
 }
@@ -396,6 +397,37 @@ async function buildDocx(spec: ArtifactSpec): Promise<Buffer> {
   return Buffer.from(await Packer.toBuffer(document));
 }
 
+// A section heading followed by a complete sequence of explicitly numbered
+// pages is the outline's label. Keep it on the cover, not on an empty page.
+function presentationPages(spec: ArtifactSpec) {
+  if (spec.slides?.length) return { slides: spec.slides, subtitle: spec.subtitle };
+  const sections = spec.sections ?? [];
+  const first = sections[0];
+  const cover = first?.heading && !first.body && !first.bullets?.length && !first.table &&
+    !/^(?:第\s*\d+\s*页|slide\s*\d+)/i.test(first.heading) ? first.heading : undefined;
+  const pages = cover ? sections.slice(1) : sections;
+  const numbered = pages.length > 0 && pages.every((s, i) => {
+    const m = /^(?:第\s*(\d+)\s*页|slide\s+(\d+))(?=[：:.\s、-]|$)/i.exec(s.heading ?? "");
+    return !!m && Number(m[1] ?? m[2]) === i + 1;
+  });
+  const subtitle = numbered && cover && cover !== spec.title && cover !== spec.subtitle
+    ? [spec.subtitle, cover].filter(Boolean).join("\n") : spec.subtitle;
+  const slides = (numbered ? pages : sections).map(section => {
+    const notes: string[] = [];
+    const lines = [...(section.bullets ?? []), ...(section.body?.split("\n") ?? [])];
+    const bullets = lines.filter(line => {
+      if (numbered && /^(?:备注|(?:演讲者|讲者|讲师|讲授)备注|speaker notes?)\s*[：:]\s*\S/i.test(line)) {
+        notes.push(line);
+        return false;
+      }
+      return !!line.trim();
+    });
+    if (section.table) bullets.push(markdownTable(section.table));
+    return { title: section.heading ?? spec.title, bullets, notes: notes.join("\n") };
+  });
+  return { slides, subtitle };
+}
+
 async function buildPptx(spec: ArtifactSpec): Promise<Buffer> {
   // pptxgenjs 4 ships an ESM default export but its bundled .d.ts is typed as a
   // namespace under NodeNext; narrow the constructor locally instead of
@@ -404,6 +436,7 @@ async function buildPptx(spec: ArtifactSpec): Promise<Buffer> {
     background: unknown;
     addText: (text: unknown, options?: Record<string, unknown>) => unknown;
     addShape: (shape: unknown, options?: Record<string, unknown>) => unknown;
+    addNotes: (notes: string) => unknown;
   };
   type PptxDeck = {
     layout: string;
@@ -437,23 +470,17 @@ async function buildPptx(spec: ArtifactSpec): Promise<Buffer> {
     color: "FFFFFF",
     breakLine: false,
   });
-  if (spec.subtitle) {
-    titleSlide.addText(spec.subtitle, { x: 0.85, y: 3.15, w: 11.2, h: 0.9, fontSize: 14, color: "D1FAE5" });
+  const { slides, subtitle } = presentationPages(spec);
+  if (subtitle) {
+    titleSlide.addText(subtitle, { x: 0.85, y: 3.15, w: 11.2, h: 0.9, fontSize: 14, color: "D1FAE5" });
   }
   if (spec.summary) {
     titleSlide.addText(spec.summary, { x: 0.85, y: 4.2, w: 11.2, h: 1.0, fontSize: 11, color: "F0FDFA" });
   }
 
-  const slides: ArtifactSlide[] = spec.slides?.length
-    ? spec.slides
-    : (spec.sections ?? []).map((section) => ({
-        title: section.heading ?? spec.title,
-        bullets: section.bullets?.length
-          ? section.bullets
-          : [section.body ?? "", ...(section.table ? [markdownTable(section.table)] : [])].filter(Boolean),
-      }));
   for (const slide of slides) {
     const page = pptx.addSlide();
+    if (slide.notes) page.addNotes(slide.notes);
     page.addText(slide.title, { x: 0.7, y: 0.45, w: 11.9, h: 0.75, fontSize: 20, bold: true, color: "0F172A" });
     page.addShape(pptx.ShapeType.rect, { x: 0.7, y: 1.28, w: 1.2, h: 0.06, fill: { color: "0F766E" } });
     if (slide.bullets.length) {

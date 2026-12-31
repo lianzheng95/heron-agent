@@ -97,7 +97,7 @@ export async function importArtifact(
   store: Store,
   db: OfficeDb,
   artifactId: string,
-  options: { title?: string; folderId?: string } = {},
+  options: { title?: string; folderId?: string; allowedTargets?:readonly string[] } = {},
 ): Promise<ImportResult> {
   const id = cleanText(artifactId, 80);
   if (!id) throw new Error("缺少 artifactId");
@@ -110,6 +110,7 @@ export async function importArtifact(
   );
   if (!row) throw new Error("工作台产物不存在");
   const target = importableAs(row.kind);
+  if(options.allowedTargets&&(!target||!options.allowedTargets.includes(target)))throw new Error("导入目标超出本轮办公范围。");
   if (!target) throw new Error(`「${row.kind}」产物暂不能导入为在线文档或表格（支持 markdown / csv / xlsx）`);
   const file = resolveArtifactFile(store, row);
   const title = cleanText(options.title, 200) || row.name || "导入内容";

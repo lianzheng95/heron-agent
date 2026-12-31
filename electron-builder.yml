@@ -13,7 +13,9 @@ asar: false
 npmRebuild: false
 
 files:
-  - dist/**/*
+  - dist/build-info.json
+  - dist/server/**/*
+  - dist/web/**/*
   - "!dist/**/*.map"
   - desktop/**/*
   - assets/brand/heron.ico

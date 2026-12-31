@@ -448,8 +448,9 @@ export function stripHtmlTags(html: string): string {
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+\n/g, "\n")
+    // Consume each run once. Retrying a required newline at every space
+    // made pages padded to the response limit block the event loop.
+    .replace(/[ \t]+(\n)?/g, (run, newline) => newline ?? (run.length===1?run:" "))
     .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]{2,}/g, " ")
     .trim();
 }

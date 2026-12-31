@@ -1,7 +1,35 @@
+const { createInterface } = require("node:readline");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+
+// Server-side structured diagnostics already use a metadata allowlist.
+// Keep stdout and stderr lines separate. SDK chatter, stack traces and free-
+// form console messages can contain filenames, messages or credentials.
+function diagnosticLine(line) {
+  if (/^\[shutdown\] (ipc|SIGTERM|SIGINT)$/.test(line)) return line;
+  if (line.startsWith("{")) {
+    try {
+      const event = JSON.parse(line);
+      if (/^(?:debug|info|warn|error)$/.test(event.level) && typeof event.ts === "string" &&
+          /^[a-z_]+$/.test(event.message)) {
+        const fields = { ts: event.ts, level: event.level, message: event.message };
+        for (const key of ["bytes", "count", "ms", "status", "users", "failed", "ownerPid", "textChars", "httpStatus"]) {
+          if (Number.isFinite(event[key])) fields[key] = event[key];
+        }
+        if (/^[\da-f-]{12}$/.test(event.id)) fields.id = event.id;
+        if (/^[A-Z]{3,10}$/.test(event.method)) fields.method = event.method;
+        if (/^\/api\/[a-zA-Z0-9:/_.-]+$/.test(event.route)) fields.route = event.route;
+        return JSON.stringify(fields);
+      }
+    } catch { /* suppress unstructured output */ }
+  }
+  const tag = /^\[([a-z-]{1,24})\]/.exec(line)?.[1];
+  if (!tag) return "";
+  const status = /\bHTTP (\d{3})\b/.exec(line)?.[1];
+  return "[" + tag + "]" + (status ? " HTTP " + status : "");
+}
 
 /** True when the port can be bound on the loopback interface. */
 function isPortFree(port, host = "127.0.0.1") {
@@ -37,17 +65,20 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForHealth(baseUrl, { timeoutMs = 30_000, intervalMs = 250, isAlive = () => true } = {}) {
+async function waitForHealth(baseUrl, { timeoutMs = 30_000, intervalMs = 250, isAlive = () => true, signal } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     if (!isAlive()) throw new Error("服务进程已退出，健康检查中止");
     try {
-      const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1_500) });
+      const timeout=AbortSignal.timeout(1_500);
+      const response = await fetch(`${baseUrl}/api/health`, { signal: signal?AbortSignal.any([signal,timeout]):timeout });
       if (response.ok) return await response.json();
     } catch (error) {
       lastError = error;
     }
+    signal?.throwIfAborted();
     await delay(intervalMs);
   }
   throw new Error(`服务在 ${Math.round(timeoutMs / 1000)} 秒内没有就绪${lastError ? `：${lastError.message}` : ""}`);
@@ -58,14 +89,15 @@ async function waitForHealth(baseUrl, { timeoutMs = 30_000, intervalMs = 250, is
  * Node supports `node:sqlite`), wait until `/api/health` answers, and return a
  * handle that can stop it again.
  */
-async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutput = () => {}, onExit = () => {} }) {
+async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutput = () => {}, onExit = () => {}, signal }) {
+  signal?.throwIfAborted();
   if (!fs.existsSync(entry)) {
     throw new Error(`服务端入口不存在：${entry}\n请先运行 npm run build。`);
   }
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.mkdirSync(logDir, { recursive: true });
+  fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const logFile = path.join(logDir, "server.log");
-  const logStream = fs.createWriteStream(logFile, { flags: "a" });
+  const logStream = fs.createWriteStream(logFile, { flags: "a", mode: 0o600 });
   logStream.write(`\n===== ${new Date().toISOString()} starting Heron server on ${port} =====\n`);
 
   const child = spawn(process.execPath, [entry], {
@@ -83,43 +115,36 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
   // A parent-side `disconnect` must not crash the shell if the child is gone.
   child.on("error", () => undefined);
 
-  const forward = (chunk) => {
-    logStream.write(chunk);
-    onOutput(String(chunk));
-  };
-  child.stdout.on("data", forward);
-  child.stderr.on("data", forward);
+  for (const input of [child.stdout, child.stderr]) {
+    createInterface({ input, crlfDelay: Infinity }).on("line", (line) => {
+      const safe = diagnosticLine(line);
+      if (!safe) return;
+      logStream.write(safe + "\n");
+      onOutput(safe + "\n");
+    });
+  }
 
   let exited = false;
   child.once("exit", (code, signal) => {
     exited = true;
     logStream.write(`\n===== server exited code=${code} signal=${signal ?? "-"} =====\n`);
-    logStream.end();
     onExit({ code, signal });
+  });
+  child.once("close", () => {
+    exited = true;
+    logStream.end();
   });
 
   const baseUrl = `http://127.0.0.1:${port}`;
-  try {
-    await waitForHealth(baseUrl, { isAlive: () => !exited });
-  } catch (error) {
-    if (!exited) {
-      try {
-        child.kill();
-      } catch {
-        // best effort
-      }
-    }
-    throw new Error(`${error.message}\n服务端日志：${logFile}`);
-  }
-
-  return {
+  let stopping;
+  const handle = {
     baseUrl,
     port,
     logFile,
     child,
     stop() {
-      return new Promise((resolve) => {
-        if (!child || exited || child.exitCode !== null) {
+      return stopping ??= new Promise((resolve) => {
+        if (!child.pid || exited || child.exitCode !== null) {
           resolve();
           return;
         }
@@ -152,6 +177,16 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
       });
     },
   };
+  try {
+    await waitForHealth(baseUrl, { signal, isAlive: () => !exited && child.exitCode === null });
+    signal?.throwIfAborted();
+    if (exited || child.exitCode !== null) throw new Error("服务在就绪前已退出");
+    return handle;
+  } catch (error) {
+    // Do not race a replacement against the previous process's SQLite shutdown.
+    await handle.stop();
+    throw new Error(`${error.message}\n服务端日志：${logFile}`);
+  }
 }
 
-module.exports = { delay, findFreePort, isPortFree, startServer, waitForHealth };
+module.exports = { diagnosticLine, delay, findFreePort, isPortFree, startServer, waitForHealth };

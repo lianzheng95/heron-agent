@@ -14,23 +14,8 @@ export interface ConnectorDefinition {
 function authFor(type: SourceType, observe: "poll" | "push"): ConnectorDefinition["auth"] {
   if (
     observe === "push" ||
-    type === "notion" ||
-    type === "todoist" ||
     type === "amap" ||
-    type === "imap_mail" ||
-    type === "dingtalk_app" ||
-    type === "wecom_app" ||
-    type === "telegram" ||
-    type === "slack_app" ||
-    type === "ticktick" ||
-    type === "yuque" ||
-    type === "linear" ||
-    type === "raindrop" ||
-    type === "readwise" ||
-    type === "caldav" ||
-    type === "gitlab" ||
-    type === "sentry" ||
-    type === "jira"
+    type === "dingtalk_app"
   ) {
     return "token";
   }
@@ -39,8 +24,6 @@ function authFor(type: SourceType, observe: "poll" | "push"): ConnectorDefinitio
     type === "github" ||
     type === "hackernews" ||
     type === "huggingface" ||
-    type === "youtube" ||
-    type === "reddit" ||
     type === "weather" ||
     type === "v2ex" ||
     type === "finance_fx" ||
@@ -98,8 +81,8 @@ export function connectorById(id: string): ConnectorDefinition | undefined {
   return CONNECTORS.find((connector) => connector.id === id);
 }
 
-export function connectorSummary(): string {
-  return CONNECTORS.map(
+export function connectorSummary(allowed?: readonly SourceType[]): string {
+  return CONNECTORS.filter(c => !allowed || allowed.includes(c.id)).map(
     (connector) => `${connector.id} | ${connector.label} | ${connector.observe} | auth=${connector.auth}`,
   ).join("\n");
 }

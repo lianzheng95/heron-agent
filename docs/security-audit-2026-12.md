@@ -1,6 +1,6 @@
 # Heron 安全审计报告（只读）
 
-- 审计对象：`E:\Projects\always-on-agent`（heron-agent 0.33.0，Electron + 本机 Express + React + TS）
+- 审计对象：`heron-agent`（heron-agent 0.33.0，Electron + 本机 Express + React + TS）
 - 审计基线：git `HEAD a2c3bbf` + 审计时工作区未提交改动；行号以审计时读取到的文件内容为准（工作区中有其他并行改动，引用时同时给出函数名，便于定位）
 - 审计时间：2026-12-11 夜间（Asia/Shanghai）
 - 方式：只读代码审计 + 只读命令验证（`node scripts/check-secrets.mjs`、`npx tsx --test tests/...`、隔离脚本验证纯函数行为）

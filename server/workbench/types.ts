@@ -38,6 +38,9 @@ export interface WorkbenchScenario {
   instructions: string;
   entryPoints: WorkbenchEntryPoint[];
   skillIds: string[];
+  /** Domain plugins. Workspace and artifact tools are composed separately. */
+  pluginIds: string[];
+  /** Human-readable examples only. Never use these labels as permissions. */
   tools: string[];
   artifactKinds: WorkbenchArtifactKind[];
 }
@@ -58,6 +61,8 @@ export interface Workbench {
   category: string;
   instructions: string;
   skillIds: string[];
+  /** Absent inherits the scenario. An empty selection keeps only shared capabilities. */
+  pluginIds?: string[];
   /** Every workbench owns exactly one dedicated chat session. */
   chatSessionId?: string;
   workspaceDir?: string;
@@ -127,6 +132,7 @@ export interface ArtifactSheet {
 export interface ArtifactSlide {
   title: string;
   bullets: string[];
+  notes?: string;
 }
 
 export interface ArtifactSpec {
@@ -160,5 +166,6 @@ export interface CreateWorkbenchInput {
   name?: string;
   instructions?: string;
   skillIds?: string[];
+  pluginIds?: string[];
   workspaceDir?: string;
 }

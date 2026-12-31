@@ -1935,7 +1935,7 @@ export function normalizeRotation(value: unknown): number {
   return Math.round((mod < 0 ? mod + 360 : mod) * 10) / 10;
 }
 
-function inferElementType(raw: Json): SlideElementType {
+export function inferElementType(raw: Json): SlideElementType {
   const declared = pickEnum(raw.type, ELEMENT_TYPES, "" as SlideElementType);
   if (declared) return declared;
   if (Array.isArray(raw.children)) return "group";

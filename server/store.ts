@@ -1,3 +1,4 @@
+import { writePrivateJson } from "./private-json.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Db } from "./db.js";
@@ -7,6 +8,7 @@ import { defaultModel, defaultProvider, getProvider, hasProviderEnv, providerMod
 import { appendIntentLine } from "./intent-note.js";
 import { nextOccurrence, parseFrequency, parseTimeOfDay } from "./schedules.js";
 import { mirrorChatMessage, mirrorTaskResult, systemDirOf, userFilesDir } from "./user-layout.js";
+import { isSourceType } from "./types.js";
 import type {
   AccountRecord,
   AgentPlaybook,
@@ -100,8 +102,6 @@ export const DEFAULT_MONITOR_OUTPUT: MonitorOutput = { channel: "local", notify:
 const PLUGIN_DELIVERY_CHANNELS = new Set<MonitorOutputChannel>([
   "dingtalk_app",
   "wecom_app",
-  "telegram",
-  "slack_app",
 ]);
 
 /** Always return a usable delivery policy; reject nonsense by falling back. */
@@ -469,14 +469,25 @@ export class Store {
   /** Immutable local identity behind this data directory. */
   readonly account: AccountRecord;
 
-  constructor(dir = process.env.DATA_DIR || path.resolve(process.cwd(), "data")) {
+  // An isolated evaluation store can shorten recurring local schedules without
+  // changing the system clock, frequency, production settings or HTTP surface.
+  usesSchedulePolicy(spec:Pick<Schedule,"frequency"|"output">) {
+    return !!this.schedulePolicy && spec.frequency!=="once" && (spec.output?.channel??"local")==="local";
+  }
+  private nextScheduleAt(spec: Pick<Schedule, "timeOfDay" | "frequency" | "weekday" | "output">, now: Date) {
+    const nominal = nextOccurrence(spec, now);
+    if (!this.usesSchedulePolicy(spec)) return nominal;
+    return this.schedulePolicy?.(spec, now, nominal) ?? nominal;
+  }
+
+  constructor(dir = process.env.DATA_DIR || path.resolve(process.cwd(), "data"),
+    private readonly schedulePolicy?: (spec: Pick<Schedule, "timeOfDay" | "frequency" | "weekday">, now: Date, nominal: Date) => Date) {
     this.dir = dir;
     this.systemDir = systemDirOf(dir);
-    fs.mkdirSync(this.systemDir, { recursive: true });
+    fs.mkdirSync(this.systemDir, { recursive: true, mode: 0o700 });
     this.dbPath = path.join(this.systemDir, "alwayson.db");
     this.configPath = path.join(this.systemDir, "config.json");
     this.accountPath = path.join(this.systemDir, "account.json");
-    fs.mkdirSync(dir, { recursive: true });
     this.db = new Db(this.dbPath);
     this.config = this.readConfig();
     // Old configs carry a bare feishuOpenId; normalising on read means every
@@ -517,9 +528,7 @@ export class Store {
   }
 
   private writeAccount(account: AccountRecord): void {
-    const tmp = `${this.accountPath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(account, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, this.accountPath);
+    writePrivateJson(this.accountPath, account);
   }
 
   /** Owner profile with bindings normalised (and legacy fields dropped). */
@@ -928,9 +937,7 @@ export class Store {
   }
 
   saveConfig(): void {
-    const tmp = `${this.configPath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(this.config, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, this.configPath);
+    writePrivateJson(this.configPath, this.config);
   }
 
   private activeApiConnection(): ApiConnection | undefined {
@@ -1181,7 +1188,7 @@ export class Store {
       "SELECT key, fire_at FROM timers WHERE status = 'active' AND kind = 'source_poll'",
     );
     const nextPollBySource = new Map(nextPolls.map((row) => [row.key.replace(/^source:/, ""), row.fire_at]));
-    return rows.map((row) => this.sourceFromRow(row, nextPollBySource.get(row.id)));
+    return rows.filter(row => isSourceType(row.type)).map((row) => this.sourceFromRow(row, nextPollBySource.get(row.id)));
   }
 
   private sourceFromRow(row: SourceRow, nextPollAt?: string): Source {
@@ -1207,10 +1214,11 @@ export class Store {
 
   getSource(id: string): Source | undefined {
     const row = this.db.get<SourceRow>("SELECT * FROM sources WHERE id = ?", id);
-    return row ? this.sourceFromRow(row) : undefined;
+    return row && isSourceType(row.type) ? this.sourceFromRow(row) : undefined;
   }
 
   addSource(input: Pick<Source, "name" | "type" | "config"> & { id?: string }): Source {
+    if (!isSourceType(input.type)) throw new Error("不支持此来源类型。");
     const source: Source = {
       id: input.id ?? uid("src"),
       name: input.name,
@@ -1422,11 +1430,11 @@ export class Store {
     const autoTags: string[] = [
       `origin:${originType}`,
       ...(input.originChatSessionId ? [`chat:${input.originChatSessionId}`] : []),
+      ...(input.provenanceTags ?? []),
       ...sourceIds.map((sid) => {
         const src = allSources.find((s) => s.id === sid);
         return `source:${src?.type ?? sid}`;
       }),
-      ...(input.provenanceTags ?? []),
     ];
     const provenanceTags = normalizeProvenanceTags(autoTags);
     const monitor: Monitor = {
@@ -1645,7 +1653,9 @@ export class Store {
         ? patch.sourceIds
           ? normalizeVolumePolicy(current.volume, sourceIds, this.listSources())
           : current.volume
-        : normalizeVolumePolicy(patch.volume, sourceIds, this.listSources());
+        : normalizeVolumePolicy(
+            { ...current.volume, ...(typeof patch.volume === "object" && patch.volume) }, sourceIds, this.listSources(),
+          );
     const output = patch.output === undefined ? current.output : normalizeMonitorOutput(patch.output);
     const tools = patch.tools === undefined ? current.tools : patch.tools;
     const intentChanged = patch.intent !== undefined && patch.intent !== current.intent;
@@ -1889,6 +1899,7 @@ export class Store {
   }): Schedule {
     const instruction = input.instruction.trim();
     if (!instruction) throw new Error("计划内容不能为空");
+    if (instruction.length > 32_000) throw new Error("计划指令超过 32000 字，请缩短后重试");
     const time = parseTimeOfDay(input.timeOfDay);
     if (!time.ok) throw new Error(time.error);
     const frequency = parseFrequency(input.frequency);
@@ -1917,12 +1928,12 @@ export class Store {
       id: uid("sch"),
       name: cleanName,
       group: cleanGroup,
-      instruction: instruction.slice(0, 2_000),
+      instruction,
       timeOfDay: time.value!,
       frequency: frequency.value!,
       weekday,
       enabled,
-      nextAt: nextOccurrence({ timeOfDay: time.value!, frequency: frequency.value!, weekday }, now).toISOString(),
+      nextAt: this.nextScheduleAt({ timeOfDay: time.value!, frequency: frequency.value!, weekday, output }, now).toISOString(),
       tools: input.tools?.length ? [...new Set(input.tools)] : undefined,
       output,
       workspaceDir: input.workspaceDir?.trim() || undefined,
@@ -1982,6 +1993,7 @@ export class Store {
     if (!current) return undefined;
     const instruction = patch.instruction !== undefined ? patch.instruction.trim() : current.instruction;
     if (!instruction) throw new Error("计划内容不能为空");
+    if (instruction.length > 32_000) throw new Error("计划指令超过 32000 字，请缩短后重试");
 
     let timeOfDay = current.timeOfDay;
     if (patch.timeOfDay !== undefined) {
@@ -2011,7 +2023,7 @@ export class Store {
     const now = patch.now ?? new Date();
     const nextAt =
       enabled && timingChanged
-        ? nextOccurrence({ timeOfDay, frequency, weekday }, now).toISOString()
+        ? this.nextScheduleAt({ timeOfDay, frequency, weekday, output: patch.output === undefined ? current.output : normalizeMonitorOutput(patch.output) }, now).toISOString()
         : current.nextAt;
     const tools = patch.tools === undefined ? current.tools : patch.tools;
     const output = patch.output === undefined ? current.output : normalizeMonitorOutput(patch.output);
@@ -2023,7 +2035,7 @@ export class Store {
         WHERE id = ?`,
       patch.name === undefined ? (current.name ?? null) : (patch.name?.trim().slice(0, 80) || null),
       patch.group === undefined ? (current.group ?? null) : (patch.group?.trim().slice(0, 40) || null),
-      instruction.slice(0, 2_000),
+      instruction,
       timeOfDay,
       frequency,
       weekday ?? null,
@@ -2085,7 +2097,7 @@ export class Store {
     const current = this.getSchedule(id);
     if (!current) return undefined;
     const nextAt = enabled
-      ? nextOccurrence({ timeOfDay: current.timeOfDay, frequency: current.frequency, weekday: current.weekday }, now).toISOString()
+      ? this.nextScheduleAt(current, now).toISOString()
       : current.nextAt;
     this.db.run("UPDATE schedules SET enabled = ?, next_at = ? WHERE id = ?", enabled ? 1 : 0, nextAt, id);
     return this.getSchedule(id);
@@ -2110,10 +2122,7 @@ export class Store {
       );
       return this.getSchedule(id);
     }
-    const nextAt = nextOccurrence(
-      { timeOfDay: current.timeOfDay, frequency: current.frequency, weekday: current.weekday },
-      now,
-    ).toISOString();
+    const nextAt = this.nextScheduleAt(current, now).toISOString();
     this.db.run("UPDATE schedules SET last_run_at = ?, next_at = ? WHERE id = ?", nowIso(now), nextAt, id);
     return this.getSchedule(id);
   }
@@ -2256,7 +2265,7 @@ export class Store {
     const triggerKind: TaskTriggerKind =
       input.triggerKind ??
       (input.monitorId ? "monitor" : input.scheduleId ? "schedule" : input.originChatSessionId ? "chat_oneoff" : "manual");
-    const originChatSessionId = input.originChatSessionId ?? monitor?.originChatSessionId;
+    const originChatSessionId = input.originChatSessionId ?? monitor?.originChatSessionId ?? schedule?.originChatSessionId;
     const workspaceDir = input.workspaceDir ?? monitor?.workspaceDir ?? schedule?.workspaceDir;
     const autoTags: string[] = [
       `trigger:${triggerKind}`,
@@ -2265,6 +2274,8 @@ export class Store {
       ...(input.scheduleId ? [`schedule:${input.scheduleId}`] : []),
       ...(input.eventId ? [`event:${input.eventId}`] : []),
       ...(input.sourceId ? [`source:${input.sourceId}`] : []),
+      ...(monitor?.provenanceTags?.includes("workbench") ? monitor.provenanceTags : []),
+      ...(schedule?.provenanceTags?.includes("workbench") ? schedule.provenanceTags : []),
       ...(input.provenanceTags ?? []),
     ];
     const provenanceTags = normalizeProvenanceTags(autoTags);
@@ -2474,15 +2485,19 @@ export class Store {
   }
 
   /** Titles of the most recent finished items for a monitor (near-duplicate guard, no transcript). */
-  recentDoneTitles(monitorId: string | undefined, excludeTaskId: string | undefined, limit = 5): Array<{ externalId: string; title: string }> {
+  recentDoneTitles(monitorId: string | undefined, excludeTaskId: string | undefined, limit = 5, scope?:{task:Task;sourceIds:string[]}): Array<{ externalId: string; title: string }> {
     if (!monitorId) return [];
+    if(scope&&(!scope.sourceIds.length||scope.task.monitorId!==monitorId))return [];
+    const restriction=scope?` AND workspace_dir IS ? AND origin_chat_session_id IS ? AND COALESCE(demo,0)=0
+      AND source_id IN (${scope.sourceIds.map(()=>"?").join(",")})`:"";
     return this.db
       .all<{ external_id: string; title: string }>(
         `SELECT external_id, title FROM tasks
-          WHERE monitor_id = ? AND status = 'done' AND id != ?
+          WHERE monitor_id = ? AND status = 'done' AND id != ?${restriction}
           ORDER BY finished_at DESC LIMIT ?`,
         monitorId,
         excludeTaskId ?? "",
+        ...(scope?[scope.task.workspaceDir??null,scope.task.originChatSessionId??null,...scope.sourceIds]:[]),
         limit,
       )
       .map((row) => ({ externalId: row.external_id, title: row.title }));
@@ -2813,6 +2828,23 @@ export class Store {
     this.db.run("DELETE FROM chat_sessions WHERE id = ?", id);
   }
 
+  // A fork has an independent history and UI address. Its original workbench
+  // is retained for policy checks only, even if the owner no longer exists.
+  forkWorkbenchId(id: string): string | undefined {
+    return this.db.get<{owner: string | null}>(
+      "SELECT fork_workbench_id AS owner FROM chat_sessions WHERE id = ?", id,
+    )?.owner ?? undefined;
+  }
+
+  workbenchSessionActive(sessionId: string, workbenchId: string, captured?: {pluginIds?: string[]}): boolean {
+    const row = this.db.get<{plugin_ids_json:string|null}>(
+      `SELECT w.plugin_ids_json FROM chat_sessions c JOIN workbenches w ON w.id = ?
+        WHERE c.id = ? AND (w.chat_session_id = c.id OR c.fork_workbench_id = w.id)`,
+      workbenchId, sessionId,
+    );
+    return !!row && (!captured || row.plugin_ids_json === (captured.pluginIds ? JSON.stringify(captured.pluginIds) : null));
+  }
+
   /**
    * Branch a conversation at an arbitrary message: creates a new session that
    * owns a copy of every message up to and including `messageId`, preserving
@@ -2847,13 +2879,14 @@ export class Store {
     }
     this.db.run(
       `INSERT INTO chat_sessions
-        (id, title, pinned, workspace_dir, automation_id, api_connection_id, parent_session_id, forked_from_message_id, forked_from_title, forked_at, created_at, updated_at)
-       VALUES (?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, title, pinned, workspace_dir, automation_id, api_connection_id, parent_session_id, fork_workbench_id, forked_from_message_id, forked_from_title, forked_at, created_at, updated_at)
+       VALUES (?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       title,
       source.workspaceDir ?? this.defaultFilesDir(),
       forkedApiConnectionId,
       source.id,
+      source.workbenchId ?? this.forkWorkbenchId(source.id) ?? null,
       messageId,
       source.title,
       now,

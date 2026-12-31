@@ -49,10 +49,10 @@ const TABS: LifeTabDef[] = [
     icon: "🛒",
     label: "商品购买",
     kicker: "SHOPPING",
-    description: "淘宝/京东按关键词与预算订阅降价。",
+    description: "通过京东、淘宝网页监控补货或设置每日比价提醒。",
     pluginIds: ["taobao", "jd"],
     sourceTypes: ["taobao", "jd"],
-    apiNote: "联盟 API 可查价，下单仍在官方 App 确认。",
+    apiNote: "监控补货需要先在插件中扫码登录。下单和付款请在官方 App 确认。",
   },
   {
     id: "jobs",
@@ -389,6 +389,7 @@ function ShoppingForm({ onCreate, busy }: { onCreate: (pluginId: string, body: R
       name: `${platform === "jd" ? "京东" : "淘宝"} · ${keyword}`,
       keyword,
       mode,
+      autoAddToCart: false,
       maxPrice: Number(maxPrice) || 0,
       remindTime,
     });
@@ -398,15 +399,15 @@ function ShoppingForm({ onCreate, busy }: { onCreate: (pluginId: string, body: R
     <section className="life-card">
       <header>
         <div>
-          <h3>商品降价订阅</h3>
+          <h3>商品网页提醒</h3>
         </div>
-        <span className="life-badge ok">API / 接力</span>
+        <span className="life-badge ok">网页 / 接力</span>
       </header>
       <div className="life-form-grid">
         <Field label="平台">
           <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
-            <option value="jd">京东（京东联盟）</option>
-            <option value="taobao">淘宝（淘宝客）</option>
+            <option value="jd">京东网页</option>
+            <option value="taobao">淘宝网页</option>
           </select>
         </Field>
         <Field label="搜索关键词">
@@ -415,21 +416,21 @@ function ShoppingForm({ onCreate, busy }: { onCreate: (pluginId: string, body: R
         <Field label="模式">
           <select value={mode} onChange={(event) => setMode(event.target.value)}>
             <option value="handoff">接力提醒（免凭据）</option>
-            <option value="api">联盟 API（需凭据）</option>
+            <option value="rush">网页补货提醒（需登录）</option>
           </select>
         </Field>
-        <Field label="预算上限（0=不限）">
+        {mode === "rush" ? <Field label="预算上限（0=不限）">
           <input type="number" min={0} value={maxPrice} onChange={(event) => setMaxPrice(event.target.value)} />
-        </Field>
+        </Field> : (
         <Field label="提醒时间">
           <input value={remindTime} onChange={(event) => setRemindTime(event.target.value)} />
-        </Field>
+        </Field>)}
       </div>
       <div className="life-form-actions">
         <button type="button" className="primary-btn" disabled={busy} onClick={() => void submit()}>
-          创建降价订阅
+          创建商品提醒
         </button>
-        <span className="life-form-note">API 模式需先在「插件」里填 appKey / appSecret。</span>
+        <span className="life-form-note">{mode === "rush" ? "请先在插件中扫码登录。此提醒不会自动加购。" : "每天发送商品搜索链接，请在商城核对价格。"}</span>
       </div>
     </section>
   );

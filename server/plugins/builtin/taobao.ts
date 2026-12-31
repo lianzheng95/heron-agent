@@ -1,15 +1,17 @@
 /**
  * 淘宝/天猫商品搜索、常驻抢购盯加货、本机扫码连接与安全自动加购订阅 (`taobao.ts`).
  *
- * Supports three modes:
+ * Supports two modes:
  * 1. `rush` (Always-On 抢购盯加货 + 自动加购提醒): polls stock & restocks every 30s,
  *    auto-discovers flagship product URL via logged-in browser session when needed,
  *    silently watches while out-of-stock (`无货 / 即将开售`), safely adds in-stock items
  *    to the shopping cart (NEVER submits orders or executes payment), and immediately
  *    notifies the user to pay.
- * 2. `api` (淘宝客 TOP API): optional signed read-only affiliate search & coupon alerts.
- * 3. `handoff` (免凭据每日比价提醒): scheduled daily official search/cart handoff.
+ * 2. `handoff`: scheduled daily official search/cart handoff.
  */
+import {productSample} from "../../bound-observation.js";
+import {blockSearch,searchBlocked} from "./life/search-cooldown.js";
+import { cartCheck } from "../../cart-approval.js";
 import type { Store } from "../../store.js";
 import { assertPublicUrlSyntax } from "../../net.js";
 import type { Source } from "../../types.js";
@@ -18,23 +20,18 @@ import {
   buildSourceItem,
   clampInt,
   isWithinClockWindow,
-  money,
   parseClock,
   parsePrice,
-  searchTaobaoTbk,
   shanghaiDay,
   str,
   taobaoCartUrl,
   taobaoSearchUrl,
   toolFail,
   toolOk,
-  type LifeProduct,
-  type TaobaoCredentials,
 } from "./life/kit.js";
 import {
   assertNotCheckoutOrPaymentUrl,
   buildRushExternalId,
-  evaluateProductCandidate,
   extractProductIdFromUrl,
   getShoppingSessionStatus,
   inspectAndRushAddToCart,
@@ -46,48 +43,11 @@ import {
   type ShoppingRushOptions,
 } from "./life/shopping-rush.js";
 
-function credentialsOf(config: Record<string, unknown>): TaobaoCredentials | undefined {
-  const appKey = str(config.appKey);
-  const appSecret = str(config.appSecret);
-  if (!appKey || !appSecret) return undefined;
-  return {
-    appKey,
-    appSecret,
-    adzoneId: str(config.adzoneId) || undefined,
-    apiBase: str(config.apiBase) || undefined,
-  };
-}
-
-function productsToItems(products: LifeProduct[], source: Source): ReturnType<typeof buildSourceItem>[] {
-  const maxPrice = parsePrice(source.config.maxPrice);
-  const minPrice = parsePrice(source.config.minPrice);
-  return products
-    .filter((product) => {
-      if (product.price === undefined) return false;
-      if (minPrice !== undefined && product.price < minPrice) return false;
-      if (maxPrice !== undefined && maxPrice > 0 && product.price > maxPrice) return false;
-      return true;
-    })
-    .slice(0, 8)
-    .map((product) =>
-      buildSourceItem({
-        externalId: `taobao:${product.id}:${product.price}:${product.coupon ?? 0}`,
-        title: `[淘宝好价] ${product.title} ${money(product.price)}${product.coupon ? `（券 ¥${product.coupon}）` : ""}`,
-        url: product.url,
-        abstract: [
-          `到手价：${money(product.price)}${product.originalPrice ? `（原价 ${money(product.originalPrice)}）` : ""}`,
-          product.coupon ? `优惠券：¥${product.coupon}` : "",
-          product.shop ? `店铺：${product.shop}` : "",
-          product.sales ? `近 30 天销量：${product.sales}` : "",
-          `订阅条件：${str(source.config.keyword)}${maxPrice ? ` · 预算 ≤ ¥${maxPrice}` : ""}`,
-          "",
-          "价格来自淘宝客 API 的券后价估算，可能随优惠券/会员价变化；下单前请以淘宝商品页为准。Heron 不会自动下单或扣款。",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        publishedAt: new Date().toISOString(),
-      }),
-    );
+// Only the host can lend a signed-in browser to a separate store. Never accept
+// profile paths from tool arguments or persist them in plugin settings.
+const searchProfiles = new WeakMap<Store, () => string>();
+export function bindTaobaoSearchProfile(store: Store, resolveProfile: () => string): void {
+  searchProfiles.set(store, resolveProfile);
 }
 
 function keywordsCompatible(sourceKeyword: string, callKeyword: string): boolean {
@@ -174,23 +134,8 @@ export async function fetchTaobaoSource(
   const keyword = str(source.config.keyword);
   if (!keyword) throw new Error("淘宝订阅缺少搜索关键词。");
   const mode = str(source.config.mode) || "handoff";
-  const credentials = credentialsOf(config);
+  if (mode !== "rush" && mode !== "handoff") throw new Error("订阅模式已失效，请重新选择网页监控或每日提醒。");
   const cookieHeader = rushOptions.cookieHeader ?? (str(config.cookieHeader) || undefined);
-
-  if (mode === "api") {
-    if (!credentials) throw new Error("淘宝 API 模式需要先在插件设置里填写 appKey / appSecret。");
-    if (!credentials.adzoneId) throw new Error("淘宝客 API 需要 adzoneId（推广位 ID），请在插件设置里填写。");
-    const products = await searchTaobaoTbk(
-      {
-        keyword,
-        minPrice: parsePrice(source.config.minPrice),
-        maxPrice: parsePrice(source.config.maxPrice),
-        pageSize: clampInt(source.config.pageSize, 10, 1, 50),
-      },
-      credentials,
-    );
-    return productsToItems(products, source);
-  }
 
   if (mode === "rush") {
     const shopName = str(source.config.shopName) || undefined;
@@ -246,22 +191,6 @@ export async function fetchTaobaoSource(
           });
           return [];
         }
-      } else if (credentials?.adzoneId) {
-        try {
-          const fullQuery = [shopName, keyword].filter(Boolean).join(" ");
-          const tbkHits = await searchTaobaoTbk({ keyword: fullQuery, maxPrice, pageSize: 6 }, credentials);
-          const exactTbkHit = tbkHits.find(
-            (p) =>
-              evaluateProductCandidate({ keyword, shopName }, { title: p.title, shopName: p.shop, price: p.price })
-                .exactTargetMatched,
-          );
-          if (exactTbkHit) {
-            productUrl = exactTbkHit.url;
-            itemId = exactTbkHit.id;
-          }
-        } catch {
-          // fall through
-        }
       }
     }
 
@@ -280,6 +209,7 @@ export async function fetchTaobaoSource(
         browserProfileDir: profileDir,
         cookieHeader,
         ...rushOptions,
+        cartCheck:cartCheck(store),
       },
     );
 
@@ -360,14 +290,14 @@ export const taobaoPlugin: PluginManifest = {
   id: "taobao",
   name: "淘宝/天猫商品搜索与常驻抢购盯货",
   description:
-    "支持本机一键扫码连接淘宝/天猫抢购浏览器、免淘宝客密钥搜索旗舰店单品、30 秒高频盯无货加货并在放货瞬间自动加入购物车 + 立即弹窗提醒付款（严禁自动提交订单或扣款）。",
+    "通过本机淘宝/天猫网页登录会话搜索商品、监控补货。可按授权加购并提醒，绝不自动下单或支付。",
   icon: "🧾",
   category: "source",
   version: "1.0.8",
   defaultEnabled: true,
   value: "持续紧盯常年无货/秒空的旗舰店稀缺单品（如悦荔官方旗舰店荔枝冰酒），一旦加货上架立即自动加入购物车并弹窗提醒你本人确认付款。",
   setupHint:
-    "抢购盯加货与搜单品无需申请淘宝客 AppKey/AppSecret！直接点击下方「🔑 扫码登录淘宝/天猫抢购会话」（或在对话中让 Heron 弹出扫码窗口）用手机淘宝/天猫 App 扫一次码即可；淘宝客凭据仅在 API 比价模式下可选填写。",
+    "点击「扫码登录淘宝/天猫抢购会话」，用手机 App 扫码连接本机浏览器。",
   fields: [
     {
       key: "cookieHeader",
@@ -376,15 +306,11 @@ export const taobaoPlugin: PluginManifest = {
       secret: true,
       hint: "仅在无桌面图形界面时手动粘贴浏览器登录 Cookie；常规桌面端直接点击扫码登录即可。",
     },
-    { key: "appKey", label: "淘宝开放平台 AppKey（仅淘宝客 API 比价模式可选，抢购无需填写）", type: "password", secret: true },
-    { key: "appSecret", label: "淘宝开放平台 AppSecret（仅淘宝客 API 比价模式可选，抢购无需填写）", type: "password", secret: true },
-    { key: "adzoneId", label: "淘宝客推广位 ID（adzone_id，可选）", type: "text" },
-    { key: "apiBase", label: "API 网关（可选）", type: "url", placeholder: "https://eco.taobao.com/router/rest" },
   ],
   source: {
     types: ["taobao"],
     label: "淘宝/天猫商品与抢购盯货",
-    description: "支持旗舰店常驻抢购高频盯加货（有货自动加购提醒）、淘宝客 API 预算提醒与每日比价接力。",
+    description: "支持网页补货监控和每日比价提醒。",
     observe: "poll",
     sourceFields: [
       { key: "keyword", label: "目标商品关键词", type: "text", required: true, placeholder: "荔枝冰酒" },
@@ -397,7 +323,6 @@ export const taobaoPlugin: PluginManifest = {
         options: [
           { value: "rush", label: "常驻抢购盯加货（30秒高频巡检 · 放货自动加购并提醒付款）" },
           { value: "handoff", label: "每日比价提醒（免凭据定时提醒）" },
-          { value: "api", label: "淘宝客 API 比价（需开放平台凭据）" },
         ],
       },
       { key: "productUrl", label: "具体商品详情页 URL（可选，扫码登录后也可自动检索绑定）", type: "url" },
@@ -405,9 +330,7 @@ export const taobaoPlugin: PluginManifest = {
       { key: "quantity", label: "抢购/加购数量", type: "number", default: 1, min: 1, max: 20 },
       { key: "pollSeconds", label: "抢购加货巡检间隔（秒）", type: "number", default: 30, min: 15, max: 600 },
       { key: "autoAddToCart", label: "检测到加货时自动加入购物车（绝不自动支付）", type: "boolean", default: true },
-      { key: "minPrice", label: "最低价（元，可选）", type: "number", min: 0, max: 1_000_000 },
       { key: "maxPrice", label: "预算上限（元，0=不限）", type: "number", default: 0, min: 0, max: 1_000_000 },
-      { key: "pageSize", label: "每次检查商品数", type: "number", default: 10, min: 1, max: 50 },
       { key: "remindTime", label: "接力提醒时间（HH:MM）", type: "text", default: "09:00", placeholder: "09:00" },
     ],
     fetch: ({ source, config, store }) => fetchTaobaoSource(source, config, store?.dir, {}, store),
@@ -417,7 +340,7 @@ export const taobaoPlugin: PluginManifest = {
       name: "taobao_browser_login",
       label: "扫码登录淘宝/天猫本机抢购浏览器",
       description:
-        "Check Taobao/Tmall local shopping browser login status (`checkOnly: true`), or pop open a visible desktop Chrome/Edge window pointing to Taobao's official QR login page (`checkOnly: false`) so the user can scan once with their mobile Taobao/Tmall app. Session cookies stay strictly on-device and enable keyless product search, restock monitoring, and auto-add-to-cart.",
+        "Check the local Taobao/Tmall browser session (checkOnly: true) or open the official login page for QR sign-in (checkOnly: false). Session cookies stay on this device.",
       risk: "write",
       parameters: {
         type: "object",
@@ -482,9 +405,10 @@ export const taobaoPlugin: PluginManifest = {
     },
     {
       name: "taobao_search",
+      keywords: "淘宝 天猫 taobao",
       label: "搜索淘宝/天猫旗舰店与商品链接",
       description:
-        "Search Taobao/Tmall products by keyword and optional flagship shopName. Automatically uses the local logged-in shopping browser (NO Taobao TBK appKey/appSecret required!) or TBK API if configured, returning clean detail.tmall.com / item.taobao.com product URLs, item IDs, and prices.",
+        "Search Taobao/Tmall products by keyword and optional shopName using the local logged-in browser. Return product URLs, item IDs and prices.",
       risk: "read",
       parameters: {
         type: "object",
@@ -503,47 +427,42 @@ export const taobaoPlugin: PluginManifest = {
         const shopName = str(args.shopName) || undefined;
         const maxPrice = parsePrice(args.maxPrice);
         const limit = clampInt(args.limit, 6, 1, 15);
-        const credentials = credentialsOf(context.config);
-
-        if (credentials?.adzoneId) {
-          try {
-            const fullQuery = [shopName, keyword].filter(Boolean).join(" ");
-            const products = await searchTaobaoTbk({ keyword: fullQuery, maxPrice, pageSize: limit }, credentials);
-            if (products.length > 0) {
-              return toolOk(
-                products
-                  .map(
-                    (product) =>
-                      `- ${product.title} · ${money(product.price)}${product.coupon ? `（券 ¥${product.coupon}）` : ""}${product.shop ? ` · ${product.shop}` : ""} (ID: ${product.id})\n  ${product.url}`,
-                  )
-                  .join("\n"),
-              );
-            }
-          } catch {
-            // fall through to local browser search
-          }
-        }
-
-        const profileDir = resolveShoppingBrowserProfileDir(context.store?.dir, "taobao");
-        const cookieHeader = str(context.config.cookieHeader) || undefined;
+        const bound = searchProfiles.get(context.store);
+        const profileDir = bound ? bound() : resolveShoppingBrowserProfileDir(context.store?.dir, "taobao");
+        if (bound && !profileDir) return toolFail("淘宝搜索会话已失效，请重新绑定。");
+        const cookieHeader = bound ? undefined : str(context.config.cookieHeader) || undefined;
+        const blocked=searchBlocked(context.store,"taobao");
+        if(blocked)return toolFail(blocked);
         const browserSearch = await searchShoppingProducts(
           { platform: "taobao", keyword, shopName, maxPrice, limit },
-          { browserProfileDir: profileDir, cookieHeader },
+          { browserProfileDir: profileDir, cookieHeader, requireSignedInProfile: !!bound },
         );
+        if (bound && browserSearch.status === "no_browser") {
+          return toolFail("淘宝浏览器搜索异常，请检查 Heron 扫码窗口是否已关闭，浏览器是否可用。");
+        }
 
+        if(!browserSearch.ok){
+          const stop=blockSearch(context.store,"taobao",browserSearch.status);
+          if(stop)return toolFail(stop);
+        }
         if (browserSearch.ok && browserSearch.hits.length > 0) {
+          if(context.onObservation&&!shopName&&maxPrice===undefined){
+            const s=productSample("taobao",keyword,browserSearch.hits,profileDir);
+            if(s)context.onObservation(s);
+          }
+          context.onStructuredRead?.({kind:"taobao",keyword,hits:browserSearch.hits});
           return toolOk(
             `${browserSearch.message}\n` +
               browserSearch.hits
                 .map(
                   (h, idx) =>
-                    `${idx + 1}. ${h.exactTargetMatched ? "[✓ 店铺与型号精准匹配]" : `[⚠️ 差异: ${h.mismatchReason || "需人工核对"}]`} ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""} · ${h.inStockHint === false ? "当前无货" : "在架"} (ID: ${h.id})\n   商品链接：${h.productUrl}`,
+                    `${idx + 1}. ${h.exactTargetMatched ? "[搜索匹配，店名不能证明售后、自营或正品]" : `[待核对: ${h.mismatchReason || "店铺、规格及价格条件"}]`} ${h.title}${h.price !== undefined ? ` · ¥${h.price}` : ""}${h.shopName ? ` · 店铺：${h.shopName}` : ""} · ${h.inStockHint === false ? "页面提示无货" : "仅列表可见，库存未核实"} (ID: ${h.id})\n   商品链接：${h.productUrl}`,
                 )
                 .join("\n"),
           );
         }
 
-        return toolOk(`${browserSearch.message}\n官方搜索直达：${browserSearch.searchUrl}`);
+        return toolFail(`${browserSearch.message}\n网页会话未取得有效商品数据，请核实登录态及查询条件。\n官方搜索直达：${browserSearch.searchUrl}`);
       },
     },
     {
@@ -624,7 +543,7 @@ export const taobaoPlugin: PluginManifest = {
               maxPrice,
               autoAddToCart: true,
             },
-            { browserProfileDir: profileDir, cookieHeader },
+            { browserProfileDir: profileDir, cookieHeader, cartCheck:cartCheck(context.store) },
           );
 
           autoBindTaobaoRushSource(context.store, {
@@ -689,26 +608,14 @@ export const taobaoPlugin: PluginManifest = {
     "- 严禁代客提交订单或执行任何支付扣款操作；抢购履约的最高边界是「自动加入购物车（`taobao_rush_cart`）+ 立即调用 `notify_user` 通知用户本人去购物车确认付款」，完成后必须调用 `finish_task` 交付摘要。\n" +
     "- 若本条事件已注明“已自动加购”，直接清晰汇总商品名称、价格、已加购数量与淘宝购物车链接（https://cart.taobao.com/cart.htm）提醒用户立即付款，并调用 `finish_task` 结束，不要重复点击加购。",
   chatHint:
-    "支持淘宝/天猫旗舰店常驻抢购盯加货（无需淘宝客密钥！先用 `taobao_browser_login` 检查或弹出可见窗口让用户手机扫码登录一次，再用 `taobao_search` 自动搜出单品链接、`taobao_rush_cart` 实时查库存/无货高频蹲守加货/放货自动加购并提醒付款，绝不代客支付）。",
+    "先用 taobao_browser_login 检查淘宝/天猫网页会话或让用户扫码，再用 taobao_search 搜商品。仅按用户授权使用 taobao_rush_cart 检查库存或加购，绝不代客支付。",
   test: async (context) => {
     const cookieHeader = str(context.config.cookieHeader) || undefined;
     const sess = getShoppingSessionStatus(context.store?.dir, "taobao", cookieHeader);
-    const credentials = credentialsOf(context.config);
-    if (credentials?.adzoneId) {
-      try {
-        const products = await searchTaobaoTbk({ keyword: "耳机", pageSize: 3 }, credentials);
-        return {
-          ok: true,
-          message: `淘宝/天猫抢购会话：${sess.connected ? `已登录${sess.accountHint ? ` (${sess.accountHint})` : ""}` : "未扫码"}；淘宝客 API 测试返回 ${products.length} 个商品。`,
-        };
-      } catch (error) {
-        return { ok: false, message: error instanceof Error ? error.message : String(error) };
-      }
-    }
     return {
       ok: true,
       message: sess.connected
-        ? `✓ 本机淘宝/天猫抢购浏览器已连接登录态${sess.accountHint ? `（账号：${sess.accountHint}）` : ""}，免淘宝客密钥搜单品、30 秒盯加货与自动加购已全部就绪。`
+        ? `✓ 本机淘宝/天猫浏览器已连接登录态${sess.accountHint ? `（账号：${sess.accountHint}）` : ""}，可以搜索商品、监控补货。`
         : "抢购插件已启用，但本机淘宝/天猫抢购浏览器尚未扫码登录；请点击上方「🔑 扫码登录淘宝/天猫抢购会话」完成一次手机扫码即可开启全自动盯加货与加购。",
     };
   },

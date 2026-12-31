@@ -1,6 +1,7 @@
 import {
   activityKindLabel,
   listActivities,
+  modelActivityRef,
   summarizeActivitiesByKind,
   type ActivityKind,
 } from "../../activity-journal.js";
@@ -42,7 +43,7 @@ export const corePlugin: PluginManifest = {
       name: "notify_user",
       label: "即时通知",
       description:
-        "Send one short message to the user immediately, without finishing the task. Use it only when something is time-sensitive or needs a decision before you can continue. The final summary still goes through finish_task; do not duplicate the same content twice.",
+        "Queue one short user notification when explicitly requested, urgent or a decision is needed. A queue receipt means pending delivery, not sent. Respect approvals and avoid duplicate notifications. In chat and scheduled jobs this tool queues locally only.",
       risk: "write",
       parameters: {
         type: "object",
@@ -56,9 +57,10 @@ export const corePlugin: PluginManifest = {
     },
     {
       name: "read_file",
+      keywords: "读取 文件 工作区",
       label: "读取本地文件",
       description:
-        "Read a text file from the user's allowed folder (notes, markdown, csv, json). Paths are relative to that folder; anything outside it is refused.",
+        "Read text (including Markdown, CSV or JSON) at a relative workspace path. Use directly when a file name is supplied. Paths outside the workspace are refused.",
       risk: "read",
       parameters: {
         type: "object",
@@ -71,7 +73,7 @@ export const corePlugin: PluginManifest = {
       name: "list_files",
       label: "列出本地文件",
       description:
-        "List files and directories under the active workspace folder to find what exists before reading or writing.",
+        "Discover unknown file names or list a requested workspace directory. For a known file path read it directly, then search the directory only if missing.",
       risk: "read",
       parameters: {
         type: "object",
@@ -81,6 +83,7 @@ export const corePlugin: PluginManifest = {
     },
     {
       name: "write_file",
+      keywords: "保存 写入 文件 工作区",
       label: "写入工作区文件",
       description:
         "Create, overwrite, or append a text/code/markdown/json/csv file inside the active session or task workspace folder. Paths must be relative to the workspace root.",
@@ -153,7 +156,8 @@ export const corePlugin: PluginManifest = {
             hour12: false,
           });
           const summary = entry.summary ? ` — ${entry.summary}` : "";
-          const ref = entry.targetRef ? ` (ref: ${entry.targetRef})` : "";
+          const target = modelActivityRef(entry.targetRef);
+          const ref = target ? ` (ref: ${target})` : "";
           const url = entry.url ? ` [${entry.url}]` : "";
           lines.push(`- [${ts}] [${activityKindLabel(entry.kind)} · ${entry.source}] ${entry.title}${summary}${ref}${url}`);
         }

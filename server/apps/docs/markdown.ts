@@ -549,7 +549,7 @@ export function splitMarkdownTitle(markdown: string): { title?: string; body: st
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line.trim()) continue;
-    const match = /^#\s+(.+?)\s*#*\s*$/.exec(line);
+    const match = /^#\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (!match) return { body: markdown };
     const title = match[1].trim();
     const body = [...lines.slice(0, index), ...lines.slice(index + 1)].join("\n");
@@ -559,7 +559,7 @@ export function splitMarkdownTitle(markdown: string): { title?: string; body: st
 }
 
 const HR_RE = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
-const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET_RE = /^(\s*)[-*+]\s+(.*)$/;
 const TODO_RE = /^(\s*)[-*+]\s+\[( |x|X)?\]\s+(.*)$/;
 const NUMBERED_RE = /^(\s*)(\d{1,3})[.)]\s+(.*)$/;

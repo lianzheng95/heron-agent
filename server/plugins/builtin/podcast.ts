@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
+import {feedAddress,type BoundShow} from "../bindings.js";
+import {lessonLines,showKey} from "../../podcast-brief.js";
 import {
   PluginHttpError,
   asRecord,
@@ -201,7 +203,7 @@ export async function searchPodcasts(
 /** Parse a Podcast RSS 2.0 XML document into normalized episodes. */
 export function parsePodcastRssFeed(
   xml: string,
-  options: { query?: string; limit?: number; fallbackFeedUrl?: string } = {},
+  options: { query?: string; limit?: number; fallbackFeedUrl?: string; latestOnly?:boolean } = {},
 ): { channelTitle: string; channelLink: string; episodes: PodcastEpisode[] } {
   let parsed: unknown;
   try {
@@ -241,7 +243,7 @@ export function parsePodcastRssFeed(
     const audioUrl = safeHttpUrl(enclosure?.["@_url"], "");
     const audioType = str(enclosure?.["@_type"]);
     const rawLink = extractXmlText(item.link).trim();
-    const link = safeHttpUrl(rawLink, audioUrl || channelLink);
+    const link = safeHttpUrl(rawLink, options.latestOnly?"":audioUrl || channelLink);
 
     const rawPubDate = extractXmlText(item.pubDate).trim();
     const pubMs = rawPubDate ? Date.parse(rawPubDate) : Number.NaN;
@@ -262,7 +264,7 @@ export function parsePodcastRssFeed(
     const dedupeId = podcastEpisodeExternalId({ guid, audioUrl, title, publishedAt });
     if (seenKeys.has(dedupeId)) continue;
 
-    if (query) {
+    if (query&&!options.latestOnly) {
       const haystack = `${title}\n${shownotes}\n${channelTitle}\n${author}`.toLowerCase();
       if (!haystack.includes(query)) continue;
     }
@@ -280,15 +282,19 @@ export function parsePodcastRssFeed(
       shownotes,
       publishedAt,
     });
-    if (episodes.length >= limit) break;
+    if (!options.latestOnly&&episodes.length >= limit) break;
   }
 
+  if(options.latestOnly){
+    if(episodes.every(e=>e.publishedAt))episodes.sort((a,b)=>b.publishedAt!.localeCompare(a.publishedAt!));
+    episodes.splice(limit);
+  }
   return { channelTitle, channelLink, episodes };
 }
 
 export async function fetchPodcastEpisodes(
   rawFeedUrl: string,
-  params: { query?: string; limit?: number } = {},
+  params: { query?: string; limit?: number; latestOnly?:boolean } = {},
   options: PodcastFetchOptions = {},
 ): Promise<{ channelTitle: string; channelLink: string; episodes: PodcastEpisode[] }> {
   const feedUrl = parsePodcastFeedUrl(rawFeedUrl);
@@ -298,6 +304,7 @@ export async function fetchPodcastEpisodes(
 
   const { text } = await pluginRequestText(feedUrl, {
     providerLabel: "播客 RSS",
+    maxRedirects:params.latestOnly?0:undefined,
     headers: {
       accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
     },
@@ -312,6 +319,7 @@ export async function fetchPodcastEpisodes(
     query: params.query,
     limit: params.limit,
     fallbackFeedUrl: feedUrl,
+    latestOnly:params.latestOnly,
   });
 }
 
@@ -408,6 +416,53 @@ function formatShowLine(show: PodcastShow): string {
   return [`- ${show.title}${meta ? `（${meta}）` : ""}`, `  RSS: ${show.feedUrl}`].join("\n");
 }
 
+// Keep the first successful window for this parent-created turn only.
+// Concurrent follow-ups share the request. An error must remain retryable.
+type ShowWindow=Awaited<ReturnType<typeof fetchPodcastEpisodes>>;
+const windows=new WeakMap<BoundShow,Promise<ShowWindow>>();
+
+export async function readSubscribedShow(show:BoundShow,args:Record<string,unknown>,options:PodcastFetchOptions={}){
+  if(args.feedUrl!==undefined&&args.feedUrl!==""&&feedAddress(args.feedUrl)!==show.feed)return toolFail("订阅地址超出本轮指定范围。");
+  let pending=windows.get(show);
+  if(!pending){
+    pending=fetchPodcastEpisodes(show.feed,{limit:show.count,latestOnly:true},options).then(result=>{
+      const title=showKey(result.channelTitle);
+      if(title!==show.title&&!(show.allowLabel&&title.startsWith(show.title)&&/^\s*[:：—|]/.test(title.slice(show.title.length))))
+        throw new Error("订阅名称不一致");
+      return result;
+    });
+    windows.set(show,pending);
+  }
+  try{
+    const {episodes,channelTitle}=await pending;
+    const query=str(args.query).toLowerCase();
+    const rows=episodes.filter(e=>!query||(e.title+"\n"+e.shownotes).toLowerCase().includes(query))
+      .slice(0,clampInt(args.limit,show.count,1,show.count));
+    const order=episodes.some(e=>!e.publishedAt)?"部分日期缺失，沿用订阅顺序":"按发布时间倒序";
+    const lines=["播客「"+channelTitle+"」本轮固定 "+episodes.length+" 集（"+order+"），本次返回 "+rows.length+" 集。",
+      "只读取订阅题录与 Shownotes 片段，未收听音频或打开节目页。片段不足时说明信息有限。"];
+    const width=query?700:320;
+    let allTruncated=true;
+    for(const item of rows){
+      const meta=[item.publishedAt?.slice(0,10),item.duration?"时长 "+item.duration:""].filter(Boolean).join(" · ");
+      const notes=item.shownotes.replace(/\s+/g," ").trim();
+      const truncated=notes.length>width;
+      if(!truncated)allTruncated=false;
+      const snippet=truncated?notes.slice(0,width).replace(/[\ud800-\udbff]$/,"")+"…":notes;
+      lines.push("- "+item.title+(meta?" ["+meta+"]":""),
+        "  "+(item.link||"订阅未提供节目页链接"),
+        "  Shownotes "+(snippet||"信息有限"));
+    }
+    // A literal trailing ellipsis may be part of an uncut episode note.
+    const result=!query&&show.lessonLimit&&allTruncated
+      ?lessonLines(lines,show.title,show.count,show.lessonLimit):lines;
+    return toolOk(result.join("\n"));
+  }catch{
+    if(windows.get(show)===pending)windows.delete(show);
+    return toolFail("指定播客订阅读取失败或节目名不符。请核对已配置的来源，勿猜测其他地址。");
+  }
+}
+
 function formatEpisodeLine(episode: PodcastEpisode): string {
   const meta = [
     episode.publishedAt ? episode.publishedAt.slice(0, 10) : "",
@@ -477,6 +532,7 @@ export const podcastPlugin: PluginManifest = {
   tools: [
     {
       name: "podcast_search",
+      keywords: "播客 节目目录 主持人 podcast podcasts 电台",
       label: "搜索播客节目",
       description: "Search Apple Podcasts directory by keyword to discover podcast shows and their RSS feed URLs.",
       risk: "read",
@@ -494,16 +550,18 @@ export const podcastPlugin: PluginManifest = {
         const query = str(args.query);
         if (!query) return toolFail("请提供搜索关键词 query。");
         try {
+          const base=normalizeBaseUrl(context.config.itunesApiBase, DEFAULT_ITUNES_API_BASE);
+          const source=base===DEFAULT_ITUNES_API_BASE?"Apple Podcasts 目录":"已配置播客目录";
           const shows = await searchPodcasts(
             query,
             {
               limit: clampInt(args.limit, 10, 1, 30),
               country: str(args.country) || undefined,
             },
-            { itunesApiBase: normalizeBaseUrl(context.config.itunesApiBase, DEFAULT_ITUNES_API_BASE) },
+            { itunesApiBase: base },
           );
           if (!shows.length) return toolOk(`未找到与「${query}」匹配的播客节目。`);
-          return toolOk(`找到 ${shows.length} 个与「${query}」相关的播客节目：\n${shows.map(formatShowLine).join("\n")}`);
+          return toolOk(`找到 ${shows.length} 个与「${query}」相关的播客节目（来源：${source}，仅元数据）：\n${shows.map(formatShowLine).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -524,6 +582,7 @@ export const podcastPlugin: PluginManifest = {
         additionalProperties: false,
       },
       execute: async (context, args) => {
+        if(context.podcastRequest)return readSubscribedShow(context.podcastRequest,args);
         const feedUrl = str(args.feedUrl) || firstPodcastFeedUrl(context);
         if (!feedUrl) {
           return toolFail("需要提供 feedUrl（播客 RSS 地址），或先添加一个播客订阅来源。");
@@ -533,9 +592,10 @@ export const podcastPlugin: PluginManifest = {
             query: str(args.query) || undefined,
             limit: clampInt(args.limit, 10, 1, 30),
           });
-          if (!episodes.length) return toolOk(`播客「${channelTitle || feedUrl}」暂无符合条件的单集。`);
+          const source = str(args.feedUrl) ? "" : "来源为已配置的订阅。复查同一节目请继续省略 feedUrl，query 只筛选本订阅。\n";
+          if (!episodes.length) return toolOk(source+`播客「${channelTitle || feedUrl}」暂无符合条件的单集。`);
           return toolOk(
-            `播客「${channelTitle || feedUrl}」最近 ${episodes.length} 集：\n${episodes.map(formatEpisodeLine).join("\n")}`,
+            source+`播客「${channelTitle || feedUrl}」最近 ${episodes.length} 集：\n${episodes.map(formatEpisodeLine).join("\n")}`,
           );
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));

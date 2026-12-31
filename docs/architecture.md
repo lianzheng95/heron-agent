@@ -1,5 +1,7 @@
 # Heron — 架构设计
 
+v1.2.0 的设计概览见[架构图](./design/heron-agent-architecture.svg)。[插件与工具发现](./plugins.md)说明 Heron 如何选择工具并按 DSH 执行步骤更新可见范围。[工作台配置](./workbench.md)说明场景、插件选择和任务权限的关系。
+
 > 状态：设计基线（2026-11-25）+ v0.7 实现补充（见 §18）。工具与边界的当前实现见 [`capability-catalog.md`](./capability-catalog.md)；插件清单见 [`sources.md`](./sources.md)。
 > 核心模型：**控制面常驻，任务面由时间唤起；独立 worker + CapabilityBundle；Source 只定义来源与工具；Chat 创建 Monitor；Event Box 关联历史任务；L0 用户画像。**
 > v0.7 起：**能力全部插件化**（每个插件一个来源/通道/工具集/常驻循环，可热插拔）；worker 只拿到自己那条任务所用插件的工具与提示词；L0 画像文件为 `memory/USER.md`；新增「定时询问」与「自进化（training-free RSI）」。
@@ -664,7 +666,7 @@ PluginManifest = {
 ### 18.3 自进化（training-free RSI）
 
 - 常驻插件 `evolution`，默认开启；`onTick` 只做节奏判断并后台启动，避免阻塞控制面 tick。
-- 一轮：`web_search`/`arxiv_search` 调研 → `git stash create` 基线 → 隔离 `worktree + evolution/<id>` 分支上模型实验（repo_read/write/grep、run_tests、propose_change）→ 提交并生成 diff/证据 → 存提案。
+- 一轮：Hugging Face Daily Papers 和 `arxiv_search` 调研 → `git stash create` 基线 → 隔离 `worktree + evolution/<id>` 分支上模型实验（repo_read/write/grep、run_tests、propose_change）→ 提交并生成 diff/证据 → 存提案。
 - **合入是唯一触碰主工作区的路径**：`git apply --check` → `git apply --3way`；冲突列文件、不写坏文件、可解决后重批。批量合入按序、冲突单独报告。
 - 每一次探索都有 `baseCommit/branch/commit` 记录；失败探索删除 worktree 与分支，成功提案保留分支与 diff，便于多提案并存与冲突处理。
 - 配置（间隔/上限/关键词）在插件页；数据在 `data/users/<name>/evolution/`。

@@ -28,6 +28,7 @@ export function createWorkbench(input: {
   name?: string;
   instructions?: string;
   skillIds?: string[];
+  pluginIds?: string[];
   workspaceDir?: string;
 }): Promise<Workbench> {
   return request<{ workbench: Workbench }>("/api/workbench", {
@@ -38,7 +39,7 @@ export function createWorkbench(input: {
 
 export function updateWorkbench(
   id: string,
-  patch: { name?: string; instructions?: string; skillIds?: string[]; pinned?: boolean; workspaceDir?: string },
+  patch: { name?: string; instructions?: string; skillIds?: string[]; pluginIds?: string[]; pinned?: boolean; workspaceDir?: string },
 ): Promise<Workbench> {
   return request<{ workbench: Workbench }>(`/api/workbench/${encodeURIComponent(id)}`, {
     method: "PATCH",

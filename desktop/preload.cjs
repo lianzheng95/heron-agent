@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld(
   "heronDesktop",
   Object.freeze({
     isDesktop: true,
+    skydive: (input) => ipcRenderer.invoke("heron:skydive", input),
     platform: process.platform,
     versions: Object.freeze({
       electron: process.versions.electron,

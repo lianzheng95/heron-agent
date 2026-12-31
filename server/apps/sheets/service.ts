@@ -124,6 +124,7 @@ import {
   type ChartType,
   type CommentAttachment,
   type ComparisonOperator,
+  type ConditionalOperator,
   type ConditionalFormat,
   type ConditionalFormatRule,
   type ConditionalFormatSuggestion,
@@ -5351,7 +5352,10 @@ function compareValidationNumbers(
   }
 }
 
-const OPERATOR_LABELS: Record<ComparisonOperator, string> = {
+const OPERATOR_LABELS: Record<ConditionalOperator, string> = {
+  notEqual: "不等于",
+  lessThanOrEqual: "小于等于",
+  greaterThanOrEqual: "大于等于",
   greaterThan: "大于",
   lessThan: "小于",
   equal: "等于",

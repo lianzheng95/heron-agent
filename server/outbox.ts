@@ -4,7 +4,7 @@ import { nowIso, uid } from "./clock.js";
 import { safePostJson } from "./net.js";
 import { DEFAULT_MONITOR_OUTPUT } from "./store.js";
 import type { Store } from "./store.js";
-import type { OutboxRecord, Task } from "./types.js";
+import type { MonitorOutput, OutboxRecord, Task } from "./types.js";
 import { USER_AGENT } from "./version.js";
 
 function parseEnvMs(raw: string | undefined, fallback: number, min: number): number {
@@ -70,13 +70,13 @@ export interface NotifierOptions {
    * the token cache live in the Feishu service, not in the notifier.
    */
   feishu?: (chatId: string, text: string, options?: { replyTo?: string }) => Promise<void>;
-  /** Generic IM plugin delivery (dingtalk_app, wecom_app, telegram, slack_app, or dynamic plugins). */
+  /** Generic IM plugin delivery (dingtalk_app, wecom_app, or dynamic plugins). */
   pluginChannel?: (channel: string, message: OutboxMessage) => Promise<void>;
   /** Fired whenever a message is delivered (e.g. for SSE & Electron native notification bell). */
   onDelivered?: (message: OutboxMessage) => void;
 }
 
-const PLUGIN_DELIVERY_CHANNELS = new Set(["dingtalk_app", "wecom_app", "telegram", "slack_app"]);
+const PLUGIN_DELIVERY_CHANNELS = new Set(["dingtalk_app", "wecom_app"]);
 
 /**
  * Delivery dispatcher: `local` writes the in-app log, `webhook` POSTs the
@@ -213,6 +213,18 @@ export function notifyNow(
     attempts: 0,
     createdAt: now.toISOString(),
   };
+  return store.db.transaction(() => insertMessage(store, record, "notice"));
+}
+
+function linkTask(store: Store, message: OutboxRecord, kind: "result" | "notice") {
+  if (message.taskId) store.db.run(
+    "INSERT OR IGNORE INTO outbox_task_links (outbox_id,task_id,kind) VALUES (?,?,?)",
+    message.id, message.taskId, kind,
+  );
+  return message;
+}
+
+function insertMessage(store: Store, record: OutboxRecord, kind: "result" | "notice") {
   store.db.run(
     `INSERT INTO outbox (id, task_id, monitor_id, channel, target, reply_to, title, body, status, requires_approval, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -228,8 +240,14 @@ export function notifyNow(
     record.requiresApproval ? 1 : 0,
     record.createdAt,
   );
-  return record;
+  return linkTask(store, record, kind);
 }
+
+export function sameDestination(a:MonitorOutput,b:MonitorOutput){
+  return a.channel===b.channel&&a.webhookUrl===b.webhookUrl&&a.chatId===b.chatId&&a.target===b.target;
+}
+
+type ResultOptions={ now?: Date; windowMs?: number; startedOutput?:MonitorOutput };
 
 /**
  * Record a finished task in the outbox. This is the seam where "the agent
@@ -239,18 +257,26 @@ export function notifyNow(
 export function recordTaskResult(
   store: Store,
   task: Task,
-  options: { now?: Date; windowMs?: number } = {},
+  options: ResultOptions = {},
 ): OutboxRecord | undefined {
   if (task.status !== "done" || !task.summary) return undefined;
+  return store.db.transaction(() => enqueueResult(store, task, options));
+}
+
+function enqueueResult(store: Store, task: Task, options: ResultOptions) {
   const now = options.now ?? new Date();
   const windowMs = options.windowMs ?? AGGREGATE_WINDOW_MS;
   const monitor = task.monitorId ? store.getMonitor(task.monitorId) : undefined;
   const schedule = task.scheduleId ? store.getSchedule(task.scheduleId) : undefined;
-  const output = monitor?.output ?? schedule?.output ?? DEFAULT_MONITOR_OUTPUT;
+  const current = monitor?.output ?? schedule?.output ?? DEFAULT_MONITOR_OUTPUT;
+  // Re-read under the outbox transaction. The new destination applies to
+  // future runs; hold a changed external route for local review only.
+  const changed=options.startedOutput&&current.channel!=="local"&&!sameDestination(options.startedOutput,current);
+  const output:MonitorOutput=changed?{channel:"local",notify:"approval"}:current;
   const title = monitor ? monitor.name : schedule?.name ? schedule.name : "任务结果";
-  const line = `- ${task.title}：${task.summary}`;
+  const line = (changed?"执行期间收件目标有变，本次结果仅留在本地待审。\n":"")+`- ${task.title}：${task.summary}`;
   const windowStart = new Date(now.getTime() - windowMs).toISOString();
-  const requiresApproval = output.notify === "approval";
+  const requiresApproval = output.notify === "approval"||options.startedOutput?.notify==="approval";
   // The same Monitor/Schedule output row carries a URL, chatId, or IM target.
   const target =
     output.channel === "feishu"
@@ -266,6 +292,7 @@ export function recordTaskResult(
     ? store.db.get<OutboxRow>(
         `SELECT * FROM outbox
           WHERE monitor_id = ? AND status = 'draft' AND approved_at IS NULL AND attempts = 0
+            AND EXISTS (SELECT 1 FROM outbox_task_links l WHERE l.outbox_id = outbox.id AND l.kind = 'result')
             AND channel = ? AND IFNULL(target, '') = ?
             AND IFNULL(reply_to, '') = ?
             AND created_at >= ?
@@ -286,7 +313,7 @@ export function recordTaskResult(
       existing.id,
     );
     const updated = store.db.get<OutboxRow>("SELECT * FROM outbox WHERE id = ?", existing.id)!;
-    return outboxFromRow(updated);
+    return linkTask(store, outboxFromRow(updated), "result");
   }
 
   const record: OutboxRecord = {
@@ -303,22 +330,7 @@ export function recordTaskResult(
     attempts: 0,
     createdAt: now.toISOString(),
   };
-  store.db.run(
-    `INSERT INTO outbox (id, task_id, monitor_id, channel, target, reply_to, title, body, status, requires_approval, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    record.id,
-    record.taskId ?? null,
-    record.monitorId ?? null,
-    record.channel,
-    record.target ?? null,
-    record.replyTo ?? null,
-    record.title,
-    record.body,
-    record.status,
-    record.requiresApproval ? 1 : 0,
-    record.createdAt,
-  );
-  return record;
+  return insertMessage(store, record, "result");
 }
 
 /** Approve a parked message: it becomes sendable on the next drain. */
@@ -398,9 +410,13 @@ export async function drainOutbox(
   let failed = 0;
   for (const row of rows) {
     const claim = store.db.run(
-      "UPDATE outbox SET status = 'sending', next_attempt_at = ? WHERE id = ? AND status = 'draft'",
+      // Another result can join a digest while the previous row is in flight.
+      // Leave changed drafts for the next drain, never send the stale body.
+      "UPDATE outbox SET status = 'sending', next_attempt_at = ? WHERE id = ? AND status = 'draft' AND body = ? AND attempts = ?",
       new Date(now.getTime() + STALE_SEND_MS).toISOString(),
       row.id,
+      row.body,
+      row.attempts,
     );
     if (claim.changes !== 1) continue;
     try {

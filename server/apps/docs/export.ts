@@ -447,6 +447,8 @@ export interface ExportSubpageNode {
 /** `docToHtml` / `exportDoc` 的可选导出上下文（当前用于 subpage_list 块）。 */
 export interface DocExportOptions {
   subpages?: ExportSubpageNode[];
+  filename?:string;
+  requestedCopy?:(bytes:Buffer)=>ReturnType<import("../requested-copy.js").SaveRequestedCopy>;
 }
 
 /** 子页面列表块（Batch 9）：按块上的 showDepth / hideEmpty 渲染一层或两层页面。 */
@@ -1695,6 +1697,7 @@ export async function docToDocx(row: Pick<DocRowLike, "title" | "icon" | "update
 
 export interface ExportedFile {
   filename: string;
+  reused?:boolean;
   relativePath: string;
   mime: string;
   format: ExportFormat;
@@ -1739,16 +1742,43 @@ export function writeExportFile(
   store: Pick<Store, "defaultFilesDir">,
   filename: string,
   buffer: Buffer,
+  mode:"unique"|"exact"="unique",
 ): { relativePath: string; absolutePath: string } {
+  if(path.basename(filename)!==filename||/[\\/]/.test(filename))throw Error("导出文件名非法");
   const dir = path.join(store.defaultFilesDir(), EXPORT_DIR);
   fs.mkdirSync(dir, { recursive: true });
-  const absolutePath = path.join(dir, filename);
-  fs.writeFileSync(absolutePath, buffer);
-  pruneExports(dir);
-  return { relativePath: `${EXPORT_DIR}/${filename}`, absolutePath };
+  if(fs.lstatSync(dir).isSymbolicLink())throw Error("导出目录不可为链接");
+  if(mode==="exact"&&fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()).length>=200)
+    throw Error("导出目录已满，请先整理已有文件");
+  const {name,ext}=path.parse(filename);
+  for(let i=1;i<=201;i++){
+    const unique=i===1?filename:name+"-"+i+ext;
+    const absolutePath=path.join(dir,unique);
+    try{fs.writeFileSync(absolutePath,buffer,{flag:"wx"});}
+    catch(err){
+      if((err as NodeJS.ErrnoException).code!=="EEXIST")throw err;
+      if(mode==="exact")throw Error("指定文件名已存在，未覆盖，请核对文件或指定其他名称");
+      continue;
+    }
+    if(mode==="unique")pruneExports(dir);
+    return {relativePath:EXPORT_DIR+"/"+unique,absolutePath};
+  }
+  throw Error("导出目录同名文件过多");
 }
 
-export type ExportResult = { ok: true; file: ExportedFile } | { ok: false; error: string };
+// Only a basename for the bytes the Office tool actually generated.
+// Keep the fixed directory, type, no-overwrite and symlink checks.
+export function exportBasename(value:unknown,format:string){
+  if(value===undefined)return;
+  if(typeof value!=="string"||value.trim()!==value||value.startsWith(".")||Buffer.byteLength(value)>200||
+    !/^(?:docx|xlsx|pptx)$/.test(format)||!value.toLowerCase().endsWith("."+format)||
+    /[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value)||
+    /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*\./i.test(value))
+    throw Error("请提供与导出格式匹配的 Office 文件名，不含路径或特殊字符");
+  return value;
+}
+
+export type ExportResult = { ok: true; file: ExportedFile; saved:boolean } | { ok: false; error: string };
 
 /** 统一导出入口：生成 + 落盘（路由与 Agent 工具共用）。 */
 export async function exportDoc(
@@ -1768,8 +1798,16 @@ export async function exportDoc(
   } catch (error) {
     return { ok: false, error: `生成${format.toUpperCase()}失败：${error instanceof Error ? error.message : String(error)}` };
   }
-  const filename = exportFilename(row.title, format);
-  let relativePath = `${EXPORT_DIR}/${filename}`;
+  let filename:string;
+  try{filename=exportBasename(options.filename,format)??exportFilename(row.title,format);}
+  catch{return {ok:false,error:"自定义文件名仅支持 .docx，须使用合法文件名且不含路径"};}
+  if(options.requestedCopy&&format==="docx"&&options.filename===undefined){
+    try{
+      const copy=options.requestedCopy(buffer);
+      return {ok:true,saved:true,file:{...copy,filename:path.basename(copy.relativePath),mime:EXPORT_MIME[format],format}};
+    }catch{return {ok:false,error:"无法按指定文件名保存，未覆盖旧文件。请检查权限、版本、同名文件及导出目录容量。"};}
+  }
+  let relativePath = "";
   try {
     relativePath = writeExportFile(store, filename, buffer).relativePath;
   } catch {
@@ -1777,6 +1815,7 @@ export async function exportDoc(
   }
   return {
     ok: true,
-    file: { filename, relativePath, mime: EXPORT_MIME[format], format, buffer },
+    saved:!!relativePath,
+    file: { filename:relativePath?path.basename(relativePath):filename, relativePath, mime: EXPORT_MIME[format], format, buffer },
   };
 }

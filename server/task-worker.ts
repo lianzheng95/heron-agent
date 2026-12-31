@@ -1,4 +1,8 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import {boundReader} from "./bound-observation.js";
+import { HARNESS, HeronAgent, type AgentTool } from "./harness.js";
+import {archiveReadProgress} from "./scheduled-observation.js";
+import {sourceFileStage,workbookStage} from "./workbench/workbook-stage.js";
+import {workerOfficeView} from "./workbench/worker-office.js";
 import { getModels, resolveModel, extractAssistantText } from "./pi.js";
 import { getProvider, hasProviderEnv } from "./providers.js";
 import type {
@@ -8,10 +12,12 @@ import type {
   WorkerPayload,
   WorkerResult,
   WorkerToolSpec,
+  ToolResponse,
 } from "./types.js";
 import { SUMMARY_HARD_LIMIT, clampSummary, validateSummary } from "./core.js";
-import { RunBudget, guardTools } from "./budget.js";
+import { RunBudget, guardTools, MODEL_REQUEST_TIMEOUT_MS } from "./budget.js";
 import { trimMessages } from "./checkpoints.js";
+import {monitorFinishTool} from "./monitor-finish.js";
 
 process.on("uncaughtException", (error) => {
   finish({ status: "failed", error: `worker uncaught: ${error.message}` });
@@ -82,6 +88,7 @@ export function buildTraceForPayload(
   },
 ): RunTrace {
   return {
+    harness: HARNESS,
     runId: payload.runId,
     taskId: payload.task.id,
     monitorId: payload.task.monitorId,
@@ -142,26 +149,26 @@ export function buildDeadlineResult(
   maxChars: number,
   budget: Pick<RunBudget, "steps" | "costUsd" | "inputTokens" | "outputTokens">,
 ): WorkerResult {
-  const fallback = clampSummary(streamedText, maxChars);
-  const usage = {
-    steps: budget.steps,
-    costUsd: Number(budget.costUsd.toFixed(6)),
-    inputTokens: budget.inputTokens,
-    outputTokens: budget.outputTokens,
-  };
-  return fallback
-    ? { status: "done", summary: fallback, error: "run deadline reached; partial output used", ...usage }
-    : { status: "failed", error: "run deadline reached before a summary", ...usage };
+  const partial = clampSummary(streamedText, maxChars);
+  return buildFailedResult(partial
+    ? "run deadline reached; partial output retained in trace only"
+    : "run deadline reached before a summary", budget);
 }
 
 function finish(result: WorkerResult): void {
   if (sent) return;
   sent = true;
   const withTrace: WorkerResult = { ...result, trace: result.trace ?? buildTrace(result) };
+  // Do not terminate while a large trace is still in the IPC write queue.
+  if (!process.send || !process.connected) return process.exit(1);
+  const timer = setTimeout(() => process.exit(1), 5_000);
   try {
-    process.send?.(withTrace);
-  } finally {
-    setTimeout(() => process.exit(0), 100);
+    process.send(withTrace, (error) => {
+      clearTimeout(timer);
+      process.exit(error ? 1 : 0);
+    });
+  } catch {
+    process.exit(1);
   }
 }
 
@@ -191,49 +198,47 @@ function tool(
 interface PendingTool {
   resolve(response: GatewayResponse): void;
   reject(error: Error): void;
-  timer: NodeJS.Timeout;
+  budget: RunBudget;
 }
 
-interface GatewayResponse {
-  requestId: string;
-  content: Array<{ type: "text"; text: string }>;
-  isError?: boolean;
-}
+type GatewayResponse=Omit<ToolResponse,"type">;
 
 let toolSequence = 0;
 const pendingTools = new Map<string, PendingTool>();
 
-function requestTool(name: string, args: Record<string, unknown>): Promise<GatewayResponse> {
+function requestTool(budget: RunBudget, name: string, args: Record<string, unknown>): Promise<GatewayResponse> {
   toolSequence += 1;
   const requestId = `req_${process.pid}_${toolSequence}`;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    // The parent's HTTP requests have individual timeouts. Never abandon
+    // the IPC response while the parent is still working on the same tool.
+    if (!process.send || !process.connected) return reject(new Error("工具网关不可用：没有 IPC 通道"));
+    pendingTools.set(requestId, { resolve, reject, budget });
+    const failed = (error: Error | null) => {
+      if (error && pendingTools.delete(requestId)) reject(error);
+    };
+    try {
+      process.send({ type: "tool_request", requestId, name, args }, failed);
+    } catch (error) {
       pendingTools.delete(requestId);
-      reject(new Error("工具网关超时（60s）"));
-    }, 60_000);
-    pendingTools.set(requestId, { resolve, reject, timer });
-    if (!process.send) {
-      clearTimeout(timer);
-      pendingTools.delete(requestId);
-      reject(new Error("工具网关不可用：没有 IPC 通道"));
-      return;
+      reject(error);
     }
-    process.send({ type: "tool_request", requestId, name, args });
   });
 }
 
 function resolveToolResponse(response: GatewayResponse): void {
   const pending = pendingTools.get(response.requestId);
   if (!pending) return;
-  clearTimeout(pending.timer);
+  pending.budget.progress();
   pendingTools.delete(response.requestId);
   pending.resolve(response);
 }
 
-function gatewayTool(spec: WorkerToolSpec): AgentTool<any> {
+function gatewayTool(budget:RunBudget,spec: WorkerToolSpec,refresh?:(response:GatewayResponse,params:Record<string,unknown>)=>void): AgentTool<any> {
   return tool(spec.name, spec.label, spec.description, spec.parameters, async (_id, params: any) => {
     try {
-      const response = await requestTool(spec.name, (params ?? {}) as Record<string, unknown>);
+      const response = await requestTool(budget,spec.name, (params ?? {}) as Record<string, unknown>);
+      refresh?.(response,params??{});
       return {
         content: response.content,
         details: { via: "gateway", plugin: spec.pluginId },
@@ -268,6 +273,111 @@ async function runAgent(
     };
   }
 
+  let finished: WorkerResult | undefined;
+  const archive=payload.archiveObservation&&archiveReadProgress(payload.archiveObservation.unbounded);
+  let streamedText = "";
+
+  const limitLabel = limit && limit > 0 ? `${limit} 字以内` : "按用户要求的篇幅";
+  const finishTool = payload.ledgerFinish?monitorFinishTool(limitLabel,maxChars,r=>{finished=r;}):tool(
+    "finish_task",
+    "Finish task",
+    `Finish this item. Use status='done' with the final text for the user (${limitLabel}), status='cancelled' for an irrelevant item, or status='failed' with the reason when required work remains unfinished.`,
+    {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["done", "cancelled", "failed"] },
+        summary: { type: "string", description: `Final text for the user (${limitLabel}); required for done` },
+        reason: { type: "string", description: "Short reason for a cancelled or failed task" },
+      },
+      required: ["status"],
+      additionalProperties: false,
+    },
+    async (_id, params: any) => {
+      if (params.status === "failed") {
+        const error = String(params.reason ?? "").trim();
+        if (!error) return textResult("任务未完成时请用 reason 说明缺少什么以及原因。", true);
+        finished = { status: "failed", error };
+        return { ...textResult("已记录未完成原因。"), terminate: true };
+      }
+      if (params.status === "cancelled") {
+        finished = { status: "cancelled", reason: normalizeCancelReason(params.reason) };
+        return { ...textResult("已取消该任务。"), terminate: true };
+      }
+      const missing=archive?.missing();
+      if(missing)return textResult(missing,true);
+      const checked = validateSummary(String(params.summary ?? ""), maxChars);
+      if (!checked.ok) return textResult(checked.error, true);
+      finished = { status: "done", summary: checked.summary };
+      return { ...textResult("已完成。"), terminate: true };
+    },
+  );
+
+  // The tool surface is exactly what the control plane resolved for this task:
+  // only enabled plugins, only the task's capability bundle, no other plugin's
+  // tools or prompt instructions.
+  const specs = payload.toolSpecs ?? [];
+  let unlocked=new Set<string>();
+  const office=payload.stageOffice&&workerOfficeView(specs,payload.stageOffice);
+  const stage=office?.stage??(payload.stageSourceFiles?sourceFileStage(name=>unlocked.has(name)):
+    payload.stageWorkbookWrites?workbookStage(specs,name=>unlocked.has(name)):undefined);
+  const capability = specs
+    .filter((spec) => payload.allowedTools.includes(spec.name))
+    .map((spec) => gatewayTool(budget,spec,stage||archive?(response,params)=>{
+      archive?.record(spec.name,params,!response.isError&&response.content.some(c=>c.type==="text"&&c.text.trim()));
+      if(!stage)return;
+      if(office)return office.refresh(response.officeVisible);
+      unlocked=new Set((payload.stageSourceFiles?response.sourceFiles:response.workbookWrites)??[]);
+    }:undefined));
+
+
+  // Program-selected reads use the same gateway, permission checks, worker
+  // receipts and finish_task as model-selected reads. Do not fabricate an
+  // assistant turn for a run with no model calls.
+  if(payload.observationRead&&!payload.resume&&!payload.ledgerFinish){
+    const record=(name:string,args:Record<string,unknown>,result:unknown,isError:boolean,started:number)=>{
+      traceMessages.push({role:"tool",toolCalls:[{id:"local-"+traceMessages.length,name,args:safeJson(args),
+        result:formatToolResultForTrace(result),isError,durationMs:Date.now()-started}]});
+    };
+    let read=payload.observationRead;
+    // A failed read cannot establish availability. The rail adapter has
+    // already handled retries. No model can recover the missing ticket data.
+    const readFailure=async(detail:string)=>{
+      const source=read.name==="rail_train_search"?"12306 余票":read.name;
+      const args={status:"failed",reason:"本次 "+source+" 未能核实，保留上次成功基线，等待下一次调度。"+detail.slice(0,240)};
+      const start=Date.now();
+      const result=await finishTool.execute("local-failure",args);
+      record("finish_task",args,result,!!result.isError,start);
+      return {budget,result:finished??{status:"failed" as const,error:args.reason}};
+    };
+    while(!budget.exhausted&&payload.allowedTools.includes(read.name)&&specs.some(s=>s.name===read.name)){
+      const started=Date.now();
+      budget.addStep();
+      let reply:GatewayResponse;
+      try{reply=await requestTool(budget,read.name,read.args);}
+      catch(error){
+        record(read.name,read.args,textResult(error instanceof Error?error.message:"网关错误",true),true,started);
+        if(read.name==="rail_train_search"||boundReader(read.name))return readFailure("工具网关未返回有效回执。");
+        break;
+      }
+      record(read.name,read.args,reply,!!reply.isError,started);
+      archive?.record(read.name,read.args,!reply.isError&&reply.content.some(c=>!!c.text.trim()));
+      const step=reply.observationStep;
+      if((read.name==="rail_train_search"||boundReader(read.name))&&(reply.isError||!step))
+        return readFailure(reply.isError?reply.content[0]?.text??"查询失败。":"目标、字段或前后范围无法可靠对齐。");
+      if(reply.isError||!step)break;
+      if("next" in step){read=step.next;continue;}
+      const args={status:"done",summary:step.summary};
+      const start=Date.now();
+      const result=await finishTool.execute("local-finish",args);
+      record("finish_task",args,result,!!result.isError,start);
+      if(finished)return {budget,result:finished};
+      break;
+    }
+    // No trusted comparison was available. Leave a trace of the fallback
+    // and let the normal agent and independent reviewer handle the request.
+    traceMessages.push({role:"system",text:"自动比对证据不足，转入模型核对。"});
+  }
+
   const provider = getProvider(payload.provider, payload.customProviders, payload.ollamaBaseUrl);
   if (!hasProviderEnv(provider.id, payload.customProviders)) {
     return {
@@ -283,45 +393,6 @@ async function runAgent(
     ensureModelId: payload.model,
   });
   const model = resolveModel(models, provider.id, payload.model, payload.customProviders, payload.ollamaBaseUrl);
-  let finished: WorkerResult | undefined;
-  let streamedText = "";
-  let assistantError = "";
-
-  const limitLabel = limit && limit > 0 ? `${limit} 字以内` : "按用户要求的篇幅";
-  const finishTool = tool(
-    "finish_task",
-    "Finish task",
-    `Finish this item. Use status='done' with the final text for the user (${limitLabel}), or status='cancelled' with a short reason if the item does not match the user's request.`,
-    {
-      type: "object",
-      properties: {
-        status: { type: "string", enum: ["done", "cancelled"] },
-        summary: { type: "string", description: `Final text for the user (${limitLabel}); required for done` },
-        reason: { type: "string", description: "Short cancellation reason; required for cancelled" },
-      },
-      required: ["status"],
-      additionalProperties: false,
-    },
-    async (_id, params: any) => {
-      if (params.status === "cancelled") {
-        finished = { status: "cancelled", reason: normalizeCancelReason(params.reason) };
-        return { ...textResult("已取消该任务。"), terminate: true };
-      }
-      const checked = validateSummary(String(params.summary ?? ""), maxChars);
-      if (!checked.ok) return textResult(checked.error, true);
-      finished = { status: "done", summary: checked.summary };
-      return { ...textResult("已完成。"), terminate: true };
-    },
-  );
-
-  // The tool surface is exactly what the control plane resolved for this task:
-  // only enabled plugins, only the task's capability bundle, no other plugin's
-  // tools or prompt instructions.
-  const specs = payload.toolSpecs ?? [];
-  const capability = specs
-    .filter((spec) => payload.allowedTools.includes(spec.name))
-    .map((spec) => gatewayTool(spec));
-
   /**
    * Budget enforcement lives at the tool boundary: once the run is over
    * budget, every tool except finish_task refuses to run, which forces the
@@ -330,7 +401,18 @@ async function runAgent(
   const budgeted = guardTools([finishTool, ...capability], budget) as AgentTool<any>[];
 
   const resumeMessages = payload.resume ? sanitizeResumeMessages(payload.resume.messages) : [];
-  const agent = new Agent({
+  let lastNotice = -Infinity;
+  const agent = new HeronAgent({
+    requestTimeoutMs: MODEL_REQUEST_TIMEOUT_MS,
+    onModelProgress: () => {
+      if (!budget.limits.idleTimeout) return;
+      budget.progress();
+      const now = Date.now();
+      if (now - lastNotice < 1000 || !process.connected) return;
+      lastNotice = now;
+      process.send?.({ type: "model_progress" }, () => {});
+    },
+    toolStage:stage,
     initialState: {
       systemPrompt: payload.systemPrompt,
       model,
@@ -339,26 +421,36 @@ async function runAgent(
       ...(resumeMessages.length ? { messages: resumeMessages as any[] } : {}),
     },
     streamFn: models.streamSimple.bind(models),
+    requireFinishTask: true,
   });
   let lastTool: string | undefined;
   let lastToolAt: string | undefined;
   const cumulativeSteps = () => resumedSteps + Math.max(0, budget.steps - budgetStepOffset);
 
-  // Hard wall-clock deadline: the parent kills the process a little later, so
-  // this is the worker's chance to write a partial result instead of dying
-  // silently.
-  const deadline = setTimeout(() => {
+  // Report a failure with the partial trace before the parent kills the worker.
+  let deadline:NodeJS.Timeout;
+  const checkIdle=()=>{
     if (finished) return;
+    const left=budget.remainingMs();
+    if(left>0){
+      deadline=setTimeout(checkIdle,left);
+      deadline.unref?.();
+      return;
+    }
     traceUsage.costUsd = Number(budget.costUsd.toFixed(6));
+    agent.abort();
     finish(buildDeadlineResult(streamedText, maxChars, budget));
-  }, payload.budget.maxRuntimeMs);
+  };
+  deadline=setTimeout(checkIdle,Math.max(1,budget.remainingMs()));
   deadline.unref?.();
 
   agent.subscribe((event: any) => {
-    if (event.type === "message_end" && event.message?.role === "assistant") {
-      if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
-        assistantError = String(event.message.errorMessage ?? event.message.stopReason ?? "model call failed");
-      }
+    if(event.type==="model_tools"){
+      traceMessages.push({role:"transport",text:JSON.stringify({step:event.step,tools:event.tools.map((t:AgentTool)=>t.name)})});
+    }else if(event.type==="model_retry"){
+      traceMessages.push({role:"transport",text:JSON.stringify({status:event.status,step:event.step,attempt:event.attempt,waitMs:event.waitMs})});
+    } else if (event.type === "message_end" && event.message?.role === "assistant") {
+      if(event.message.stopReason!=="error"&&event.message.stopReason!=="aborted")budget.progress();
       const usage = event.message.usage;
       if (usage) {
         budget.addUsage({
@@ -378,6 +470,7 @@ async function runAgent(
         .join("");
       traceMessages.push({
         role: "assistant",
+        stopReason: event.message.stopReason,
         text: text || undefined,
         thinking: thinking || undefined,
         usage: usage ? { inputTokens: Number(usage.input ?? 0), outputTokens: Number(usage.output ?? 0) } : undefined,
@@ -385,7 +478,7 @@ async function runAgent(
     } else if (event.type === "tool_execution_start") {
       traceMessages.push({
         role: "tool",
-        toolCalls: [{ name: String(event.toolName), args: safeJson(event.args) }],
+        toolCalls: [{ id: String(event.toolCallId), name: String(event.toolName), args: safeJson(event.args) }],
       });
     } else if (event.type === "turn_end") {
       // A turn is complete (assistant message + all its tool results): the
@@ -399,12 +492,17 @@ async function runAgent(
         partialText: streamedText ? streamedText.slice(0, 4_000) : undefined,
       });
     } else if (event.type === "tool_execution_end") {
+      if(!event.isError)budget.progress();
       lastTool = String(event.toolName ?? "") || lastTool;
       lastToolAt = new Date().toISOString();
-      const last = [...traceMessages].reverse().find((message) => message.toolCalls?.some((call) => call.result === undefined));
-      const call = last?.toolCalls?.find((item) => item.result === undefined);
+      const last = [...traceMessages].reverse().find((message) => message.toolCalls?.some((call) => call.id === event.toolCallId));
+      const call = last?.toolCalls?.find((item) => item.id === event.toolCallId);
       if (call) {
-        call.result = formatToolResultForTrace(event.result);
+        // Keep up to 16k characters plus four server-generated file headers.
+        const grouped=call.name==="read_file"&&payload.toolSpecs?.some(s=>s.name==="read_file"&&
+          typeof s.parameters.properties==="object"&&s.parameters.properties!==null&&"group" in s.parameters.properties)&&
+          /^\s*\{\s*"group"\s*:\s*"(?:inputs|previous)"\s*\}\s*$/.test(call.args??"");
+        call.result = formatToolResultForTrace(event.result,grouped?17_000:4_000);
         call.isError = Boolean(event.isError);
         call.durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined;
       }
@@ -418,22 +516,10 @@ async function runAgent(
   }
 
   if (finished) return { budget, result: finished };
-  if (assistantError) return { budget, result: { status: "failed", error: `模型调用失败：${assistantError}` } };
-  const fallback = clampSummary(streamedText, maxChars);
-  if (fallback) {
-    return {
-      budget,
-      result: {
-        status: "done",
-        summary: fallback,
-        error: "模型没有调用 finish_task；已使用最终文本作为摘要。",
-      },
-    };
-  }
-  return { budget, result: { status: "failed", error: "模型没有产生摘要或调用 finish_task。" } };
+  return { budget, result: { status: "failed", error: "未调用 finish_task，任务未完成。" } };
 }
 
-/** Format a Pi tool result (`{ content: [{ type: "text", text }] }`) for trace files. */
+/** Format a Heron tool result (`{ content: [{ type: "text", text }] }`) for trace files. */
 export function formatToolResultForTrace(result: unknown, maxChars = 4_000): string {
   if (result === undefined || result === null) return "";
   if (typeof result === "string") return result.slice(0, maxChars);
@@ -465,8 +551,18 @@ function safeJson(value: unknown): string | undefined {
   }
 }
 
+process.on("disconnect", () => {
+  for (const pending of pendingTools.values()) pending.reject(new Error("工具网关连接已断开"));
+  pendingTools.clear();
+  if (currentPayload) process.exit(1);
+});
+
 process.on("message", async (message: unknown) => {
   const typed = message as { type?: string } & GatewayResponse;
+  if (typed?.type === "tool_progress") {
+    pendingTools.get(typed.requestId)?.budget.progress();
+    return;
+  }
   if (typed?.type === "tool_response") {
     resolveToolResponse(typed);
     return;

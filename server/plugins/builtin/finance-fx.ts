@@ -4,6 +4,7 @@ import { fetchWithSafeRedirects } from "../http-kit.js";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext, ToolExecutionResult } from "../types.js";
 import { USER_AGENT } from "../../version.js";
+import {decimalProduct} from "../quote-numbers.js";
 
 export const DEFAULT_FX_API_BASE = "https://api.frankfurter.dev/v1";
 export const DEFAULT_CRYPTO_API_BASE = "https://api.coingecko.com/api/v3";
@@ -86,7 +87,8 @@ function str(value: unknown): string {
 }
 
 function finiteNum(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === "" || typeof value === "boolean") return undefined;
+  if (typeof value !== "number" && (typeof value !== "string" ||
+      !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))) return undefined;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
@@ -297,8 +299,8 @@ export async function fetchFxRates(
     throw new FinanceFxApiError("无效的基础货币代码：请使用 3 位 ISO 货币码（如 USD、CNY、EUR）。");
   }
 
-  const amount = finiteNum(params.amount) ?? 1;
-  if (amount <= 0 || amount > 1e12) {
+  const amount = params.amount===undefined ? 1 : finiteNum(params.amount);
+  if (amount===undefined || amount <= 0 || amount > 1e12) {
     throw new FinanceFxApiError("换算金额必须为大于 0 的有限数值。");
   }
 
@@ -308,6 +310,11 @@ export async function fetchFxRates(
   }
 
   const symbols = parseCurrencyList(params.symbols, base);
+  const requested=Array.isArray(params.symbols)?params.symbols:str(params.symbols).split(/[,，、;\s]+/).filter(Boolean);
+  const invalid=requested.map(normalizeCurrencyCode).some(code=>!code||code!==base&&!symbols.includes(code));
+  if(params.symbols!==undefined && (!symbols.length||invalid)){
+    throw new FinanceFxApiError("请指定有效且与基础货币不同的目标货币，最多 15 种。");
+  }
   const qs = new URLSearchParams({ base });
   if (symbols.length) qs.set("symbols", symbols.join(","));
 
@@ -329,11 +336,18 @@ export async function fetchFxRates(
     throw new FinanceFxApiError("Frankfurter 返回的汇率数据结构不完整。");
   }
 
+  if(normalizeCurrencyCode(obj.base)!==base || (obj.amount!==undefined&&finiteNum(obj.amount)!==1)){
+    throw new FinanceFxApiError("返回的基础货币或单位金额与请求不符，无法确认换算基准。");
+  }
+  const referenceDate=str(obj.date);
+  if(!isValidIsoDate(referenceDate)){
+    throw new FinanceFxApiError("汇率响应没有有效的参考日期，无法确定报价时间。");
+  }
   const rates: Record<string, number> = {};
   for (const [k, v] of Object.entries(ratesObj)) {
     const code = normalizeCurrencyCode(k);
     const num = finiteNum(v);
-    if (code && num !== undefined && num > 0) {
+    if (code && code!==base && (!symbols.length||symbols.includes(code)) && num !== undefined && num > 0) {
       rates[code] = num;
     }
   }
@@ -342,8 +356,8 @@ export async function fetchFxRates(
   }
 
   return {
-    base: normalizeCurrencyCode(obj.base) ?? base,
-    date: str(obj.date) || dateRaw || localDayString(options.now ?? new Date()),
+    base,
+    date: referenceDate,
     amount,
     rates,
   };
@@ -401,7 +415,8 @@ export async function fetchCryptoQuotes(
       vsCurrency: vs,
       price,
       change24hPct,
-      updatedAt: updatedSec && updatedSec > 0 ? new Date(updatedSec * 1000).toISOString() : undefined,
+      updatedAt: updatedSec && updatedSec > 0 && Number.isSafeInteger(updatedSec) && updatedSec < 253402300800
+        ? new Date(updatedSec * 1000).toISOString() : undefined,
     });
   }
   return quotes;
@@ -688,6 +703,7 @@ export const financeFxPlugin: PluginManifest = {
   tools: [
     {
       name: "fx_rates",
+      keywords: "汇率 换汇 币种 换算 折合 折成 人民币 美元 日元 欧元 英镑 澳元 外币 外汇 USD CNY EUR JPY GBP AUD NZD",
       label: "查汇率与换算",
       description: "Fetch live or historical fiat exchange rates (Frankfurter/ECB) and optionally convert an amount.",
       risk: "read",
@@ -704,17 +720,24 @@ export const financeFxPlugin: PluginManifest = {
       execute: async (context, args) => {
         const base = str(args.base) || str(context.config.defaultBase) || "USD";
         const symbols = str(args.symbols) || str(context.config.defaultQuotes) || "CNY,EUR,JPY,HKD";
-        const amount = finiteNum(args.amount) ?? 1;
+        const amount = args.amount===undefined ? 1 : finiteNum(args.amount);
+        if(amount===undefined)return toolFail("请提供有效换算金额。");
+        if(["base","symbols","date"].some(k=>args[k]!==undefined&&!str(args[k])))return toolFail("请检查货币代码或日期。");
         try {
           const snap = await fetchFxRates(
             { base, symbols, amount, date: str(args.date) || undefined },
             { fxApiBase: str(context.config.fxApiBase) || undefined },
           );
+          if(snap.date&&amount===1&&Object.keys(snap.rates).length===1&&snap.rates[symbols]>0)
+            context.onObservation?.({kind:"rate",scope:snap.base+"/"+symbols,items:[{key:symbols,value:snap.rates[symbols],stamp:snap.date}]});
           const lines = Object.entries(snap.rates).map(([code, rate]) => {
-            const converted = amount * rate;
-            return `- ${formatNumber(amount)} ${snap.base} = ${formatNumber(converted)} ${code}（汇率 ${formatNumber(rate)}）`;
+            return `- ${amount} ${snap.base} = ${decimalProduct(amount,rate)} ${code}（汇率 ${rate}）`;
           });
-          return toolOk(`法币汇率（欧洲央行参考日期 ${snap.date}）：\n${lines.join("\n")}`);
+          const missing=parseCurrencyList(symbols,snap.base).filter(s=>!(s in snap.rates));
+          if(missing.length)lines.push("未返回报价 "+missing.join("、"));
+          const label=str(context.config.fxApiBase)&&normalizeBase(context.config.fxApiBase,"")!==DEFAULT_FX_API_BASE
+            ?"自定义汇率接口":"Frankfurter";
+          return toolOk(`法币汇率（${label}，参考日期 ${snap.date}）\n${lines.join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }
@@ -745,14 +768,21 @@ export const financeFxPlugin: PluginManifest = {
             },
           );
           if (!quotes.length) return toolOk(`未查到「${str(args.coins)}」的有效行情，请确认币种代码或 CoinGecko ID。`);
+          if(quotes.length===1&&quotes[0].price>0)context.onObservation?.({kind:"price",scope:quotes[0].id+"/"+quotes[0].vsCurrency,
+            items:[{key:quotes[0].symbol,value:quotes[0].price,stamp:quotes[0].updatedAt}]});
           const lines = quotes.map((q) => {
             const chg =
               q.change24hPct !== undefined
-                ? ` · 24h ${q.change24hPct >= 0 ? "+" : ""}${q.change24hPct.toFixed(2)}%`
-                : "";
-            return `- ${q.symbol} (${q.id}): ${formatNumber(q.price)} ${q.vsCurrency}${chg}`;
+                ? ` · 24h ${q.change24hPct >= 0 ? "+" : ""}${q.change24hPct}%`
+                : " · 24h 涨跌未提供";
+            const stamp=q.updatedAt?"更新时间 "+q.updatedAt:"更新时间未提供";
+            return `- ${q.symbol} (${q.id}): ${q.price} ${q.vsCurrency}${chg} · ${stamp}`;
           });
-          return toolOk(`加密资产实时行情（计价 ${vsCurrency.toUpperCase()}）：\n${lines.join("\n")}`);
+          const missing=parseCryptoList(args.coins).filter(a=>!quotes.some(q=>q.id===a.id));
+          if(missing.length)lines.push("未返回报价 "+missing.map(a=>a.id).join("、"));
+          const label=str(context.config.cryptoApiBase)&&normalizeBase(context.config.cryptoApiBase,"")!==DEFAULT_CRYPTO_API_BASE
+            ?"自定义行情接口":"CoinGecko";
+          return toolOk(`加密资产行情（${label}，计价 ${vsCurrency.toUpperCase()}）\n${lines.join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }

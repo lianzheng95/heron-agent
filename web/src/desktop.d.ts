@@ -39,6 +39,7 @@ declare global {
     /** Injected by desktop/preload.cjs when the UI runs inside the desktop app. */
     heronDesktop?: {
       isDesktop: boolean;
+      skydive?: (input: Record<string,unknown>) => Promise<import("./SkydivePanel").SkyView | undefined>;
       platform: string;
       versions: { electron: string; node: string; chrome: string };
       saveDownload?: (filename: string, data: ArrayBuffer) => Promise<string>;

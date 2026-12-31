@@ -90,6 +90,8 @@ export interface AshareQuote {
   orderBookImbalancePct?: number; // 5档委比 [-100, +100]
   intradayVwap?: number;
   timestamp: string;
+  /** Only supplied when the provider, not the local clock, supplied the time. */
+  sourceTimestamp?:string;
   provider: "tencent" | "eastmoney";
 }
 
@@ -170,6 +172,8 @@ export interface AshareQuantReport {
 }
 
 export interface AshareHttpOptions {
+  tencentOnly?:boolean;
+  eastmoneyOnly?:boolean;
   fetchImpl?: typeof fetch;
   skipPublicUrlCheck?: boolean;
   timeoutMs?: number;
@@ -547,6 +551,7 @@ export function parseTencentQuotePayload(raw: string): AshareQuote[] {
       orderBookImbalancePct,
       intradayVwap,
       timestamp: formattedTs,
+      ...(/^\d{14}$/.test(rawTs)&&Number.isFinite(Date.parse(formattedTs.replace(" ","T")+"+08:00"))?{sourceTimestamp:formattedTs}:{}),
       provider: "tencent",
     });
   }
@@ -564,7 +569,7 @@ async function fetchEastmoneyQuotesFallback(
   });
   const url =
     `${DEFAULT_EASTMONEY_QUOTE_URL}?fltt=2&invt=2` +
-    `&fields=f2,f3,f4,f5,f6,f8,f9,f12,f14,f15,f16,f17,f18,f20,f21,f23` +
+    `&fields=f2,f3,f4,f5,f6,f8,f9,f12,f13,f14,f15,f16,f17,f18,f20,f21,f23,f124` +
     `&secids=${encodeURIComponent(secids.join(","))}`;
   const payload = await pluginRequestJson<{
     data?: { diff?: Array<Record<string, unknown>> };
@@ -579,7 +584,12 @@ async function fetchEastmoneyQuotesFallback(
   const out: AshareQuote[] = [];
   for (const row of rows) {
     const code = str(row.f12);
-    const symbol = byCode.get(code) ?? normalizeAshareCode(code);
+    const symbol = byCode.get(code);
+    if(!symbol||row.f13!=null&&Number(row.f13)!==(symbol.startsWith("sh")?1:0))continue;
+    const seconds=finiteNum(row.f124);
+    const observed=seconds&&Number.isInteger(seconds)&&seconds>946684800&&seconds<4102444800?new Date(seconds*1000):undefined;
+    if (options.eastmoneyOnly && [row.f2,row.f3,row.f4,row.f6,row.f15,row.f16,row.f17,row.f18].some(v=>finiteNum(v)===undefined))
+      throw Error("东方财富行情字段缺失，无法核实本次快照。");
     const price = finiteNum(row.f2);
     if (!symbol || !price || price <= 0) continue;
     const prevClose = finiteNum(row.f18) ?? price;
@@ -609,7 +619,8 @@ async function fetchEastmoneyQuotesFallback(
       pb: finiteNum(row.f23),
       totalMarketCapYi: totalCap ? roundPrice(totalCap / 1e8, 2) : undefined,
       circMarketCapYi: circCap ? roundPrice(circCap / 1e8, 2) : undefined,
-      timestamp: new Date().toISOString(),
+      timestamp: (observed??new Date()).toISOString(),
+      sourceTimestamp:observed?new Date(observed.getTime()+28800000).toISOString().slice(0,19).replace("T"," "):undefined,
       provider: "eastmoney",
     });
   }
@@ -623,6 +634,12 @@ export async function fetchAshareQuotes(
 ): Promise<AshareQuote[]> {
   const unique = [...new Set(symbols.map((s) => s.trim().toLowerCase()).filter(Boolean))];
   if (!unique.length) return [];
+  if(options.eastmoneyOnly){
+    if(options.tencentOnly)throw Error("指定的行情来源冲突。");
+    const found=await fetchEastmoneyQuotesFallback(unique,options);
+    if(found.length!==unique.length||!unique.every(s=>found.some(q=>q.symbol===s)))throw Error("东方财富未返回全部指定代码。");
+    return found;
+  }
   let primaryErr: unknown;
   try {
     const url = `${DEFAULT_TENCENT_QUOTE_URL}${unique.join(",")}`;
@@ -632,6 +649,7 @@ export async function fetchAshareQuotes(
   } catch (err) {
     primaryErr = err;
   }
+  if(options.tencentOnly)throw new Error("腾讯行情未返回有效数据，按本次要求不切换其他数据源。");
   try {
     const fallback = await fetchEastmoneyQuotesFallback(unique, options);
     if (fallback.length > 0) return fallback;
@@ -649,13 +667,13 @@ export async function fetchAshareQuotes(
 /** Fetch forward-adjusted (`qfq`) daily K-lines or 60m intraday K-lines with Tencent -> Sina failover. */
 export async function fetchAshareKlines(
   symbol: string,
-  options: AshareHttpOptions & { count?: number; period?: "day" | "60m" } = {},
+  options: AshareHttpOptions & { count?: number; period?: "day" | "60m"; sinaOnly?:boolean } = {},
 ): Promise<AshareKlineBar[]> {
   const sym = symbol.trim().toLowerCase();
   const count = clamp(options.count ?? 80, 25, 200);
   const period = options.period ?? "day";
 
-  if (period === "day") {
+  if (period === "day"&&!options.sinaOnly) {
     try {
       const url = `${DEFAULT_TENCENT_KLINE_URL}?param=${encodeURIComponent(`${sym},day,,,${count},qfq`)}`;
       const payload = await pluginRequestJson<{
@@ -708,6 +726,9 @@ export async function fetchAshareKlines(
     const high = Number(row.high);
     const low = Number(row.low);
     const close = Number(row.close);
+    if(options.sinaOnly&&(!date||![open,close,high,low].every(v=>Number.isFinite(v)&&v>0)||
+        high<Math.max(open,close)||low>Math.min(open,close)||!Number.isSafeInteger(finiteNum(row.volume))||Number(row.volume)<0))
+      throw Error("新浪 K 线数据不完整。");
     const volShares = Number(row.volume) || 0;
     if (date && Number.isFinite(close) && close > 0) {
       bars.push({
@@ -716,7 +737,7 @@ export async function fetchAshareKlines(
         high,
         low,
         close,
-        volumeLots: Math.round(volShares / 100),
+        volumeLots: options.sinaOnly?volShares/100:Math.round(volShares / 100),
       });
     }
   }
@@ -1413,6 +1434,42 @@ function toolFail(text: string): ToolExecutionResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
+// Standalone measurements use the provider's closing labels in Shanghai time.
+// Do not fill absent prices or volume from another series or the local clock.
+export function completedSinaBars(rows: AshareKlineBar[], period: "day"|"60m", count: number, now=Date.now()) {
+  const closed = new Map<string, AshareKlineBar>();
+  for(const bar of rows){
+    const date = bar.date;
+    const stamp = period==="day" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date+" 15:00:00" :
+      period==="60m" && /^\d{4}-\d{2}-\d{2} (10:30|11:30|14:00|15:00):00$/.test(date) ? date : "";
+    const time=Date.parse(stamp.replace(" ","T")+"+08:00");
+    if(!stamp || !Number.isFinite(time)||new Date(time+28800000).toISOString().slice(0,10)!==date.slice(0,10))
+      throw Error("新浪 K 线时间格式异常，无法确认收盘。");
+    if(time>now)continue;
+    if(closed.has(date)&&JSON.stringify(closed.get(date))!==JSON.stringify(bar))throw Error("新浪同一时点有冲突数据。");
+    closed.set(date,bar);
+  }
+  const bars=[...closed.values()].sort((a,b)=>a.date.localeCompare(b.date)).slice(-count);
+  if(bars.length<count)throw Error("新浪返回的已收盘 K 线样本不足。");
+  return bars;
+}
+
+async function sinaQuote(symbol:string, args:Record<string,unknown>){
+  const period=args.period??"day";
+  if(period!=="day"&&period!=="60m")throw Error("仅支持 day 或 60m。");
+  const count=clamp(Math.trunc(finiteNum(args.count)??10),1,100);
+  const bars=completedSinaBars(await fetchAshareKlines(symbol,{period,count:count+1,sinaOnly:true}),period,count);
+  const mean=(xs:number[])=>Number((xs.reduce((a,b)=>a+b,0)/xs.length).toFixed(4));
+  const first=bars[0]!,last=bars[bars.length-1]!;
+  return toolOk([
+    `新浪财经 ${symbol} · ${period} · 北京时间 · 仅已收盘，按源端原值。价格单位元，成交量单位股。`,
+    "日期或收盘时点 | 开 | 高 | 低 | 收 | 成交量",
+    ...bars.map(b=>[b.date,b.open,b.high,b.low,b.close,Math.round(b.volumeLots*100)].join(" | ")),
+    `收盘均值 ${mean(bars.map(b=>b.close))}，区间最高 ${Math.max(...bars.map(b=>b.high))}，最低 ${Math.min(...bars.map(b=>b.low))}，末收与首收差 ${roundPrice(last.close-first.close,4)} 元。`,
+    ...(count===10?[`前五根平均成交量 ${mean(bars.slice(0,5).map(b=>b.volumeLots*100))} 股，后五根 ${mean(bars.slice(5).map(b=>b.volumeLots*100))} 股。`]:[]),
+  ].join("\n"));
+}
+
 async function testAshareConnection(_context: PluginToolContext): Promise<{ ok: boolean; message: string }> {
   try {
     const quotes = await fetchAshareQuotes([ASHARE_BENCHMARK_SYMBOL, "sh600519"]);
@@ -1444,6 +1501,8 @@ export const asharePlugin: PluginManifest = {
     "7×24 常驻紧盯 A股自选股或沪深核心标的池，实时计算技术共振买点、建议买入价区间、止盈卖出价、止损价与持仓比例并第一时间提醒你。",
   setupHint: "免 API Key 开箱即用（腾讯财经 + 东方财富 / 新浪财经双源自动容灾）；严格只读分析，不绑定任何证券交易账户。",
   fields: [
+    {key:"quoteProvider",label:"行情查询工具来源",type:"select",default:"auto",options:[
+      {value:"auto",label:"自动"},{value:"tencent",label:"仅腾讯盘口"},{value:"eastmoney",label:"仅东方财富盘口"},{value:"sina",label:"仅新浪 K 线"}]},
     {
       key: "defaultWatchlist",
       label: "默认盯盘股票池（可选）",
@@ -1542,11 +1601,14 @@ export const asharePlugin: PluginManifest = {
       name: "ashare_quote",
       label: "查 A股实时盘口行情",
       description:
-        "Fetch live A-share stock/ETF/index quotes (price, intraday change%, OHLC, turnover, turnover rate, PE-TTM, PB, 5-level orderbook imbalance, intraday VWAP). Read-only market data; never places trades.",
+        "Fetch A-share stock/ETF/index quotes directly (price, intraday change%, OHLC, turnover, turnover rate, PE-TTM, PB, orderbook imbalance, VWAP). No subscription needed. Pass provider=eastmoney or tencent for a single-source snapshot. For Sina OHLCV pass provider=sina with one code, period and count. Read-only, never trades.",
       risk: "read",
       parameters: {
         type: "object",
         properties: {
+          provider:{type:"string",enum:["tencent","eastmoney","sina"]},
+          period:{type:"string",enum:["day","60m"],description:"新浪已收盘 K 线周期"},
+          count:{type:"integer",minimum:1,maximum:100,description:"新浪 K 线条数"},
           symbols: {
             type: "string",
             description:
@@ -1559,19 +1621,42 @@ export const asharePlugin: PluginManifest = {
       execute: async (context, args) => {
         try {
           const raw = str(args.symbols) || str(context.config.defaultWatchlist) || "core";
+          const pin=str(context.config.quoteProvider)||"auto";
+          const provider=str(args.provider)||(context.tencentOnly?"tencent":pin);
+          if(!["auto","tencent","eastmoney","sina"].includes(provider)||pin!=="auto"&&pin!==provider||context.tencentOnly&&provider!=="tencent")
+            return toolFail("行情来源与限定条件冲突。");
+          const pinned=provider!=="auto";
+          const tokens=raw.split(/[,，;；\s、|]+/).filter(Boolean);
+          if(pinned&&(!tokens.length||tokens.length>15||!tokens.every(t=>normalizeAshareCode(t))))
+            return toolFail("限定行情来源时请明确股票代码。");
+          if(provider==="sina"){
+            if(tokens.length!==1)return toolFail("新浪 K 线每次只查一个代码。");
+            return await sinaQuote(normalizeAshareCode(tokens[0]!)!,args);
+          }
           const resolved = await resolveAshareSymbols(raw, { defaultCount: 8, maxCount: 15 });
           if (!resolved.length) {
             return toolFail(`未识别到有效 A股标的：「${raw}」。请输入 6 位代码（如 600519、300750）或中文股票简称。`);
           }
-          const targets = resolved.includes(ASHARE_BENCHMARK_SYMBOL)
+          const targets = pinned||resolved.includes(ASHARE_BENCHMARK_SYMBOL)
             ? resolved
             : [ASHARE_BENCHMARK_SYMBOL, ...resolved];
-          const quotes = await fetchAshareQuotes(targets);
+          const quotes = await fetchAshareQuotes(targets,{tencentOnly:provider==="tencent",eastmoneyOnly:provider==="eastmoney"});
           if (!quotes.length) return toolFail("暂未获取到实时盘口数据，请稍后重试。");
+          const single=quotes.length===1?quotes[0]:undefined;
+          if(context.tencentOnly&&single?.sourceTimestamp&&resolved.length===1&&resolved[0]===single.symbol)
+            context.onObservation?.({kind:"status",scope:"tencent/"+single.symbol,items:[
+              {key:"行情时间",value:single.sourceTimestamp},{key:"现价（元）",value:single.price},
+              {key:"涨跌幅（%）",value:single.changePct},{key:"今开",value:single.open},
+              {key:"最高",value:single.high},{key:"最低",value:single.low},
+              {key:"成交额（亿元）",value:Number((single.turnoverWan/10000).toFixed(2))},
+              ...(single.orderBookImbalancePct===undefined?[]:[{key:"五档委比（%）",value:single.orderBookImbalancePct}])
+            ]});
           const session = getAshareSessionStatus();
           const lines = quotes.map((q) => {
             const sign = q.changePct >= 0 ? "+" : "";
             const extras = [
+              q.sourceTimestamp?`行情时间 ${q.sourceTimestamp}（北京时间）`:"来源未提供可核实的行情时间",
+              `昨收 ${q.prevClose}`,
               `今开 ${q.open}`,
               `最高 ${q.high}`,
               `最低 ${q.low}`,

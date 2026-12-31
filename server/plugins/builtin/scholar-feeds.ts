@@ -315,7 +315,8 @@ export async function searchPubMedArticles(
   const searchParams = new URLSearchParams({
     db: "pubmed",
     retmode: "json",
-    sort: "pub+date",
+    // URLSearchParams encodes the space as '+'. A literal '+' becomes %2B.
+    sort: "pub date",
     retmax: String(limit),
     term,
   });
@@ -622,7 +623,7 @@ export const scholarFeedsPlugin: PluginManifest = {
     {
       name: "pubmed_search",
       label: "检索 PubMed 文献",
-      description: "Search biomedical literature on NCBI PubMed using E-utilities (esearch + esummary).",
+      description: "Search NCBI PubMed citations (esearch + esummary). Fetch extra candidates, screen titles for requested concepts, and refine the query when needed. Missing title details cannot establish what a study did or did not measure.",
       risk: "read",
       parameters: {
         type: "object",
@@ -647,7 +648,9 @@ export const scholarFeedsPlugin: PluginManifest = {
             },
           );
           if (!articles.length) return toolOk(`PubMed 未找到与「${query}」相关的文献。`);
-          return toolOk(`PubMed 返回 ${articles.length} 篇文献：\n${articles.map(formatPubMedLine).join("\n")}`);
+          context.onObservation?.({kind:"membership",scope:"PubMed/pubdate/"+query,
+            items:articles.map(a=>({key:a.pmid,value:a.journal,stamp:a.pubdate}))});
+          return toolOk(`PubMed 返回 ${articles.length} 篇文献（请求按发表日期排序，保留检索结果顺序。未提供收录日期。仅题录，命中检索式不证明研究指标或结论，按标题筛选并明确范围）：\n${articles.map(formatPubMedLine).join("\n")}`);
         } catch (error) {
           return toolFail(sanitizeSecretMessage(error instanceof Error ? error.message : String(error), apiKey));
         }

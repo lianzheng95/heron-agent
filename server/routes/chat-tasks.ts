@@ -1,4 +1,6 @@
 import type express from "express";
+import { pending, settleRequest, subjects, verifyRequest } from "../interactions.js";
+import { getContract } from "../quality.js";
 import { nowIso, uid, type Store } from "../store.js";
 import type { Runtime } from "../runtime.js";
 import type { AppSettings, ChatEntityRef, ScheduleFrequency, Task } from "../types.js";
@@ -8,6 +10,7 @@ import { assertPublicUrlSyntax } from "../net.js";
 import { parseTimeOfDay } from "../schedules.js";
 import { validateWorkspaceDir } from "../workspace.js";
 import { WorkbenchService } from "../workbench/service.js";
+import { manualBinding } from "../workbench/automation.js";
 
 const MAX_CHAT_MESSAGE_CHARS = 32_000;
 
@@ -23,6 +26,30 @@ export function registerChatTaskRoutes(
   app: express.Router,
   { store, runtime, fail, publicSettings }: ChatTaskRouteDeps,
 ): void {
+  app.get("/api/interactions",(_req,res)=>{
+    res.json({requests:pending(store).map(q=>({id:q.id,category:q.category,subject:subjects[q.subject],createdAt:q.created_at,
+      title:getContract(store,q.contract_id)?.goal.slice(0,240)}))});
+  });
+  app.post("/api/interactions/:id",async(req,res)=>{
+    const q=pending(store).find(item=>item.id===req.params.id);
+    if(!q)return fail(res,409,"closed","请求已处理或已过期");
+    if(![q.category==="approval"?"approve_cart":"verify","decline"].includes(req.body?.action))return fail(res,400,"action","操作无效");
+    const decline=req.body.action==="decline";
+    if(!decline && q.category!=="approval"){
+      const ready=await verifyRequest(runtime,store,q).catch(()=>false);
+      if(!ready)return fail(res,409,"not_ready","连接未就绪。请先检查插件配置、权限或登录状态。");
+    }
+    const result=settleRequest(store,q.id,decline?"declined":"verified");
+    if(!result)return fail(res,409,"stale","任务已取消、变更或恢复");
+    if(result.resume){
+      if(result.c.taskId)runtime.wake();
+      else if(result.c.sessionId && store.getChatSession(result.c.sessionId)){
+        await runtime.chat(result.c.goal,()=>{},result.c.sessionId);
+        runtime.events.emit("chat_updated",{sessionId:result.c.sessionId});
+      }
+    }
+    res.json({resumed:result.resume});
+  });
   app.post("/api/bookmarks/reorder", (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : [];
     if (!ids.length) return fail(res, 400, "bad_request", "需要 ids");
@@ -169,6 +196,7 @@ export function registerChatTaskRoutes(
     }
     try {
       const schedule = store.addSchedule({
+        ...manualBinding(store,runtime.plugins,req.body?.workbenchId,{workspaceDir,tools:req.body?.tools,output:req.body?.output}),
         name: typeof req.body?.name === "string" ? req.body.name : undefined,
         group: typeof req.body?.group === "string" ? req.body.group : undefined,
         instruction,
@@ -511,7 +539,7 @@ export function registerChatTaskRoutes(
     if (workbenchId && !workbenchChat) return fail(res, 404, "workbench_not_found", "工作台不存在");
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Cache-Control", "no-store, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();

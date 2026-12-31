@@ -7,7 +7,10 @@
  * 2. Optional JSON job feed URL (`feedUrl`) for custom local collectors / E2E
  * 3. Resume-driven official search & personalized BOSS greeting handoff (never fabricates jobs, never spam-applies without user confirmation).
  */
+import {jobSample} from "../../bound-observation.js";
+import {blockSearch,searchBlocked} from "./life/search-cooldown.js";
 import {
+  draftJobGreeting,
   formatMatchedJobMarkdown,
   inspectUserResume,
   scoreJobAgainstResume,
@@ -22,7 +25,12 @@ import {
   buildSourceItem,
   clampInt,
   isWithinClockWindow,
-  jobSearchLinks,
+  checkedPostings,
+  handoffRoles,
+  jobLinkLabel,
+  jobResponse,
+  jobSourceUrl,
+  monitorHandoff,
   parseClock,
   pluginRequestText,
   searchBossJobs,
@@ -32,6 +40,14 @@ import {
   toolOk,
   type JobPosting,
 } from "./life/kit.js";
+
+/* In-process search binding for an isolated, signed-in host. Never expose a browser
+ * path or session to the model, resume tools or background monitors. */
+type BossBrowserSearch = (keyword: string, city: string) => Promise<JobPosting[]>;
+const browserSearches = new WeakMap<Store, BossBrowserSearch>();
+export function bindBossSearch(store: Store, search: BossBrowserSearch): void {
+  browserSearches.set(store, search);
+}
 
 function salaryFloorK(raw: string): number | undefined {
   const match = /(\d+(?:\.\d+)?)/.exec(raw);
@@ -48,19 +64,17 @@ async function readBossJsonFeed(url: string, keyword: string, city: string, fetc
     skipPublicUrlCheck: Boolean(fetchImpl),
   });
   const parsed = JSON.parse(text) as Record<string, unknown> | unknown[];
-  const root = Array.isArray(parsed) ? { jobs: parsed } : parsed;
-  const rows = Array.isArray(root.jobs)
-    ? root.jobs
-    : Array.isArray((root.zpData as Record<string, unknown> | undefined)?.jobList)
-      ? ((root.zpData as Record<string, unknown>).jobList as unknown[])
-      : [];
+  const root = jobResponse(Array.isArray(parsed) ? { jobs: parsed } : parsed);
+  const rows = Array.isArray(root.jobs) ? root.jobs : jobResponse(root.zpData).jobList;
+  if (!Array.isArray(rows)) throw Error("BOSS 职位源未返回可识别的职位列表。");
   const out: JobPosting[] = [];
   for (const raw of rows) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    const title = str(item.title ?? item.jobName);
+    const title = str(item.title) || str(item.jobName);
     if (!title) continue;
-    const id = str(item.id ?? item.encryptJobId) || `${title}:${str(item.company ?? item.brandName)}`;
+    const encrypted = str(item.encryptJobId) || str(item.encryptJobID);
+    const id = str(item.id) || encrypted || `${title}:${str(item.company ?? item.brandName)}`;
     const tags = Array.isArray(item.tags ?? item.skills)
       ? ((item.tags ?? item.skills) as unknown[]).map((x) => str(x)).filter(Boolean)
       : [];
@@ -68,20 +82,16 @@ async function readBossJsonFeed(url: string, keyword: string, city: string, fetc
       id,
       title,
       company: str(item.company ?? item.brandName) || "招聘企业",
-      location: str(item.location ?? item.cityName) || city,
+      location: str(item.location) || str(item.cityName) || str(item.city) || "地点未提供",
       salary: str(item.salary ?? item.salaryDesc) || undefined,
-      url: /^https?:\/\//.test(str(item.url))
-        ? str(item.url)
-        : str(item.encryptJobId)
-          ? bossJobUrl(str(item.encryptJobId))
-          : bossSearchUrl(keyword, city),
+      url: jobSourceUrl(item.url, bossJobUrl(encrypted, bossSearchUrl(keyword, city))),
       source: "boss",
       tags,
       description: str(item.description ?? item.jobDesc) || undefined,
       publishedAt: str(item.publishedAt) || undefined,
     });
   }
-  return out;
+  return checkedPostings(rows, out);
 }
 
 function buildBossMatchedItems(
@@ -115,7 +125,8 @@ function buildBossMatchedItems(
           m.matchedReasons.length ? `匹配依据：${m.matchedReasons.join("；")}` : "",
           m.gapNotes.length ? `投递提醒：${m.gapNotes.join("；")}` : "",
           `定制 BOSS 打招呼话术（可直接复制发送）：\n${m.greetingDraft}`,
-          `官方直达投递链接：${m.job.url}`,
+          `${jobLinkLabel(m.job.url)}：${m.job.url}`,
+          "投递与沟通需本人在官方渠道确认。",
         ]
           .filter(Boolean)
           .join("\n"),
@@ -135,7 +146,7 @@ function buildBossMatchedItems(
         job.salary ? `薪资：${job.salary}` : "",
         job.tags.length ? `标签：${job.tags.join(" / ")}` : "",
         "",
-        "来自 BOSS直聘职位流；投递/沟通请在官方页面或 App 内本人确认完成。",
+        `${jobLinkLabel(job.url)}。投递与沟通需本人在官方渠道确认。`,
       ]
         .filter(Boolean)
         .join("\n"),
@@ -202,17 +213,7 @@ export async function fetchBossSource(
     if (!isWithinClockWindow(new Date(), remindAt.text, 45)) return [];
   }
 
-  const syntheticTarget: JobPosting = {
-    id: `handoff-${keyword}-${city}`,
-    title: keyword,
-    company: `${city}目标招聘企业`,
-    location: city,
-    salary: minimumK ? `${minimumK}K+` : undefined,
-    url: bossSearchUrl(keyword, city),
-    source: "boss",
-    tags: resume?.skills.slice(0, 5) ?? [],
-  };
-  const sampleMatch = resume ? scoreJobAgainstResume(syntheticTarget, resume) : undefined;
+  const greeting = resume ? draftJobGreeting({ title: keyword, company: "贵司" }, resume, []) : undefined;
 
   return [
     buildSourceItem({
@@ -223,10 +224,10 @@ export async function fetchBossSource(
       url: bossSearchUrl(keyword, city),
       abstract: [
         resume ? `候选人画像：${resume.headline}` : `今天可以刷一下「${keyword}」的新职位。`,
-        `官方直达检索：\n${jobSearchLinks(keyword, city)}`,
-        sampleMatch ? `\n定制 BOSS 首句打招呼话术（可直接复制给 HR / 业务负责人）：\n${sampleMatch.greetingDraft}` : "",
-        "",
-        "说明：未配置网页版 Cookie 时采用免风控官方检索 + 简历定制打招呼接力；如在「插件 → BOSS直聘」填入登录态 Cookie，可自动拉取实时岗位列表并按简历做 5 维打分筛选。Heron 不会未经你确认自动群发简历。",
+        (cookie ? "本次使用手动检索。" : "未配置登录态。") + "仅提供检索入口，未拉取实时职位。",
+        `BOSS 直聘检索入口：${bossSearchUrl(keyword, city)}`,
+        greeting ? `打招呼草稿：\n${greeting}` : "",
+        "投递与沟通需本人在官方渠道确认。",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -282,9 +283,10 @@ export const bossPlugin: PluginManifest = {
   tools: [
     {
       name: "boss_search",
+      keywords: "直聘 boss",
       label: "搜索 BOSS直聘职位",
       description:
-        "Search BOSS直聘 jobs when sessionCookie/feedUrl is configured (automatically scoring against user's saved resume if present); otherwise return official search links.",
+        "Search BOSS直聘 jobs when sessionCookie/feedUrl is configured without consulting a resume; otherwise return official search links.",
       risk: "read",
       parameters: {
         type: "object",
@@ -297,48 +299,48 @@ export const bossPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         const keyword = str(args.keyword);
-        const resume = inspectUserResume(context.store).profile;
-        const city = str(args.city) || resume?.preferredCities[0] || "北京";
+        const city = str(args.city) || "北京";
         if (!keyword) return toolFail("需要提供职位关键词。");
         const cookie = str(context.config.sessionCookie);
         const feedUrl = str(context.config.feedUrl);
-        if (!cookie && !feedUrl) {
+        const browserSearch = browserSearches.get(context.store);
+        if (!browserSearch && !cookie && !feedUrl) {
           return toolOk(
             `BOSS直聘搜索「${keyword}」· ${city}：${bossSearchUrl(keyword, city)}\n\n` +
               `当前未配置浏览器 Cookie：提供官方直达搜索入口（不编造职位数据）。如需自动抓取职位列表并逐条与简历打分，可在「插件 → BOSS直聘」填入登录 Cookie。`,
           );
         }
         try {
-          const jobs = feedUrl
-            ? await readBossJsonFeed(feedUrl, keyword, city)
-            : await searchBossJobs({
-                keyword,
-                city,
-                cookie,
-                apiBase: str(context.config.apiBase) || undefined,
-              });
-          if (jobs.length === 0) return toolOk(`没有读取到「${keyword}」的职位（可能登录态失效或暂无新岗位）。`);
-          if (resume) {
-            const matched = jobs
-              .map((j) => scoreJobAgainstResume(j, resume))
-              .sort((a, b) => b.score - a.score)
-              .slice(0, 12);
-            return toolOk(
-              `BOSS直聘实时岗位与你的简历（${resume.headline}）匹配结果：\n\n` +
-                matched.map((m, i) => formatMatchedJobMarkdown(m, i)).join("\n\n"),
-            );
+          const blocked=searchBlocked(context.store,"boss");
+          if(blocked)return toolFail(blocked);
+          const jobs = browserSearch
+            ? await browserSearch(keyword, city)
+            : feedUrl
+              ? await readBossJsonFeed(feedUrl, keyword, city)
+              : await searchBossJobs({
+                  keyword,
+                  city,
+                  cookie,
+                  apiBase: str(context.config.apiBase) || undefined,
+                });
+          if(context.onObservation){
+            const s=jobSample(keyword,city,jobs.slice(0,15));
+            if(s)context.onObservation(s);
           }
+          context.onStructuredRead?.({kind:"boss",keyword,city,jobs:jobs.slice(0,15)});
+          if (jobs.length === 0) return toolOk(`没有读取到「${keyword}」的职位（可能登录态失效或暂无新岗位）。`);
           return toolOk(
             jobs
               .slice(0, 15)
               .map(
                 (job) =>
-                  `- ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""}\n  ${job.url}`,
+                  `- ${job.title} · ${job.company} · ${job.location}${job.salary ? ` · ${job.salary}` : ""} · 职位 ID ${job.id}\n  ${jobLinkLabel(job.url)}：${job.url}${job.tags.length?`\n  列表标签 ${job.tags.join("、")}`:""}`,
               )
               .join("\n"),
           );
         } catch (error) {
-          return toolFail(error instanceof Error ? error.message : String(error));
+          const code=error instanceof Error?error.message:String(error);
+          return toolFail(blockSearch(context.store,"boss",code)??code);
         }
       },
     },
@@ -365,11 +367,16 @@ export const bossPlugin: PluginManifest = {
         }
         const resume = resumeCheck.profile;
         const keyword = str(args.keyword) || resume.targetRoles[0] || "目标岗位";
-        const city = str(args.city) || resume.preferredCities[0] || "北京";
         const cookie = str(context.config.sessionCookie);
         const feedUrl = str(context.config.feedUrl);
+        const handoff = !cookie && !feedUrl && !str(args.keyword)
+          ? monitorHandoff(context, "boss", str(args.city), resume) : undefined;
+        if (handoff && "error" in handoff) return toolFail(handoff.error);
+        const city = handoff?.city || str(args.city) || resume.preferredCities[0] || "北京";
+        let availability="当前未配置 BOSS 直聘登录态或职位源，未拉取实时职位。";
 
         if (cookie || feedUrl) {
+          availability="BOSS 直聘本次未读到匹配职位。";
           try {
             const jobs = feedUrl
               ? await readBossJsonFeed(feedUrl, keyword, city)
@@ -390,35 +397,24 @@ export const bossPlugin: PluginManifest = {
               );
             }
           } catch {
-            // fall back to resume-tailored search matrix & greeting pack
+            availability="BOSS 直聘本次读取失败，无法确认是否有匹配职位。";
           }
         }
 
-        const roleQueries = (resume.targetRoles.length ? resume.targetRoles : [keyword]).slice(0, 3);
+        const requested = handoff?.keyword || str(args.keyword);
+        const roleQueries = handoffRoles(requested, resume.targetRoles);
         const lines = roleQueries.map((role) => {
-          const sample = scoreJobAgainstResume(
-            {
-              id: role,
-              title: role,
-              company: `${city}目标团队`,
-              location: city,
-              salary: resume.expectedSalaryMinK ? `${resume.expectedSalaryMinK}K+` : undefined,
-              url: bossSearchUrl(role, city),
-              source: "boss",
-              tags: resume.skills.slice(0, 5),
-            },
-            resume,
-          );
+          const company = requested ? "贵司" : `${city}目标团队`;
+          const greeting = draftJobGreeting({ title: role, company }, resume, []);
           return (
             `### 方向：「${role}」（${city}）\n` +
-            `- 官方精准筛选直达：${bossSearchUrl(role, city)}\n` +
-            `- 定制 BOSS 首句打招呼话术：\n  > ${sample.greetingDraft}`
+            `- ${requested ? "BOSS 直聘检索入口" : "官方精准筛选直达"}：${bossSearchUrl(role, city)}\n` +
+            `- 定制 BOSS 首句打招呼话术：\n  > ${greeting}`
           );
         });
-        return toolOk(
-          `已根据你的简历（${resume.headline}）生成 BOSS直聘精准岗位检索矩阵与定制打招呼话术：\n\n${lines.join("\n\n")}\n\n` +
-            `（提示：如需自动拉取实时职位列表并逐条打分，可在「插件 → BOSS直聘」填入网页版 Cookie。）`,
-        );
+        const intro = requested ? "投递与沟通需本人在官方渠道确认。" :
+          `已根据你的简历（${resume.headline}）生成 BOSS直聘精准岗位检索矩阵与定制打招呼话术：`;
+        return toolOk(availability + "以下仅提供官方检索入口和话术草稿，未联系招聘方。\n\n" + intro + "\n\n" + lines.join("\n\n"));
       },
     },
     {
@@ -442,27 +438,14 @@ export const bossPlugin: PluginManifest = {
         const keyword = str(args.keyword) || resume?.targetRoles[0] || "我的目标职位";
         const city = str(args.city) || resume?.preferredCities[0] || "北京";
         const company = str(args.company) || "贵司";
-        const targetUrl = /^https?:\/\//.test(str(args.jobUrl)) ? str(args.jobUrl) : bossSearchUrl(keyword, city);
-        const match = resume
-          ? scoreJobAgainstResume(
-              {
-                id: "apply",
-                title: keyword,
-                company,
-                location: city,
-                url: targetUrl,
-                source: "boss",
-                tags: resume.skills.slice(0, 5),
-              },
-              resume,
-            )
-          : undefined;
+        const targetUrl = jobSourceUrl(args.jobUrl, bossSearchUrl(keyword, city));
+        const greeting = resume ? draftJobGreeting({ title: keyword, company }, resume, []) : undefined;
         return toolOk(
           [
             `BOSS直聘投递接力（请本人在官方页面 / App 内确认发送）：`,
-            `- 投递直达链接：${targetUrl}`,
-            match
-              ? `- 针对你简历定制的首句打招呼话术（可直接复制）：\n  > ${match.greetingDraft}`
+            `- ${jobLinkLabel(targetUrl)}：${targetUrl}`,
+            greeting
+              ? `- 针对你简历定制的首句打招呼话术（可直接复制）：\n  > ${greeting}`
               : `- 提示：尚未录入个人简历（可用 resume_save 录入后自动生成针对性打招呼话术）。`,
             `- 投递前核对清单：确认最新 PDF 附件简历、期望城市（${city}）${resume?.expectedSalaryMinK ? `、期望薪资（${resume.expectedSalaryMinK}K+）` : ""}与到岗时间。Heron 不会未经你本人确认自动群发投递。`,
           ].join("\n"),

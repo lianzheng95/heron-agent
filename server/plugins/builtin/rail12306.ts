@@ -8,6 +8,7 @@
  */
 import type { Source } from "../../types.js";
 import type { PluginManifest } from "../types.js";
+import {railSample,seatAvailable} from "../../rail-observation.js";
 import {
   buildSourceItem,
   clampInt,
@@ -22,18 +23,10 @@ import {
   type RailTicket,
 } from "./life/kit.js";
 
-function seatAvailable(value: string, minimum: number): boolean {
-  const text = str(value);
-  if (!text || text === "无" || text === "--" || text === "*") return false;
-  if (text.includes("有")) return true;
-  const count = Number(text);
-  return Number.isFinite(count) ? count >= minimum : true;
-}
-
 function filterTickets(tickets: RailTicket[], seatType: string, minimum: number): RailTicket[] {
   return tickets.filter((ticket) => {
     const value = ticket.seats[seatType];
-    return value !== undefined && seatAvailable(value, minimum);
+    return ticket.canBuy && value !== undefined && seatAvailable(value, minimum);
   });
 }
 
@@ -49,9 +42,7 @@ async function fetchRailSource(source: Source): Promise<ReturnType<typeof buildS
   const seatType = str(source.config.seatType) || "二等座";
   const minimum = clampInt(source.config.minRemaining, 1, 1, 99);
   const result = await queryRailTickets({ from, to, date });
-  const matching = filterTickets(result.tickets, seatType, minimum).filter(
-    (ticket) => ticket.canBuy || seatAvailable(ticket.seats[seatType] ?? "", minimum),
-  );
+  const matching = filterTickets(result.tickets, seatType, minimum);
   if (matching.length === 0) return [];
   const summary = matching
     .slice(0, 6)
@@ -128,6 +119,7 @@ export const rail12306Plugin: PluginManifest = {
   tools: [
     {
       name: "rail_train_search",
+      keywords: "12306 高铁 铁路 二等座 一等座 动车 车次 余票",
       label: "查火车票余票",
       description:
         "Query 12306 public left-ticket data for a route/date and return train numbers, times, duration and seat availability. Read-only; never books a ticket.",
@@ -150,12 +142,28 @@ export const rail12306Plugin: PluginManifest = {
             from: str(args.from),
             to: str(args.to),
             date,
+            routeBatch:context.routeBatch,
+            exactStations:context.railObservation,
             apiBase: str(context.config.apiBase) || undefined,
           });
           const seatType = str(args.seatType);
+          if(context.railObservation&&context.onObservation){
+            const route={date,from:str(args.from),to:str(args.to),seatType};
+            const observation=railSample(route,result.tickets);
+            if(!observation)return toolFail("12306 未返回可核实的完整站对和席别状态。无法确认余票，保留上次成功观测。");
+            context.onObservation(observation.sample);
+            return toolOk(`12306 ${date} ${route.from} → ${route.to} · ${seatType} · 读取时间 ${observation.sample.items[0].stamp}\n`+
+              observation.sample.items.map(x=>x.key+" "+x.value).join(" · ")+"\n"+observation.detail);
+          }
           const tickets = seatType ? filterTickets(result.tickets, seatType, 1) : result.tickets;
+          // A city query may return other terminals. Present exact station pairs first.
+          const station=(s:string)=>result.stations.find(x=>x.code===s)?.name??s.replace(/站$/,"");
+          const from=station(str(args.from)),to=station(str(args.to));
+          const exact=tickets.filter(x=>x.fromStation===from&&x.toStation===to);
+          const selected=exact.length?exact:tickets;
+          const coverage=exact.length===tickets.length?"":exact.length?"以下仅列与指定两站完全匹配的车次。\n":"下列车次站名与所选站对并非完全一致，请逐行核实，不能视为指定两站直达。\n";
           return toolOk(
-            `${date} ${str(args.from)} → ${str(args.to)}${seatType ? ` · ${seatType}` : ""}\n${formatRailTickets(tickets)}\n\n数据源：12306 公开余票接口；购票请使用官方渠道。${rail12306Url()}`,
+            `${date} ${str(args.from)} → ${str(args.to)}${seatType ? ` · ${seatType}` : ""}\n${coverage}${formatRailTickets(selected)}\n\n数据源：12306 公开余票接口；购票请使用官方渠道。${rail12306Url()}`,
           );
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));

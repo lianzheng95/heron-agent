@@ -1,16 +1,61 @@
-import type { PluginManifest } from "../types.js";
+import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "../types.js";
+import { fetchWithSafeRedirects, readBoundedResponseText, str } from "../http-kit.js";
+import { USER_AGENT } from "../../version.js";
+
+function githubToken({config,store}:PluginToolContext){
+  return str(config.githubToken) || str(store.config.plugins?.github?.config?.token) || str(process.env.GITHUB_TOKEN);
+}
+
+function text(body:string,isError=false):ToolExecutionResult{
+  return {content:[{type:"text",text:body}],isError};
+}
+
+async function runGithubSearch(context:PluginToolContext, args:Record<string,unknown>){
+  const repo=context.codeRepository;
+  const token=githubToken(context);
+  if (!token) {
+    return text("GITHUB_TOKEN 未配置，无法搜索代码；可在「插件 → 引用与代码检索 / GitHub」中填写 Token（或设置环境变量 GITHUB_TOKEN），或用 web_fetch 检查论文页链接。", true);
+  }
+  const query = String(args.query ?? "").trim();
+  if (!query) return text("缺少 query", true);
+  const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
+  const { response } = await fetchWithSafeRedirects(
+    `https://api.github.com/search/code?q=${encodeURIComponent(query)}&per_page=${limit}`,
+    {
+      timeoutMs: 20_000,
+      providerLabel: "GitHub",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "user-agent": USER_AGENT,
+      },
+    },
+  );
+  if (!response.ok) return text(`GitHub HTTP ${response.status}`, true);
+  const { text: rawBody } = await readBoundedResponseText(response, 2_000_000);
+  const data = JSON.parse(rawBody) as {
+    items?: Array<{ repository?: { full_name?: string }; path?: string; html_url?: string }>;
+  };
+  if(repo&&data.items?.some(item=>item.repository?.full_name?.toLowerCase()!==repo))
+    return text("GitHub 返回了无法确认仓库归属的结果，已停止展示。",true);
+  const lines = (data.items ?? []).map(
+    (item) => `${item.repository?.full_name ?? "?"} · ${item.path ?? "?"}\n${item.html_url ?? ""}`,
+  );
+  const scope=repo&&lines.length?"检索仓库 https://github.com/"+repo+"\n":"";
+  return text(scope+(lines.join("\n\n") || "没有结果"));
+}
 
 /** Read-only research helpers used by paper/project monitoring. */
 export const researchPlugin: PluginManifest = {
   id: "research",
-  name: "引用与代码检索",
-  description: "Semantic Scholar 引用数据与 GitHub 代码搜索，用于判断论文影响力和是否有开源实现。",
+  name: "GitHub 代码检索",
+  description: "搜索 GitHub 代码，查找论文或项目的开源实现。",
   icon: "🔬",
   category: "capability",
   version: "1.0.0",
   defaultEnabled: true,
-  value: "让「高引 + 有代码」这类关注任务真的能判断。",
-  setupHint: "GitHub 代码搜索需配置 GitHub Token（也会自动复用「GitHub 仓库动态」插件里的 Token 或环境变量 GITHUB_TOKEN）；引用查询无需配置。",
+  value: "按论文标题或方法名称查找相关代码。",
+  setupHint: "GitHub 代码搜索需配置 GitHub Token（也会自动复用「GitHub 仓库动态」插件里的 Token 或环境变量 GITHUB_TOKEN）。",
   fields: [
     {
       key: "githubToken",
@@ -21,33 +66,20 @@ export const researchPlugin: PluginManifest = {
       hint: "用于 github_search_code；留空时会依次复用 GitHub 插件 Token 或环境变量 GITHUB_TOKEN。",
     },
   ],
-  test: async ({ config, store }) => {
-    const own = typeof config.githubToken === "string" ? config.githubToken.trim() : "";
-    const shared = store.config.plugins?.github?.config?.token;
-    const ghToken = typeof shared === "string" ? shared.trim() : "";
-    const env = (process.env.GITHUB_TOKEN ?? "").trim();
-    const hasToken = Boolean(own || ghToken || env);
+  test: async context => {
+    const hasToken = !!githubToken(context);
     return {
-      ok: true,
+      ok: hasToken,
       message: hasToken
-        ? "引用查询与 GitHub 代码搜索均已就绪。"
-        : "引用查询已就绪；GitHub 代码搜索尚未配置 Token（可在此填写或在 GitHub 插件中配置）。",
+        ? "GitHub 代码搜索已配置。"
+        : "GitHub 代码搜索尚未配置 Token（可在此填写或在 GitHub 插件中配置）。",
     };
   },
   tools: [
     {
-      name: "citations_lookup",
-      label: "查询引用",
-      description: "Look up citation count, venue, year, and authors for an arXiv paper using Semantic Scholar.",
-      risk: "read",
-      parameters: {
-        type: "object",
-        properties: { arxivId: { type: "string", description: "arXiv id, e.g. 2611.00001" } },
-        additionalProperties: false,
-      },
-    },
-    {
       name: "github_search_code",
+      keywords: "开源实现 代码检索 源码",
+      execute: runGithubSearch,
       label: "搜索 GitHub 代码",
       description:
         "Search GitHub code for a paper/project. Requires GITHUB_TOKEN in the control plane; if unavailable, use web_fetch on the paper page instead.",
@@ -63,5 +95,5 @@ export const researchPlugin: PluginManifest = {
       },
     },
   ],
-  chatHint: "可以查论文引用数、搜 GitHub 代码。",
+  chatHint: "可以搜索 GitHub 代码。",
 };

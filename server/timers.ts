@@ -135,6 +135,9 @@ export function ensureSourceTimers(
     if (!monitor.enabled) continue;
     for (const sourceId of monitor.sourceIds) {
       const source = store.getSource(sourceId);
+      // An obsolete shopping mode cannot be converted to a restock or cart action.
+      if (source && (source.type === "jd" || source.type === "taobao") &&
+          source.config.mode && !["rush", "handoff"].includes(String(source.config.mode))) continue;
       if (source && !isPushSourceType(source.type) && (options.isSourceEnabled?.(source.type) ?? true)) {
         desired.add(sourceId);
       }

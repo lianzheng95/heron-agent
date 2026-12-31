@@ -1,3 +1,4 @@
+import { writePrivateJson } from "./private-json.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -72,7 +73,7 @@ export function userFilesDir(userDir: string): string {
 
 export function globalStateDir(root: string): string {
   const dir = path.join(root, SYSTEM_DIR);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 
@@ -98,8 +99,8 @@ const README = (username: string) => `# ${username} · Heron 用户目录
 
 /** Create the standard sub-folders and the README for a user directory. */
 export function ensureUserLayout(userDir: string): void {
-  fs.mkdirSync(systemDirOf(userDir), { recursive: true });
-  for (const sub of USER_SUBDIRS) fs.mkdirSync(path.join(userDir, sub), { recursive: true });
+  fs.mkdirSync(systemDirOf(userDir), { recursive: true, mode: 0o700 });
+  for (const sub of USER_SUBDIRS) fs.mkdirSync(path.join(userDir, sub), { recursive: true, mode: 0o700 });
   const readme = path.join(userDir, "README.md");
   if (!fs.existsSync(readme)) {
     try {
@@ -289,7 +290,7 @@ function rewriteLegacyPaths(userDir: string, staleRoots: string[]): void {
           changed = true;
         }
       }
-      if (changed) fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+      if (changed) writePrivateJson(configPath, config);
     } catch {
       // ignore broken config
     }
@@ -301,7 +302,7 @@ export function upgradeFlatUserDir(userDir: string, staleRoots: string[] = []): 
   const sys = systemDirOf(userDir);
   const hasFlatDb = fs.existsSync(path.join(userDir, "alwayson.db"));
   if (!hasFlatDb || fs.existsSync(path.join(sys, "alwayson.db"))) return false;
-  fs.mkdirSync(sys, { recursive: true });
+  fs.mkdirSync(sys, { recursive: true, mode: 0o700 });
   for (const name of fs.readdirSync(userDir)) {
     const from = path.join(userDir, name);
     if (SYSTEM_ENTRIES.has(name)) moveEntry(from, path.join(sys, name));

@@ -2,6 +2,7 @@
  * Reliable, zero-config Desktop APP packager (`npm run desktop:pack` / `npm run desktop:dist`):
  *
  * Flags:
+ *   --review       Isolated local review output, never publish or reuse a development workspace
  *   --dir          Build unpacked desktop directory only (fast, e.g. `release/win-unpacked/Heron.exe`)
  *   --prepackaged  Reuse existing `release/win-unpacked` when packaging installers
  *   --skip-build   Skip running `scripts/build-all.mjs` before packaging
@@ -36,6 +37,10 @@ const args = new Set(process.argv.slice(2));
 const dirOnly = args.has("--dir");
 const usePrepackaged = args.has("--prepackaged");
 const skipBuild = args.has("--skip-build");
+const review = args.has("--review");
+const releaseDir = review
+  ? path.join(root, "release", "review-" + pkg.version + "-" + new Date().toISOString().slice(0, 10).replaceAll("-", ""))
+  : path.join(root, "release");
 
 function fail(message) {
   console.error(`\n[desktop-build] ❌ ${message}\n`);
@@ -118,24 +123,24 @@ function buildInfo(includeDevWorkspace) {
     ...(includeDevWorkspace ? { devWorkspaceRoot: path.join(root, "workspace") } : {}),
   };
 }
+// A failed cleanup must never produce an installer containing a developer path.
+const packagedApp = path.join(releaseDir, "win-unpacked", "resources", "app");
+const reuse = usePrepackaged && process.platform === "win32";
+const infoRoot = reuse ? packagedApp : root;
+const includeWorkspace = dirOnly && !review;
 try {
-  fs.mkdirSync(path.join(root, "dist"), { recursive: true });
-  fs.writeFileSync(path.join(root, "dist", "build-info.json"), `${JSON.stringify(buildInfo(dirOnly), null, 2)}\n`, "utf8");
-} catch {
-  // non-fatal: the app falls back to %APPDATA%\Heron\workspace
-}
-// `--prepackaged` reuses release/win-unpacked, which may come from a `--dir`
-// build: strip the dev path before it is sealed into the installer.
-if (usePrepackaged && !dirOnly) {
-  const packedInfo = path.join(root, "release", "win-unpacked", "resources", "app", "dist", "build-info.json");
-  try {
-    if (fs.existsSync(packedInfo)) fs.writeFileSync(packedInfo, `${JSON.stringify(buildInfo(false), null, 2)}\n`, "utf8");
-  } catch {
-    // non-fatal
+  if (reuse && JSON.parse(fs.readFileSync(path.join(packagedApp, "package.json"), "utf8")).version !== pkg.version) {
+    fail("复用目录的版本不匹配，请重新构建");
   }
+  const file = path.join(infoRoot, "dist", "build-info.json");
+  if ((skipBuild || reuse) && JSON.parse(fs.readFileSync(file, "utf8")).version !== pkg.version) {
+    fail("构建产物版本不匹配，请重新构建");
+  }
+  fs.writeFileSync(file, JSON.stringify(buildInfo(includeWorkspace), null, 2) + "\n", "utf8");
+} catch {
+  fail("无法核对或更新打包元数据，已停止打包。请先完整构建。");
 }
 
-const releaseDir = path.join(root, "release");
 const unpackedWinExe = path.join(releaseDir, "win-unpacked", "Heron.exe");
 const setupWinExe = path.join(releaseDir, `Heron-${pkg.version}-Setup.exe`);
 
@@ -196,9 +201,7 @@ try {
 }
 
 // 3. Configure isolated temp directory and safe unsigned build defaults
-const tmpDir = path.join(root, ".tmp-build");
-fs.rmSync(tmpDir, { recursive: true, force: true });
-fs.mkdirSync(tmpDir, { recursive: true });
+const tmpDir = fs.mkdtempSync(path.join(root, ".tmp-pack-"));
 
 process.env.TEMP = tmpDir;
 process.env.TMP = tmpDir;
@@ -218,10 +221,7 @@ function resolvePlatformTargets() {
   return builder.Platform.LINUX.createTarget(dirOnly ? ["dir"] : ["AppImage", "tar.gz"], arch);
 }
 
-const prepackagedDir =
-  usePrepackaged && process.platform === "win32" && fs.existsSync(path.join(releaseDir, "win-unpacked"))
-    ? path.join(releaseDir, "win-unpacked")
-    : undefined;
+const prepackagedDir = reuse ? path.join(releaseDir, "win-unpacked") : undefined;
 
 const MIN_VALID_BINARY_BYTES = 30 * 1024 * 1024; // 30 MB minimum sanity check (catches 239KB stub files)
 
@@ -231,6 +231,10 @@ try {
   );
   await builder.build({
     projectDir: root,
+    ...(review ? {
+      publish: "never",
+      config: { extends: path.join(root, "electron-builder.yml"), directories: { output: path.relative(root, releaseDir) } },
+    } : {}),
     targets: resolvePlatformTargets(),
     ...(prepackagedDir ? { prepackaged: prepackagedDir } : {}),
   });
@@ -298,6 +302,8 @@ try {
           HERON_WORKSPACE_ROOT: path.join(smokeWorkspace, "ws"),
           HERON_LEGACY_DATA_DIR: path.join(smokeWorkspace, "legacy"),
           AUTO_BACKUP: "0",
+          HERON_UPDATE_FEED_URL: "http://127.0.0.1:1/disabled",
+          DOTENV_CONFIG_PATH: path.join(smokeWorkspace, "empty.env"),
         },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,

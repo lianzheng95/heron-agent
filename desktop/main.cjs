@@ -7,6 +7,7 @@ const {
   dialog,
   ipcMain,
   nativeImage,
+  powerMonitor,
   net,
   screen,
   session,
@@ -18,6 +19,8 @@ const { createHash } = require("node:crypto");
 const { Readable, Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { delay, findFreePort, startServer } = require("./lib/server.cjs");
+const { createBackendRecovery } = require("./lib/backend-recovery.cjs");
+const { isAppPage, ownsPage, trustedSender, allowPermission, externalLink } = require("./lib/window-policy.cjs");
 const { uniqueSavePath } = require("./lib/downloads.cjs");
 const { MIN_WINDOW, loadWindowState, saveWindowState } = require("./lib/window-state.cjs");
 
@@ -153,12 +156,9 @@ function createTrayImage() {
 let mainWindow = null;
 let petWindow = null;
 let tray = null;
-let server = null;
 let downloadsDir = null;
 let quitting = false;
-let starting = false;
-let restartTimer = null;
-let restartAttempt = 0;
+let backendStopped = false;
 let closeHintShown = false;
 let petSaveTimer = null;
 
@@ -190,7 +190,7 @@ function log(message) {
   console.log(line);
   try {
     fs.mkdirSync(logDir, { recursive: true });
-    fs.appendFileSync(path.join(logDir, "desktop.log"), `${line}\n`);
+    fs.appendFileSync(path.join(logDir, "desktop.log"), `${line}\n`, { mode: 0o600 });
   } catch {
     // Logging must never take the app down.
   }
@@ -201,7 +201,7 @@ function notify(title, body) {
   try {
     new Notification({ title, body, icon: iconPath }).show();
   } catch (error) {
-    log(`notification failed: ${error.message}`);
+    log(`notification failed: ${error?.code ?? "error"}`);
   }
 }
 
@@ -215,27 +215,27 @@ function configureDownloads() {
     downloadsDir = process.env.HERON_DOWNLOADS_DIR || app.getPath("downloads");
     fs.mkdirSync(downloadsDir, { recursive: true });
   } catch (error) {
-    log(`downloads directory unavailable: ${error.message}`);
+    log(`downloads directory unavailable: ${error?.code ?? "error"}`);
     return;
   }
   ipcMain.handle("heron:save-download", async (event, filename, data) => {
-    if (!isAppUrl(event.sender.getURL())) throw new Error("非 Heron 页面的导出请求");
+    if (!senderIsMain(event)) throw new Error("非 Heron 页面的导出请求");
     if (!downloadsDir) throw new Error("下载目录不可用");
     let buffer;
     try {
-      buffer = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data);
+      buffer = Buffer.from(data);
     } catch {
       throw new Error("导出内容格式无效");
     }
     if (buffer.byteLength > 50 * 1024 * 1024) throw new Error("导出文件超过 50MB");
     const target = uniqueSavePath(downloadsDir, String(filename || "heron-export"));
-    await fs.promises.writeFile(target, buffer);
-    log(`export saved: ${target}`);
-    notify("导出完成", `已保存到 ${target}`);
+    await fs.promises.writeFile(target, buffer, { flag: "wx", mode: 0o600 });
+    log("export saved");
+    notify("导出完成", "已保存到下载目录");
     return target;
   });
   ipcMain.handle("heron:pick-directory", async (event, initialPath) => {
-    if (!isAppUrl(event.sender.getURL())) throw new Error("非 Heron 页面的目录选择请求");
+    if (!senderIsMain(event)) throw new Error("非 Heron 页面的目录选择请求");
     const defaultPath =
       typeof initialPath === "string" && initialPath.trim() && fs.existsSync(initialPath.trim())
         ? initialPath.trim()
@@ -250,32 +250,32 @@ function configureDownloads() {
     return result.filePaths[0];
   });
   ipcMain.handle("heron:open-path", async (event, targetPath) => {
-    if (!isAppUrl(event.sender.getURL())) throw new Error("非 Heron 页面的打开路径请求");
+    if (!senderIsMain(event)) throw new Error("非 Heron 页面的打开路径请求");
     if (typeof targetPath !== "string" || !targetPath.trim()) return "";
     const resolved = path.resolve(targetPath.trim());
-    if (!fs.existsSync(resolved)) throw new Error("目录不存在");
+    if (!fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) throw new Error("只能打开已有目录");
     return shell.openPath(resolved);
   });
   ipcMain.handle("heron:notify", async (event, title, body) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsMain(event)) return false;
     notify(String(title || "Heron"), String(body || ""));
     return true;
   });
   ipcMain.handle("heron:show-main", async (event) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event) && !senderIsMain(event)) return false;
     showWindow();
     return true;
   });
   ipcMain.handle("heron:toggle-pet", async (event, visible) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event) && !senderIsMain(event)) return false;
     return togglePetWindow(typeof visible === "boolean" ? visible : undefined);
   });
   ipcMain.handle("heron:get-pet-visible", async (event) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event) && !senderIsMain(event)) return false;
     return Boolean(petWindow && !petWindow.isDestroyed() && petWindow.isVisible());
   });
   ipcMain.handle("heron:move-pet-by", async (event, dx, dy) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event)) return false;
     if (!petWindow || petWindow.isDestroyed()) return false;
     const [x, y] = petWindow.getPosition();
     const nx = Math.round(x + Number(dx || 0));
@@ -286,13 +286,13 @@ function configureDownloads() {
     return true;
   });
   ipcMain.handle("heron:pet-ignore-mouse", async (event, ignore) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event)) return false;
     if (!petWindow || petWindow.isDestroyed()) return false;
     petWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
     return true;
   });
   ipcMain.handle("pet:context-menu", async (event) => {
-    if (!isAppUrl(event.sender.getURL())) return false;
+    if (!senderIsPet(event)) return false;
     if (!petWindow || petWindow.isDestroyed()) return false;
     const sendPetCommand = (command) => {
       if (petWindow && !petWindow.isDestroyed()) petWindow.webContents.send("pet:command", command);
@@ -307,20 +307,24 @@ function configureDownloads() {
     menu.popup({ window: petWindow });
     return true;
   });
-  session.defaultSession.on("will-download", (_event, item) => {
+  session.defaultSession.on("will-download", (event, item, contents) => {
+    if (!ownsPage(contents, mainWindow, backend.current?.baseUrl)) {
+      event.preventDefault();
+      return;
+    }
     try {
       const target = uniqueSavePath(downloadsDir, item.getFilename() || "heron-export");
       item.setSavePath(target);
       item.once("done", (_doneEvent, state) => {
         if (state === "completed") {
-          log(`download saved: ${target}`);
-          notify("导出完成", `已保存到 ${target}`);
+          log("download saved");
+          notify("导出完成", "已保存到下载目录");
         } else {
-          log(`download ${state}: ${target}`);
+          log(`download ${state}`);
         }
       });
     } catch (error) {
-      log(`download handling failed: ${error.message}`);
+      log(`download handling failed: ${error?.code ?? "error"}`);
     }
   });
 }
@@ -331,9 +335,6 @@ function configureDownloads() {
  * never be able to minimise, maximise or close the main window.
  */
 function configureWindowControls() {
-  const senderIsMain = (event) =>
-    Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
-
   ipcMain.handle("heron:window-minimize", (event) => {
     if (!senderIsMain(event)) return false;
     mainWindow.minimize();
@@ -441,7 +442,7 @@ async function fetchInstallerResponse(url, options) {
       return { response, transport: "chromium-net" };
     } catch (error) {
       if (options?.signal?.aborted) throw error;
-      log(`update download: Chromium net stack failed (${error.message}); retrying with Node fetch`);
+      log(`update download: Chromium net stack failed (${error?.code ?? "error"}); retrying with Node fetch`);
     }
   } else {
     log("update download: Electron net stack unavailable, using Node fetch");
@@ -461,9 +462,6 @@ async function fetchInstallerResponse(url, options) {
  * remembered file, after re-hashing it, and takes no path from the renderer.
  */
 function configureUpdates() {
-  const senderIsMain = (event) =>
-    Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
-
   /** @type {{ path: string, sha256: string, version: string } | null} */
   let verifiedInstaller = null;
   /** @type {AbortController | null} */
@@ -479,6 +477,7 @@ function configureUpdates() {
   };
 
   async function readLatestRelease() {
+    const server = backend.current;
     if (!server) throw new Error("本地服务尚未就绪");
     const response = await fetch(`${server.baseUrl}/api/updates`, { signal: AbortSignal.timeout(10_000) });
     if (!response.ok) throw new Error(`读取更新状态失败（HTTP ${response.status}）`);
@@ -494,7 +493,7 @@ function configureUpdates() {
       platform: process.platform,
       version: app.getVersion(),
       updatesDir,
-      feedUrl: process.env.HERON_UPDATE_FEED_URL || "",
+      feedUrl: customFeedUrl()?.origin ?? "",
       downloaded: verifiedInstaller
         ? { version: verifiedInstaller.version, path: verifiedInstaller.path, sha256: verifiedInstaller.sha256 }
         : null,
@@ -579,7 +578,7 @@ function configureUpdates() {
       fs.renameSync(partial, target);
       verifiedInstaller = { path: target, sha256, version: release.version };
       sendProgress({ received, total: total || received, done: true });
-      log(`update downloaded via ${transport}: ${target} (${received} bytes, sha256=${sha256})`);
+      log(`update downloaded via ${transport} (${received} bytes)`);
       return { path: target, bytes: received, sha256, filename: safeName, version: release.version };
     } catch (error) {
       try {
@@ -615,10 +614,9 @@ function configureUpdates() {
     }
     const error = await shell.openPath(installer.path);
     if (error) throw new Error(error);
-    log(`installer launched: ${installer.path}`);
+    log("installer launched");
     notify("正在安装 Heron 更新", "Heron 将退出以便安装；安装完成后在最后一页勾选「运行 Heron」或从开始菜单打开。");
     setTimeout(() => {
-      quitting = true;
       app.quit();
     }, 900);
     return true;
@@ -632,23 +630,33 @@ function configureUpdates() {
     } catch {
       throw new Error("发布页地址无效");
     }
-    if (url.protocol !== "https:") throw new Error("发布页只允许 https 地址");
+    if (url.protocol !== "https:" || !externalLink(url.href, backend.current?.baseUrl)) throw new Error("发布页只允许 https 地址");
     await shell.openExternal(url.toString());
     return true;
   });
 }
 
-function isAppUrl(url) {
-  if (!server) return false;
-  try {
-    return new URL(url).origin === new URL(server.baseUrl).origin;
-  } catch {
-    return false;
-  }
-}
+const senderIsMain = (event) => trustedSender(event, mainWindow, backend.current?.baseUrl);
+const senderIsPet = (event) => trustedSender(event, petWindow, backend.current?.baseUrl, true);
 
-function isExternal(url) {
-  return /^https?:/i.test(url) && !isAppUrl(url);
+function guardNavigation(win, pet = false) {
+  const open = (url) => {
+    const target = externalLink(url, backend.current?.baseUrl);
+    if (target) void shell.openExternal(target).catch(() => log("external link failed"));
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    open(url);
+    return { action: "deny" };
+  });
+  for (const name of ["will-navigate", "will-redirect"]) {
+    win.webContents.on(name, (event, url) => {
+      if (event.isMainFrame === false) return;
+      const destination = event.url ?? url;
+      if (isAppPage(destination, backend.current?.baseUrl, pet)) return;
+      event.preventDefault();
+      if (name === "will-navigate") open(destination);
+    });
+  }
 }
 
 function showWindow() {
@@ -661,64 +669,63 @@ function showWindow() {
   mainWindow.focus();
 }
 
-async function startBackend() {
-  starting = true;
-  let lastError = null;
-  for (let attempt = 0; attempt < 3 && !quitting; attempt += 1) {
+const backend = createBackendRecovery({
+  log,
+  delay,
+  async launch({onExit,attempt,signal}) {
     const port = await findFreePort(8787);
-    log(`starting backend on 127.0.0.1:${port} (attempt ${attempt + 1})`);
-    try {
-      server = await startServer({
-        entry: path.join(appRoot, "dist", "server", "index.js"),
-        port,
-        dataDir,
-        logDir,
-        cwd: appRoot,
-        env: { HERON_DESKTOP: "1", HERON_WORKSPACE_ROOT: dataDir, HERON_LEGACY_DATA_DIR: legacyDataDir },
-        onOutput: (text) => process.stdout.write(`[server] ${text}`),
-        onExit: handleServerExit,
-      });
-      starting = false;
-      restartAttempt = 0;
-      log(`backend ready at ${server.baseUrl} (data=${dataDir})`);
-      return;
-    } catch (error) {
-      lastError = error;
-      log(error.message);
-      await delay(600);
-    }
-  }
-  starting = false;
-  throw lastError ?? new Error("无法启动本地服务");
-}
-
-function handleServerExit({ code, signal }) {
-  if (quitting || starting) return;
-  server = null;
-  log(`backend exited unexpectedly (code=${code}, signal=${signal ?? "-"})`);
-  scheduleRestart();
-}
-
-function scheduleRestart() {
-  if (quitting || restartTimer) return;
-  restartAttempt += 1;
-  if (restartAttempt > 5) {
-    log("backend restart limit reached");
+    signal.throwIfAborted();
+    log(`starting backend on 127.0.0.1:${port} (attempt ${attempt})`);
+    const handle = await startServer({
+      entry: path.join(appRoot, "dist", "server", "index.js"),
+      port,
+      dataDir,
+      logDir,
+      cwd: appRoot,
+      env: { HERON_DESKTOP: "1", HERON_WORKSPACE_ROOT: dataDir, HERON_LEGACY_DATA_DIR: legacyDataDir },
+      onOutput: (text) => process.stdout.write(`[server] ${text}`),
+      onExit,
+      signal,
+    });
+    log(`backend ready at ${handle.baseUrl}`);
+    return handle;
+  },
+  async reload(handle) {
+    const windows = [];
+    if (mainWindow && !mainWindow.isDestroyed()) windows.push(mainWindow.loadURL(handle.baseUrl));
+    if (petWindow && !petWindow.isDestroyed()) windows.push(petWindow.loadURL(`${handle.baseUrl}/?mode=pet`));
+    await Promise.all(windows);
+  },
+  onLimit() {
     notify("Heron 服务已停止", "多次重启失败，请查看日志后重新打开 Heron。");
-    return;
-  }
-  const wait = Math.min(30_000, 1_000 * 2 ** (restartAttempt - 1));
-  log(`restarting backend in ${wait}ms`);
-  restartTimer = setTimeout(async () => {
-    restartTimer = null;
-    try {
-      await startBackend();
-      if (mainWindow && !mainWindow.isDestroyed()) await mainWindow.loadURL(server.baseUrl);
-    } catch (error) {
-      log(`restart failed: ${error.message}`);
-      scheduleRestart();
-    }
-  }, wait);
+  },
+});
+
+const { createTracker, sendCommand } = require("./lib/skydive.cjs");
+const tracker = createTracker({
+  file: path.join(userData,"skydive-consent.json"),
+  request: (user,body) => sendCommand(backend.current?.child,user,body),
+  available: () => process.platform === "win32" && !!tray && !tray.isDestroyed() && !quitting,
+  idle: () => powerMonitor.getSystemIdleState(120) !== "active",
+  createObserver: () => require("./lib/skydive-vision.cjs").openObserver(nativeImage),
+  notify: (status,active) => {
+    tray?.setToolTip(active ? "Heron · 桌面活动 · "+status : "Heron");
+    rebuildTrayMenu();
+  },
+  confirm: async (message,detail,highCost=false) => (await dialog.showMessageBox(mainWindow,{
+    type:highCost?"warning":"question",title:"Heron · Open Skydive",message,detail,buttons:["取消", highCost?"确认费用并开启":"确认"],defaultId:0,cancelId:0,
+  })).response===1,
+});
+function configureSkydive() {
+  ipcMain.handle("heron:skydive", (event,input) => {
+    if (!senderIsMain(event)) throw Error("仅限本机主窗口");
+    if (input?.action==="bind") return tracker.bind(typeof input.user==="string" ? input.user : null);
+    return tracker.command(input);
+  });
+  powerMonitor.on("lock-screen",()=>tracker.hold("lock",true));
+  powerMonitor.on("unlock-screen",()=>tracker.hold("lock",false));
+  powerMonitor.on("suspend",()=>tracker.hold("sleep",true));
+  powerMonitor.on("resume",()=>tracker.hold("sleep",false));
 }
 
 function createWindow() {
@@ -796,24 +803,19 @@ function createWindow() {
     mainWindow = null;
   });
   mainWindow.once("ready-to-show", () => {
-    if (!startHidden || isE2E) mainWindow.show();
+    if (!startHidden) mainWindow.show();
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isExternal(url)) void shell.openExternal(url);
-    return { action: "deny" };
+  guardNavigation(mainWindow);
+  mainWindow.webContents.on("render-process-gone",()=>tracker.bind(null));
+  mainWindow.webContents.on("did-start-navigation",(details)=>{
+    if (details.isMainFrame && !details.isSameDocument) tracker.bind(null);
   });
-  mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (isAppUrl(url)) return;
-    event.preventDefault();
-    if (isExternal(url)) void shell.openExternal(url);
-  });
-  mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => {
-    log(`did-fail-load code=${code} ${description} ${url}`);
-  });
+  mainWindow.webContents.on("did-fail-load", (_event, code) => log("did-fail-load code=" + code));
   mainWindow.loadFile(path.join(__dirname, "splash.html"));
 }
 
 function createPetWindow() {
+  const server = backend.current;
   if (isE2E || !server) return null;
   if (petWindow && !petWindow.isDestroyed()) return petWindow;
   const workArea = screen.getPrimaryDisplay().workArea;
@@ -871,10 +873,7 @@ function createPetWindow() {
   petWindow.on("closed", () => {
     petWindow = null;
   });
-  petWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isExternal(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
+  guardNavigation(petWindow, true);
   petWindow.once("ready-to-show", () => {
     if (petWindow && !petWindow.isDestroyed() && loadPetState().visible) {
       petWindow.showInactive();
@@ -887,7 +886,7 @@ function createPetWindow() {
 }
 
 function togglePetWindow(forceVisible) {
-  if (isE2E || !server) return false;
+  if (isE2E || !backend.current) return false;
   if (!petWindow || petWindow.isDestroyed()) {
     savePetState({ visible: true });
     createPetWindow();
@@ -914,6 +913,7 @@ function rebuildTrayMenu() {
   const petVisible = Boolean(petWindow && !petWindow.isDestroyed() && petWindow.isVisible());
   const menu = Menu.buildFromTemplate([
     { label: "打开 Heron 主窗口", click: showWindow },
+    ...(tracker.active ? [{ label:"暂停桌面活动 · "+tracker.status, click:()=>void tracker.pause().catch(error=>dialog.showErrorBox("暂停桌面活动",error.message)) }] : []),
     {
       label: "显示陪伴桌宠",
       type: "checkbox",
@@ -941,7 +941,6 @@ function rebuildTrayMenu() {
     {
       label: "退出 Heron",
       click: () => {
-        quitting = true;
         app.quit();
       },
     },
@@ -960,7 +959,7 @@ function createTray() {
     tray.on("double-click", showWindow);
     log("tray created");
   } catch (error) {
-    log(`tray unavailable: ${error.message}`);
+    log(`tray unavailable: ${error?.code ?? "error"}`);
   }
 }
 
@@ -1015,28 +1014,32 @@ function buildMenu() {
 }
 
 async function boot() {
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(permission));
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(allowPermission(mainWindow, backend.current?.baseUrl, contents, permission, details));
   });
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) =>
-    ["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(permission),
+  session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+    allowPermission(mainWindow, backend.current?.baseUrl, contents, permission, details, origin),
   );
+  configureSkydive();
   configureDownloads();
   configureWindowControls();
   configureUpdates();
   Menu.setApplicationMenu(buildMenu());
   createWindow();
   try {
-    await startBackend();
+    await backend.start();
   } catch (error) {
-    log(`startup failed: ${error.message}`);
+    if (quitting) return;
+    log(`startup failed: ${error?.code ?? "error"}`);
     if (!isE2E) dialog.showErrorBox("Heron 启动失败", error.message);
     app.exit(1);
     return;
   }
-  if (mainWindow && !mainWindow.isDestroyed()) await mainWindow.loadURL(server.baseUrl);
-  if (!isE2E && loadPetState().visible) createPetWindow();
+  if (quitting) return;
   createTray();
+  if (mainWindow && !mainWindow.isDestroyed() && backend.current) await mainWindow.loadURL(backend.current.baseUrl);
+  if (quitting) return;
+  if (!isE2E && loadPetState().visible) createPetWindow();
   app.on("activate", showWindow);
 }
 
@@ -1046,16 +1049,19 @@ if (!gotLock) {
 } else {
   app.on("second-instance", showWindow);
   app.whenReady().then(boot).catch((error) => {
-    log(`boot failed: ${error.stack ?? error.message}`);
+    if (quitting) return;
+    log(`boot failed: ${error.name}`);
     if (!isE2E) dialog.showErrorBox("Heron 启动失败", String(error.message ?? error));
-    app.exit(1);
+    void backend.stop().catch((error) => log(`backend stop failed: ${error?.code ?? "error"}`)).finally(() => app.exit(1));
   });
 }
 
 app.on("before-quit", (event) => {
+  if (backendStopped) return;
+  event.preventDefault();
   if (quitting) return;
   quitting = true;
-  if (restartTimer) clearTimeout(restartTimer);
+  tracker.bind(null);
   if (petWindow && !petWindow.isDestroyed()) {
     try {
       petWindow.destroy();
@@ -1064,14 +1070,13 @@ app.on("before-quit", (event) => {
     }
     petWindow = null;
   }
-  const active = server;
-  server = null;
-  if (!active) return;
-  event.preventDefault();
-  active
+  backend
     .stop()
-    .catch((error) => log(`server stop failed: ${error.message}`))
-    .finally(() => app.quit());
+    .catch((error) => log(`server stop failed: ${error?.code ?? "error"}`))
+    .finally(() => {
+      backendStopped = true;
+      app.quit();
+    });
 });
 
 app.on("will-quit", () => {
@@ -1091,10 +1096,10 @@ app.on("window-all-closed", () => {
 });
 
 process.on("uncaughtException", (error) => {
-  log(`uncaught exception: ${error.stack ?? error.message}`);
+  log(`uncaught exception: ${error.name}`);
 });
 process.on("unhandledRejection", (reason) => {
-  log(`unhandled rejection: ${reason instanceof Error ? reason.stack : String(reason)}`);
+  log(`unhandled rejection: ${reason instanceof Error ? reason.name : "unknown"}`);
 });
 
-log(`main process started (packaged=${isPackaged}, root=${appRoot}, data=${dataDir})`);
+log(`main process started (packaged=${isPackaged})`);

@@ -78,6 +78,7 @@ export interface ShoppingRushResult {
 }
 
 export interface ShoppingRushOptions {
+  cartCheck?: import("../../../cart-approval.js").CartCheck;
   fetchImpl?: typeof fetch;
   skipPublicUrlCheck?: boolean;
   /** Optional browser profile directory for persistent logged-in add-to-cart automation. */
@@ -320,7 +321,33 @@ const OFFICIAL_BRAND_STORE_ALIASES: Array<{
 const profileMutexes = new Map<string, Promise<void>>();
 const activeLoginProfiles = new Set<string>();
 
-async function withProfileLock<T>(profileDir: string | undefined, fn: () => Promise<T>): Promise<T> {
+// Only a browser context may be reused, never a price, item or page. The
+// profile lock gives login, logout and foreground tools priority over an idle tab.
+type IdleSession={context:BrowserContext;timer:NodeJS.Timeout;owner:object};
+const idleSessions=new Map<string,IdleSession>();
+function takeIdle(key:string){
+  const saved=idleSessions.get(key);
+  if(saved){clearTimeout(saved.timer);idleSessions.delete(key)}
+  return saved;
+}
+function parkSearch(key:string,owner:object,context:BrowserContext){
+  const timer=setTimeout(()=>{
+    if(idleSessions.get(key)?.context===context)
+      void releaseSearchSession(key,owner);
+  },12*60_000);
+  timer.unref();
+  idleSessions.set(key,{context,owner,timer});
+}
+async function releaseSearchSession(key:string,owner:object){
+  await withProfileLock(key,async()=>{
+    if(idleSessions.get(key)?.owner===owner)await takeIdle(key)?.context.close().catch(()=>{});
+  },true);
+}
+export async function releaseShoppingReads(owner:object){
+  await Promise.all([...idleSessions].filter(([,entry])=>entry.owner===owner).map(([key])=>releaseSearchSession(key,owner)));
+}
+
+async function withProfileLock<T>(profileDir: string | undefined, fn: () => Promise<T>,reuse=false): Promise<T> {
   if (!profileDir) return fn();
   const key = path.resolve(profileDir);
   const prev = profileMutexes.get(key) ?? Promise.resolve();
@@ -332,6 +359,7 @@ async function withProfileLock<T>(profileDir: string | undefined, fn: () => Prom
   profileMutexes.set(key, chained);
   await prev;
   try {
+    if(!reuse)await takeIdle(key)?.context.close().catch(()=>{});
     return await fn();
   } finally {
     release();
@@ -934,6 +962,8 @@ export async function openShoppingPlatformLogin(params: {
   platform: ShoppingPlatform;
   userDir?: string;
   profileDirOverride?: string;
+  /** Keep test logins in the dedicated browser profile without exporting a separate cookie file. */
+  browserProfileOnly?: boolean;
   loginUrlOverride?: string;
   targetUrl?: string;
   headlessOverride?: boolean;
@@ -1004,7 +1034,7 @@ export async function openShoppingPlatformLogin(params: {
           args: VISIBLE_LAUNCH_ARGS,
         });
         await attachStealthAndSafetyGuards(context);
-        await restoreCookieVault(context, profileDir);
+        if (!params.browserProfileOnly) await restoreCookieVault(context, profileDir);
 
         const page = context.pages()[0] ?? (await context.newPage());
         await page.goto(entryUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
@@ -1020,7 +1050,8 @@ export async function openShoppingPlatformLogin(params: {
 
         const openedAt = Date.now();
         const deadline = openedAt + maxWaitMs;
-        let tmallSsoSynced = params.platform !== "taobao" || isMockOverride;
+        // A browser-only Taobao login does not need a second Tmall redirect.
+        let tmallSsoSynced = params.platform !== "taobao" || isMockOverride || !!params.browserProfileOnly;
 
         while (Date.now() < deadline && !closedByUser) {
           const currentUrl = page.url();
@@ -1069,7 +1100,7 @@ export async function openShoppingPlatformLogin(params: {
           if (
             genuinelyOffLoginAndRisk &&
             minDwellElapsed &&
-            (cookieEval.authenticated || Boolean(pageState.domNick))
+            (cookieEval.authenticated || (!params.browserProfileOnly && Boolean(pageState.domNick)))
           ) {
             // Ensure `.tmall.com` cross-domain SSO cookies are minted before closing Taobao login window!
             if (params.platform === "taobao" && !tmallSsoSynced) {
@@ -1086,7 +1117,7 @@ export async function openShoppingPlatformLogin(params: {
 
             await page.waitForTimeout(1000).catch(() => undefined);
             const finalCookies = await context.cookies().catch(() => cookies);
-            saveCookieVault(profileDir, params.platform, finalCookies);
+            if (!params.browserProfileOnly) saveCookieVault(profileDir, params.platform, finalCookies);
             const finalEval = evaluatePlatformAuthCookies(params.platform, finalCookies);
             const hint = finalEval.accountHint || maskAccountName(pageState.domNick);
             const now = new Date().toISOString();
@@ -1096,7 +1127,7 @@ export async function openShoppingPlatformLogin(params: {
               accountHint: hint,
               verifiedAt: now,
               lastCheckAt: now,
-              tmallReady: params.platform === "taobao" ? true : undefined,
+              tmallReady: params.platform === "taobao" ? (params.browserProfileOnly ? finalEval.hasTmallSso : true) : undefined,
             });
             return {
               ok: true,
@@ -1104,7 +1135,9 @@ export async function openShoppingPlatformLogin(params: {
               accountHint: hint,
               message:
                 `✓ ${platformLabel}登录与验证已完成${hint ? `（账号：${hint}）` : ""}！` +
-                (params.platform === "taobao"
+                (params.browserProfileOnly
+                  ? "请通过商品搜索确认浏览器登录状态。"
+                  : params.platform === "taobao"
                   ? "淘宝与天猫（.taobao.com + .tmall.com）双域会话级 Cookie 已完整加密落盘保存在本机，"
                   : "本机原生京东登录会话 Cookie 已持久化保存，") +
                 "现在可直接免密钥精准检索旗舰店单品、实时查库存并自动加入购物车。",
@@ -1118,7 +1151,7 @@ export async function openShoppingPlatformLogin(params: {
         const lastCookies = await context.cookies().catch(() => [] as Cookie[]);
         const lastEval = evaluatePlatformAuthCookies(params.platform, lastCookies);
         if (lastEval.authenticated) {
-          saveCookieVault(profileDir, params.platform, lastCookies);
+          if (!params.browserProfileOnly) saveCookieVault(profileDir, params.platform, lastCookies);
           const now = new Date().toISOString();
           writeSessionMeta(profileDir, {
             platform: params.platform,
@@ -1170,7 +1203,7 @@ export async function searchShoppingProducts(
     limit?: number;
     searchUrlOverride?: string;
   },
-  options: ShoppingRushOptions = {},
+  options: ShoppingRushOptions & { requireSignedInProfile?: boolean; readOwner?:object } = {},
 ): Promise<ShoppingSearchOutcome> {
   const effectiveQuery = normalizeOfficialShopSearchQuery(input.platform, input.keyword, input.shopName);
   const searchUrl =
@@ -1220,11 +1253,23 @@ export async function searchShoppingProducts(
   const launchMode = resolveBackgroundHeadlessMode(options.headlessOverride);
   const hostIdentity = await getHostBrowserIdentity(executablePath, chromium);
 
+  const reusable=!!(input.platform==="jd"&&options.readOwner&&profileDir&&!options.cookieHeader&&
+    options.headlessOverride!==false&&!input.searchUrlOverride);
   return withProfileLock(profileDir, async () => {
     let browser: Browser | undefined;
     let context: BrowserContext | undefined;
+    let keep=false;
+    const key=profileDir&&path.resolve(profileDir);
+    const saved=reusable&&key?takeIdle(key):undefined;
+    if(saved){
+      if(saved.owner===options.readOwner&&saved.context.browser()?.isConnected()!==false)context=saved.context;
+      else await saved.context.close().catch(()=>{});
+    }
+    const resumed=!!context;
     try {
-      if (profileDir) {
+      if(context){
+        // Use a new page per read, with no old DOM or response listeners.
+      }else if (profileDir) {
         fs.mkdirSync(profileDir, { recursive: true });
         context = await chromium.launchPersistentContext(profileDir, {
           executablePath,
@@ -1248,11 +1293,17 @@ export async function searchShoppingProducts(
           timezoneId: "Asia/Shanghai",
         });
       }
-      await attachStealthAndSafetyGuards(context);
-      context.on("page", (newPage) => {
-        void applyNativeClientHints(context!, newPage, hostIdentity);
-      });
-      await restoreCookieVault(context, profileDir);
+      if(!resumed){
+        await attachStealthAndSafetyGuards(context);
+        context.on("page", (newPage) => {
+          void applyNativeClientHints(context!, newPage, hostIdentity);
+        });
+        // Never overwrite an active profile with a potentially stale snapshot.
+        if(input.platform !== "taobao" || !options.requireSignedInProfile){
+          const live=evaluatePlatformAuthCookies(input.platform,await context.cookies());
+          if(!live.authenticated)await restoreCookieVault(context, profileDir);
+        }
+      }
 
       const injectedCookies = parseCookieHeaderToPlaywrightCookies(input.platform, options.cookieHeader);
       if (injectedCookies.length > 0) {
@@ -1271,13 +1322,13 @@ export async function searchShoppingProducts(
         href: string;
         outOfStock: boolean;
       }> = [];
-      let jdSearchApi403 = false;
+      let jdSearchApiBlocked = false;
       if (input.platform === "jd") {
         page.on("response", async (res) => {
           const u = res.url();
-          if (/api\.m\.jd\.com.*search-pc/i.test(u)) {
-            if (res.status() === 403) {
-              jdSearchApi403 = true;
+          if (/^https:\/\/api\.m\.jd\.com\/[^#]*search-pc/i.test(u)) {
+            if (res.status() === 403 || res.status() === 429) {
+              jdSearchApiBlocked = true;
               return;
             }
             try {
@@ -1321,7 +1372,9 @@ export async function searchShoppingProducts(
         });
       }
 
-      await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: options.timeoutMs ?? 20_000 });
+      const listResponse=await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: options.timeoutMs ?? 20_000 });
+      const limited=listResponse?.status()===403||listResponse?.status()===429;
+      if(listResponse?.status()===401)return {ok:false,status:"needs_login",searchUrl,hits:[],exactHits:[],message:platformLabel+"登录态失效。"};
       const isLocalOverride = Boolean(input.searchUrlOverride && /^http:\/\/127\.0\.0\.1/i.test(input.searchUrlOverride));
       await page.waitForTimeout(isLocalOverride ? 650 : 2800);
 
@@ -1342,13 +1395,13 @@ export async function searchShoppingProducts(
           exactHits: [],
           searchUrl,
           message:
-            `搜索${platformLabel}商品需要先完成本机抢购浏览器扫码登录（无需申请任何联盟 API Key）。` +
+            `搜索${platformLabel}商品需要先完成本机抢购浏览器扫码登录。` +
             `请直接调用 ${input.platform === "jd" ? "jd_browser_login" : "taobao_browser_login"} 弹出登录窗口扫码。`,
         };
       }
 
       if (
-        jdSearchApi403 ||
+        limited || jdSearchApiBlocked ||
         RATE_LIMIT_OR_RISK_URL_RE.test(finalUrl) ||
         /(PC频控页|京东验证|安全验证|滑块验证|访问验证|抱歉由于访问频繁导致无法搜索|访问过于频繁)/.test(
           `${pageSnap.title} ${pageSnap.bodySample}`,
@@ -1548,7 +1601,13 @@ export async function searchShoppingProducts(
 
       const cookies = await context.cookies().catch(() => [] as Cookie[]);
       const auth = evaluatePlatformAuthCookies(input.platform, cookies);
-      if (auth.authenticated && profileDir) {
+      if (options.requireSignedInProfile && !auth.authenticated) {
+        return {
+          ok: false, status: "needs_login", hits: [], exactHits: [], searchUrl,
+          message: `${platformLabel}已绑定的浏览器会话没有有效登录态，请在 Heron 中重新扫码。`,
+        };
+      }
+      if (auth.authenticated && profileDir && !options.requireSignedInProfile) {
         saveCookieVault(profileDir, input.platform, cookies);
         const prev = readSessionMeta(profileDir);
         writeSessionMeta(profileDir, {
@@ -1608,6 +1667,7 @@ export async function searchShoppingProducts(
         };
       }
 
+      keep=reusable&&auth.authenticated;
       const headerNote =
         exactHits.length > 0
           ? `已在${platformLabel}精准匹配到 ${exactHits.length} 个符合目标店铺与型号的商品（共返回 ${topHits.length} 个候选）：`
@@ -1633,10 +1693,18 @@ export async function searchShoppingProducts(
         message: `${platformLabel}浏览器搜索异常（${error instanceof Error ? error.message : String(error)}），官方搜索页：${searchUrl}`,
       };
     } finally {
-      await context?.close().catch(() => undefined);
+      if(keep&&key&&context&&options.readOwner){
+        // Leave no remote page polling in the background during the interval.
+        const parked=await context.newPage().catch(()=>undefined);
+        if(parked){
+          await Promise.all(context.pages().filter(p=>p!==parked).map(p=>p.close().catch(()=>{})));
+          if(context.pages().length===1)parkSearch(key,options.readOwner,context);
+          else await context.close().catch(()=>{});
+        }else await context.close().catch(()=>{});
+      }else await context?.close().catch(() => undefined);
       await browser?.close().catch(() => undefined);
     }
-  });
+  },reusable);
 }
 
 /** Parse HTML or JSON product page into a structured `ShoppingInspection`. */
@@ -1957,6 +2025,7 @@ export async function inspectAndRushAddToCart(
     Boolean(probeUrl) && !options.disableBrowser && (input.autoAddToCart ?? true);
   if (shouldLaunchBrowser) {
     const browserResult = await tryPlaywrightSafeAddToCart({
+      cartCheck:options.cartCheck,
       platform: input.platform,
       productUrl: probeUrl,
       skuId: inferredSku,
@@ -2140,6 +2209,7 @@ export async function inspectAndRushAddToCart(
 }
 
 async function tryPlaywrightSafeAddToCart(params: {
+  cartCheck?:ShoppingRushOptions["cartCheck"];
   platform: ShoppingPlatform;
   productUrl: string;
   skuId?: string;
@@ -2541,6 +2611,10 @@ async function tryPlaywrightSafeAddToCart(params: {
         };
       }
 
+      const confirm=params.cartCheck?.({platform:params.platform,sku:params.skuId??"",title:cleanTitle??params.fallbackTitle,price:parsedPrice,quantity:params.quantity});
+      if(!confirm)return {status:"spec_confirmation_needed",title:cleanTitle,price:parsedPrice,authenticated:activeAuth.authenticated,detail:"请核实商品规格、价格并在收件箱确认加购。结果未明确时不重复加购。"};
+      let confirmed=false;
+      try {
       const clicked = await page.evaluate(
         ({ safePattern, forbiddenPattern }) => {
           const safeRe = new RegExp(safePattern, "i");
@@ -2728,6 +2802,7 @@ async function tryPlaywrightSafeAddToCart(params: {
         saveCookieVault(params.profileDir, params.platform, endCookies);
       }
 
+      confirmed=true;
       return {
         status: "added_to_cart",
         title: cleanTitle,
@@ -2736,6 +2811,7 @@ async function tryPlaywrightSafeAddToCart(params: {
         selectedSpecs,
         authenticated: true,
       };
+      } finally { confirm(confirmed); }
     } catch {
       return undefined;
     } finally {

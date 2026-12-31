@@ -59,7 +59,6 @@ const HISTORY_SOURCE_LABEL: Record<string, string> = {
 
 const BUILTIN_TOOL_LABELS: Record<string, string> = {
   fetch_url: "网页正文抓取",
-  web_search: "联网搜索",
   recall_memory: "长期记忆检索",
   remember_fact: "写入长期记忆",
   read_profile: "读取用户画像",

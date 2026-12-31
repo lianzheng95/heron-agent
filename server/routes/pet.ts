@@ -752,7 +752,7 @@ export function registerPetAndActivityRoutes(
       return;
     }
     res.setHeader("Content-Type", "video/mp4");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-store");
     res.send(fs.readFileSync(file));
   });
 

@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { runArxivSearch } from "./arxiv-search.js";
 import { safeFetchText, stripHtml } from "../../net.js";
 import type { SourceItem } from "../../types.js";
 import type { PluginManifest } from "../types.js";
@@ -109,13 +110,13 @@ export async function testArxivConnection(
 
 /**
  * arXiv is a source plugin: it watches queries, and it owns the narrow prompt
- * fragment that only arXiv workers see. The citation/GitHub tools come from
- * other plugins, so an arXiv worker never receives their instructions.
+ * fragment that only arXiv workers see. GitHub code search belongs to the
+ * research plugin and has its own permissions.
  */
 export const arxivPlugin: PluginManifest = {
   id: "arxiv",
   name: "arXiv",
-  description: "按分类、关键词或作者监控 arXiv 新论文，支持引用数与代码检索等配套工具。",
+  description: "按分类、关键词或作者监控 arXiv 新论文，支持代码检索等配套工具。",
   icon: "📄",
   category: "source",
   version: "1.0.0",
@@ -151,9 +152,11 @@ export const arxivPlugin: PluginManifest = {
   tools: [
     {
       name: "arxiv_search",
+      keywords: "论文 文献 预印本 papers",
+      execute: runArxivSearch,
       label: "搜索 arXiv",
       description:
-        "Search arXiv by topic and return the newest matching papers with title, link, date, authors and abstract. Use it when the item mentions a method or topic you need context on.",
+        "多词主题请用英文短语限定标题或摘要，如 ti:\"machine learning\" OR abs:\"machine learning\"。逐项核对主题，禁止凑数。Search up to 20 papers. Combine fields with AND, e.g. all:agent AND submittedDate:[YYYYMMDD0000 TO YYYYMMDD2359]. Check published dates. Query one returned ID for its cached abstract. After 429 stop new searches.",
       risk: "read",
       parameters: {
         type: "object",
@@ -168,7 +171,7 @@ export const arxivPlugin: PluginManifest = {
   ],
   workerInstructions: [
     "这个任务处理的是 arXiv 来源的一条论文：先判断它是否真的符合用户的关注标准。",
-    "需要判断引用影响力时用 citations_lookup；需要确认有没有开源实现时用 github_search_code 或以 web_fetch 打开论文页；需要了解同一主题的其它工作时用 arxiv_search。",
+    "需要确认有没有开源实现时用 github_search_code 或以 web_fetch 打开论文页；需要了解同一主题的其它工作时用 arxiv_search。",
   ].join("\n"),
   chatHint: "可以按分类/关键词检索 arXiv 论文。",
   test: () => testArxivConnection(),

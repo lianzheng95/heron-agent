@@ -1,76 +1,61 @@
 # 信息源与插件总览（当前实现）
 
-> 状态：与插件化之后的代码一致（2026-12-14）。这份文档回答两件事：**现在有哪些信息源**、**每个来源与它配套的工具是什么**。
+> 2026-12-29 按内置注册表核对。每个来源的测试范围和证据见[能力与测试矩阵](./capability-matrix.md)。
 > 插件系统本身怎么工作见 [`plugins.md`](./plugins.md)；自进化见 [`evolution.md`](./evolution.md)；定时询问见 [`profile-probe.md`](./profile-probe.md)。
 
 ## 0. 一句话
 
 Heron 的每一个能力都是一个**插件**：一个来源、一个通道、一组工具，或一个常驻循环。插件在左侧「插件」页开关和配置，热插拔、不需要重启；**每个 worker 只拿到自己那条任务所属插件的工具和提示词片段**，不会看到其它插件的系统指令。
 
-## 1. 统计（当前共 60 个插件、57 种来源类型、230 个插件工具）
+## 1. 共 45 个插件、40 种来源类型、193 个插件工具
 
 | # | 插件 | 分类 | 默认 | 提供的来源类型 | 工具 | 说明 |
 |---|---|---|---|---|---|---|
-| 1 | 核心能力 `core` | core（锁定） | 开 | — | `remember` `notify_user` `read_file` `list_files` `list_activities` | 长期记忆、即时通知、授权目录内文本与 `.pdf / .docx` 简历文档读取、全系统与本机外部文件 Diff 足迹检索；不可关闭 |
-| 2 | arXiv `arxiv` | source | 开 | `arxiv` | `arxiv_search` | 按分类/关键词轮询新论文 |
-| 3 | RSS / Atom `rss` | source | 开 | `rss` | — | 任意公开 feed；读正文用 `web_fetch` |
-| 4 | 日历（ICS）`calendar` | source | 开 | `calendar` | `calendar_upcoming` `calendar_search` | ICS 订阅；问答「接下来有什么安排」 |
-| 5 | GitHub 仓库动态 `github` | source | 开 | `github` | `github_repo_releases` `github_repo_issues` | 轮询公开/私有仓库 Releases、Issues 与 PR（支持可选 Token 与重试/限流保护） |
-| 6 | Hacker News `hackernews` | source | 开 | `hackernews` | `hn_top_stories` `hn_search` | 免 Key 追踪 HN 首页热门、Show HN / Ask HN 与关键词讨论 |
-| 7 | Hugging Face 论文与模型 `huggingface` | source | 开 | `huggingface` | `hf_daily_papers` `hf_search_models` | 追踪 HF 每日精选论文、热门开源模型与数据集（支持可选 Token 与镜像地址） |
-| 8 | 本地知识库（Obsidian）`obsidian` | source | 关 | `obsidian` | `notes_recent` `notes_search` `notes_read` | 离线监听本地 Obsidian/Markdown 目录增量变更，支持标签与双链检索（`realpathSync` 隔离） |
-| 9 | YouTube 频道更新 `youtube` | source | 开 | `youtube` | `youtube_channel_videos` | 免 API Key 订阅 YouTube 频道（`UC...` / `@handle`）与播放列表公开 Atom Feed |
-| 10 | Reddit 社区动态 `reddit` | source | 开 | `reddit` | `reddit_subreddit` `reddit_search` | 订阅指定 Subreddit 热门/最新/高分帖与关键词检索（支持可选 OAuth Token） |
-| 11 | Notion 页面与数据库 `notion` | source | 关 | `notion` | `notion_search` `notion_read_page` `notion_query_database` | 通过 Integration Token 追踪 Notion 页面/数据库编辑更新与正文阅读 |
-| 12 | 本地邮件归档 `mail_archive` | source | 关 | `mail_archive` | `mail_recent` `mail_search` | 离线解析本地 `.eml` / `.mbox` 归档（RFC 2047 解码、MIME 正文与附件提取） |
-| 13 | 本地天气与气象提醒 `weather` | source | 开 | `weather` | `weather_forecast` | 免 Key 接入 Open-Meteo，支持每日预报与高低温/强降水/雷暴预警 |
-| 14 | V2EX 技术社区 `v2ex` | source | 开 | `v2ex` | `v2ex_topics` | 追踪 V2EX 热门/最新/指定节点讨论，支持可选 API v2 Token |
-| 15 | Todoist 待办事项 `todoist` | source | 关 | `todoist` | `todoist_tasks` `todoist_add_task` | 通过个人 API Token 追踪到期/逾期与项目待办，支持幂等重试新建任务 |
-| 16 | 汇率与行情提醒 `finance_fx` | source | 开 | `finance_fx` | `fx_rates` `crypto_quote` | 免 Key 接入 Frankfurter 法币汇率与 CoinGecko 加密行情，支持阈值预警与换算 |
-| 16b | A股行情与量化盯盘 `ashare` | source | 开 | `ashare` | `ashare_quote` `ashare_quant_analyze` `ashare_screen` | 免 Key 双源实时盘口（腾讯/东财主备）与前复权日K/60分K（腾讯/新浪主备），内置多因子量化打分、买卖区间/止盈止损价与波动率建议仓位提醒；严禁代客交易 |
-| 17 | 高德地图 `amap` | source | 关 | `amap` | `amap_route` `amap_search_poi` `amap_geocode` | 官方 Web 服务 API：通勤路况拥堵预警、驾车/公交/步行路线、POI 检索与地理编码 |
-| 18 | IMAP 实时邮箱 `imap_mail` | source | 关 | `imap_mail` | `imap_recent` `imap_search` | 原生 TLS IMAP 实时邮箱轮询，内置网易 163/126/Yeah/企业邮（含 `IMAP ID` 握手）、QQ、Gmail、Outlook 预设 |
-| 19 | 滴答清单 `ticktick` | source | 关 | `ticktick` | `ticktick_tasks` `ticktick_add_task` | 官方 Open API（支持国内版 `dida365.com` 与国际版 `ticktick.com`），到期/逾期追踪与建任务 |
-| 20 | 语雀知识库 `yuque` | source | 关 | `yuque` | `yuque_search` `yuque_read_doc` `yuque_repo_docs` | 语雀 REST API v2：知识库文档增量追踪、全文检索与 Markdown 正文阅读 |
-| 21 | Linear 项目追踪 `linear` | source | 关 | `linear` | `linear_issues` `linear_create_issue` | Linear GraphQL API：指派/团队 Issue 追踪与新建 Issue |
-| 22 | Raindrop.io 书签 `raindrop` | source | 关 | `raindrop` | `raindrop_bookmarks` `raindrop_add_bookmark` | Raindrop.io REST API：书签收藏轮询、标签/关键词检索与快速收藏 |
-| 23 | Readwise 阅读与划线 `readwise` | source | 关 | `readwise` | `readwise_highlights` `readwise_reader_list` | Readwise REST API：同步划线笔记与 Reader 稍后阅读列表 |
-| 24 | CalDAV 双向日历 `caldav` | source | 关 | `caldav` | `caldav_events` `caldav_create_event` | 标准 RFC 4791 CalDAV（兼容 iCloud / Nextcloud / Fastmail），支持日程轮询与写入 |
-| 25 | 开源包与漏洞追踪 `npm_pypi` | source | 开 | `npm_pypi` | `package_info` `package_vulns` | 免 Key 追踪 npm / PyPI 新版本发布与 Google OSV.dev 已知 CVE/GHSA 漏洞 |
-| 26 | 站点可用性与证书巡检 `uptime` | source | 开 | `uptime` | `uptime_check` | 免 Key 巡检公开站点 HTTP 存活、延迟、关键词与 HTTPS TLS 证书到期天数 |
-| 27 | GitLab 仓库与流水线 `gitlab` | source | 关 | `gitlab` | `gitlab_merge_requests` `gitlab_issues` `gitlab_pipelines` | GitLab REST API v4（兼容自建实例）：追踪 MR、Issue、Release 与 CI 流水线 |
-| 28 | Sentry 线上异常 `sentry` | source | 关 | `sentry` | `sentry_issues` `sentry_issue_detail` | Sentry REST API：监控项目未解决报错、按级别/事件数筛选与详情查询 |
-| 29 | Jira 工单追踪 `jira` | source | 关 | `jira` | `jira_search` `jira_issue` | 兼容 Atlassian Cloud 与 Server/DC：JQL 工单轮询、检索与 ADF 正文解析 |
-| 30 | 播客订阅 `podcast` | source | 开 | `podcast` | `podcast_search` `podcast_episodes` | 免 Key Apple Podcasts 搜索 + 标准 Podcast RSS 解析（时长、音频、Shownotes） |
-| 31 | 学术前沿 `scholar_feeds` | source | 开 | `scholar_feeds` | `openreview_papers` `pubmed_search` | 免 Key 追踪 OpenReview 顶会论文（ICLR/NeurIPS/ICML）与 NCBI PubMed 文献 |
-| 32 | 微信支付账单与 Beancount `personal_finance` | source | 关 | `personal_finance` | `finance_transactions` `finance_summary` | 离线解析微信支付导出 CSV 账单与 `.beancount` 复式记账本，支持大额告警与月度汇总 |
-| 33 | Apple Health 健康归档 `apple_health` | source | 关 | `apple_health` | `health_summary` `health_metrics` | 离线流式解析 iOS 官方 `export.xml`，追踪步数、睡眠、静息心率与体重趋势 |
-| 34 | Steam 游戏与特惠 `steam` | source | 开 | `steam` | `steam_app_details` `steam_news` `steam_recent_games` | 免 Key 追踪 Steam 折扣特惠与官方更新公告，可选 Key 查近期游玩时长 |
-| 35 | 公开网页变更监控 `webpage_diff` | source | 开 | `webpage_diff` | `webpage_snapshot` | 标准 HTTP `ETag`/`Last-Modified` + 正文 SHA-256 指纹与差异比对（严格 SSRF 护栏） |
-| 36 | 微信 / 企业微信 `wechat` | source | 关 | `wechat` | `wechat_recent` `wechat_search` | 本地聊天记录归档目录；个人微信无官方 API |
-| 37 | 支付宝账单 `alipay` | source | 关 | `alipay` | `alipay_transactions` `alipay_summary` | 支付宝 CSV 账单；大额支出进收件箱 |
-| 38 | Webhook 消息入口 `webhook` | channel | 开 | `webhook` `slack` `email` `wecom` `dingtalk` `ruliu` | — | 通用 JSON 推送 + 平台事件格式，每个实例独立 token |
-| 39 | 飞书 / Lark `feishu` | channel | 开（需配置） | `feishu` | `feishu_list_chats` `feishu_read_messages` `feishu_send_message` `feishu_doc` `feishu_bitable` `feishu_sheet` | 长连接/轮询监听、发送、文档/多维表格/电子表格 |
-| 40 | 钉钉开放平台 `dingtalk_app` | channel | 关 | `dingtalk_app` | `dingtalk_send` `dingtalk_todos` `dingtalk_create_todo` | 钉钉 OAuth2 待办追踪/创建 + HMAC-SHA256 加签群机器人消息 |
-| 41 | 企业微信应用 `wecom_app` | channel | 关 | `wecom_app` | `wecom_send_message` `wecom_schedules` `wecom_robot_send` | 企业微信自建应用消息、日历日程轮询与群机器人通知 |
-| 42 | Telegram Bot `telegram` | channel | 关 | `telegram` | `telegram_updates` `telegram_send_message` | 官方 Bot API：私聊/群组/频道消息轮询（支持白名单）与消息发送 |
-| 43 | Slack 应用 `slack_app` | channel | 关 | `slack_app` | `slack_history` `slack_search` `slack_post_message` | 官方 Slack Web API：频道历史监听、工作区搜索与线程发消息 |
-| 44 | 网页抓取与搜索 `web` | capability | 开 | — | `web_fetch` `web_search` | 抓正文、Tavily/Brave 搜索（需 key） |
-| 45 | 引用与代码检索 `research` | capability | 开 | — | `citations_lookup` `github_search_code` | Semantic Scholar + GitHub（需 `GITHUB_TOKEN`） |
-| 46 | 自进化（RSI）`evolution` | always-on | 开 | — | —（内部循环） | 调研 training-free RSI 方法，隔离 git 实验，产出待确认提案 |
-| 47 | 铁路 12306 `rail12306` | source | 开 | `rail12306` | `rail_train_search` | 12306 公开余票查询与按席别订阅；购票跳官方 |
-| 48 | 机票/酒店 `travel` | source | 开 | `flight_hotel` | `travel_search_links` `travel_price_feed_status` | 每日查价提醒 + 携程/Trip.com/美团直达；可选自建价格接口 |
-| 49 | 美团外卖 `meituan` | source | 开 | `meituan` | `meituan_search_links` | 餐次提醒 + 美团外卖/搜索直达；不代下单 |
-| 50 | 大众点评 `dianping` | source | 开 | `dianping` | `dianping_search_links` | 探店提醒 + 点评/美团搜索直达；不抓取点评 |
-| 51 | 京东 `jd` | source | 开 | `jd` | `jd_browser_login` `jd_search` `jd_purchase_handoff` `jd_rush_cart` | 一键弹出本机浏览器扫码登录、免联盟密钥搜旗舰店单品、30 秒高频盯无货加货（`mode: "rush"`，加货自动加购并提醒付款，严禁代付款） |
-| 52 | 淘宝 `taobao` | source | 开 | `taobao` | `taobao_browser_login` `taobao_search` `taobao_purchase_handoff` `taobao_rush_cart` | 一键弹出本机浏览器扫码登录、免淘宝客密钥搜旗舰店单品、30 秒高频盯无货加货（`mode: "rush"`，加货自动加入购物车并提醒付款，严禁代结算） |
-| 53 | BOSS直聘 `boss` | source | 开 | `boss` | `boss_search` `boss_resume_match` `boss_apply_handoff` | 简历前置交互五维岗位匹配、定制打招呼语与职位搜索/投递接力；不自动海投 |
-| 54 | 脉脉 `maimai` | source | 开 | `maimai` | `maimai_search` `maimai_resume_match` `maimai_outreach_handoff` | 简历前置交互五维机会匹配、内推破冰语生成与搜索接力；不自动群发 |
-| 55 | 公开职位源 `jobs_feed` | source | 开 | `jobs_feed` | `jobs_public_search` `jobs_resume_match` `resume_status` `resume_save` | Remotive/Arbeitnow 免 Key 职位订阅、本地简历（PDF/Word/Markdown）解析存档与五维岗位匹配 |
-| 56 | 在线文档 `office_docs` | capability | 开 | — | 35 个文档工具 | 块级在线文档读写、评论、大纲、版本与 Markdown/Word 导入导出 |
-| 57 | 在线表格 `office_sheets` | capability | 开 | — | 37 个表格工具 | 多工作表、116 函数公式计算、条件格式、透视表、图表与 Excel/CSV 导入导出 |
-| 58 | 在线演示 `office_slides` | capability | 开 | — | 28 个演示工具 | 幻灯片版式、形状/图表/动画编排与原生 `.pptx` 导入导出 |
-| 59 | 办公云空间 `office_core` | capability | 开 | — | 7 个云空间工具 | 跨应用云空间目录树、全局检索、工作台产物转存与回收站管理 |
+| 1 | 核心能力 `core` | core | 开 | — | `remember` `notify_user` `read_file` `list_files` `write_file` `list_activities` | 长期记忆写入、本地文件读取、即时通知。所有任务都依赖这一组基础能力。 |
+| 2 | arXiv `arxiv` | source | 开 | `arxiv` | `arxiv_search` | 按分类、关键词或作者监控 arXiv 新论文，支持代码检索等配套工具。 |
+| 3 | RSS / Atom `rss` | source | 开 | `rss` | — | 订阅任意公开 RSS/Atom 信息源：博客、新闻、播客、更新日志。 |
+| 4 | 日历（ICS） `calendar` | source | 开 | `calendar` | `calendar_upcoming` `calendar_search` | 接入 Google/Outlook/Apple/飞书日历的 ICS 订阅，问「今天/接下来有什么安排」或盯会议变更。 |
+| 5 | GitHub 仓库动态 `github` | source | 开 | `github` | `github_repo_releases` `github_repo_issues` | 关注公开或私有 GitHub 仓库的 Releases、Issues 与 Pull Requests，掌握上游版本发布与重要改动。 |
+| 6 | Hacker News `hackernews` | source | 开 | `hackernews` | `hn_top_stories` `hn_search` | 接入 Hacker News 官方检索接口，追踪首页热门、Show HN / Ask HN 与关键词讨论。 |
+| 7 | Hugging Face 论文与模型 `huggingface` | source | 开 | `huggingface` | `hf_daily_papers` `hf_search_models` | 追踪 Hugging Face 每日精选论文（Daily Papers）及热门开源模型/数据集动态。 |
+| 8 | 本地知识库（Obsidian） `obsidian` | source | 关 | `obsidian` | `notes_recent` `notes_search` `notes_read` | 监听本地 Obsidian / Markdown 笔记目录的增量变更，支持按标签、全文与双向链接检索和阅读。 |
+| 9 | 本地邮件归档（EML / MBOX） `mail_archive` | source | 关 | `mail_archive` | `mail_recent` `mail_search` | 离线解析本地导出的 .eml 与 .mbox 邮件归档（支持 RFC 2047 中文主题解码、MIME 正文提取与发件人过滤）。 |
+| 10 | 本地天气与气象提醒 `weather` | source | 开 | `weather` | `weather_forecast` | 接入免 Key 的 Open-Meteo 气象接口，支持任意城市/经纬度的每日天气预报与高温、低温、强降水、雷暴预警。 |
+| 11 | V2EX 技术社区 `v2ex` | source | 开 | `v2ex` | `v2ex_topics` | 追踪 V2EX 热门主题、最新帖或指定节点（如 programmer / create / jobs）的技术与产品讨论。 |
+| 12 | 汇率与行情提醒 `finance_fx` | source | 开 | `finance_fx` | `fx_rates` `crypto_quote` | 免 Key 接入 Frankfurter 法币汇率与 CoinGecko 加密行情，支持阈值突破告警、每日播报与实时换算。 |
+| 13 | A股行情与量化盯盘 `ashare` | source | 开 | `ashare` | `ashare_quote` `ashare_quant_analyze` `ashare_screen` | 免 Key 双源直连沪深北 A股实时盘口与前复权 K 线流，内置多因子量化评分（MA/MACD/RSI/KDJ/BOLL/ATR/量比/相对强弱）与波动率仓位风控测算（仅提醒，不代客交易）。 |
+| 14 | 高德地图 `amap` | source | 关 | `amap` | `amap_route` `amap_search_poi` `amap_geocode` | 通过高德 Web 服务 API 监测日常通勤路况预警，并支持在对话中查询路线规划、POI 地点与地理编码。 |
+| 15 | 开源包与漏洞追踪（npm / PyPI） `npm_pypi` | source | 开 | `npm_pypi` | `package_info` `package_vulns` | 追踪 npm 与 PyPI 关键依赖包的最新版本号，并自动对照 OSV.dev 漏洞库预警已知 CVE / GHSA 安全风险。 |
+| 16 | 站点可用性与证书巡检 `uptime` | source | 开 | `uptime` | `uptime_check` | 定时巡检网站与接口的 HTTP 可用性、响应延迟、页面关键词及 HTTPS TLS 证书到期天数，异常时即时告警。 |
+| 17 | 播客订阅 `podcast` | source | 开 | `podcast` | `podcast_search` `podcast_episodes` | 通过 Apple Podcasts 搜索节目并订阅标准 Podcast RSS，自动解析单集音频、时长与 Shownotes 笔记（免 API Key）。 |
+| 18 | 学术前沿（OpenReview / PubMed） `scholar_feeds` | source | 开 | `scholar_feeds` | `openreview_papers` `pubmed_search` | 追踪 OpenReview（ICLR / NeurIPS / ICML 等顶会投稿与录用论文）与 NCBI PubMed 生物医学文献前沿，免必填 Key 即可使用。 |
+| 19 | 微信支付账单与 Beancount 记账 `personal_finance` | source | 关 | `personal_finance` | `finance_transactions` `finance_summary` | 本地解析微信支付导出的 CSV 账单与 Beancount 复式记账文件（.beancount/.bean），自动提醒大额支出并支持按月查询与收支汇总。 |
+| 20 | Apple Health 健康归档 `apple_health` | source | 关 | `apple_health` | `health_summary` `health_metrics` | 流式解析 iOS 健康 App 导出的 export.xml，按日汇总步数、睡眠时长、静息心率与体重，并支持异常阈值预警与趋势查询。 |
+| 21 | Steam 游戏与特惠 `steam` | source | 开 | `steam` | `steam_app_details` `steam_news` | 按 AppID 或商店链接查询 Steam 游戏价格、折扣和官方更新公告。 |
+| 22 | 公开网页变更监控 `webpage_diff` | source | 开 | `webpage_diff` | `webpage_snapshot` | 对任意公网网页做定时正文抽取与 SHA-256 内容指纹比对（支持 ETag / Last-Modified、关键词区域聚焦、忽略动态数字及 SSRF 防护），只在内容真正变化时通知。 |
+| 23 | 微信 / 企业微信 `wechat` | source | 关 | `wechat` | `wechat_recent` `wechat_search` | 读取本地导出的微信聊天记录归档（.txt/.csv/.json/.md），支持检索最近消息；个人微信没有官方机器人 API，企业微信/公众号推送请用「Webhook 消息入口」来源接收。 |
+| 24 | 支付宝账单 `alipay` | source | 关 | `alipay` | `alipay_transactions` `alipay_summary` | 读取本地导出的支付宝 CSV 账单：大额支出进入收件箱，并支持按时间/关键词查交易、按月汇总消费分类。支付宝没有个人账单 API，只能读本地导出文件。 |
+| 25 | Webhook 消息入口 `webhook` | channel | 开 | `webhook`、`slack`、`email`、`wecom`、`dingtalk`、`ruliu` | — | 通用 JSON webhook，以及 Slack / 邮件入站 / 企业微信 / 钉钉 / 如流的回调格式。 |
+| 26 | 飞书 / Lark `feishu` | channel | 开 | `feishu` | `feishu_list_chats` `feishu_read_messages` `feishu_send_message` `feishu_doc` `feishu_bitable` `feishu_sheet` | 接入飞书企业自建应用：监听群消息、回复、读写文档/多维表格/电子表格，也能作为结果投递通道。 |
+| 27 | 钉钉开放平台 `dingtalk_app` | channel | 关 | `dingtalk_app` | `dingtalk_send` `dingtalk_todos` `dingtalk_create_todo` | 接入钉钉开放平台 OAuth2 待办任务轮询与创建，以及带 HMAC 加签校验的钉钉群机器人消息推送。 |
+| 28 | 企业微信应用 `wecom_app` | channel | 关 | — | `wecom_send_message` `wecom_robot_send` | 通过企业微信自建应用或群机器人发送通知。 |
+| 29 | 网页抓取 `web` | capability | 开 | — | `web_fetch` | 按指定的公开网页链接提取正文。 |
+| 30 | GitHub 代码检索 `research` | capability | 开 | — | `github_search_code` | 搜索 GitHub 代码，查找论文或项目的开源实现。 |
+| 31 | 自进化（RSI） `evolution` | always-on | 开 | — | — | 常驻的自我改进循环：从互联网调研 training-free 的 RSI 方法，在本仓库隔离的 git 分支上实验验证，产出可审阅的改进提案；只有你批准才会应用改动。 |
+| 32 | 铁路 12306 余票与车票订阅 `rail12306` | source | 开 | `rail12306` | `rail_train_search` | 用 12306 公开余票查询接口订阅车次：指定出发站、到达站、日期和席别，有票时进入任务中心并提醒。购票仍跳转官方 12306。 |
+| 33 | 机票与酒店订阅 `travel` | source | 开 | `flight_hotel` | `travel_search_links` `travel_price_feed_status` | 订阅机票/酒店行程：每天固定时间提醒查价，或接入你自己的价格接口做真实降价提醒；给出携程/Trip.com/美团的直达搜索链接，不伪造价格、不代下单。 |
+| 34 | 美团外卖与到店 `meituan` | source | 开 | `meituan` | `meituan_search_links` | 按用餐时间订阅外卖提醒：每天午餐/晚餐/夜宵到点提醒，带上美团外卖与搜索直达链接；可选接自建优惠接口。不代下单、不伪造配送费。 |
+| 35 | 大众点评探店订阅 `dianping` | source | 开 | `dianping` | `dianping_search_links` | 按关键词/城市订阅探店提醒：每天固定时间给出大众点评与美团搜索直达链接；可接自建优惠接口。不抓取点评、不伪造评分。 |
+| 36 | 京东商品搜索与常驻抢购盯货 `jd` | source | 开 | `jd` | `jd_browser_login` `jd_search` `jd_rush_cart` `jd_purchase_handoff` | 通过本机京东网页登录会话搜索商品、监控补货。可按授权加购并提醒，绝不自动下单或支付。 |
+| 37 | 淘宝/天猫商品搜索与常驻抢购盯货 `taobao` | source | 开 | `taobao` | `taobao_browser_login` `taobao_search` `taobao_rush_cart` `taobao_purchase_handoff` | 通过本机淘宝/天猫网页登录会话搜索商品、监控补货。可按授权加购并提醒，绝不自动下单或支付。 |
+| 38 | BOSS直聘智能盯岗与简历匹配投递 `boss` | source | 开 | `boss` | `boss_search` `boss_resume_match` `boss_apply_handoff` | 结合用户求职简历（RESUME.md）常驻收集匹配 BOSS直聘岗位，输出 5 维契合度评分、定制化 BOSS 打招呼话术与官方一键投递接力。 |
+| 39 | 脉脉智能盯岗与内推匹配接力 `maimai` | source | 开 | `maimai` | `maimai_search` `maimai_resume_match` `maimai_outreach_handoff` | 结合用户求职简历（RESUME.md）常驻追踪脉脉职位与同行内推机会，输出 5 维匹配度评分、定制内推破冰私信与官方沟通接力。 |
+| 40 | 求职简历档案与公开职位订阅 `jobs_feed` | source | 开 | `jobs_feed` | `resume_status` `resume_save` `jobs_public_search` `jobs_resume_match` | 管理本地求职简历档案（支持 PDF / Word / Markdown / 文本录入与 5 维岗位匹配），并订阅 Remotive / Arbeitnow 公开职位源；与 BOSS直聘、脉脉共享简历画像。 |
+| 41 | 在线文档 `office_docs` | capability | 开 | — | `docs_list` `docs_search` `docs_create` `docs_read` `docs_update_meta` `docs_replace_content` `docs_append_blocks` `docs_insert_blocks` `docs_update_block` `docs_delete_block` `docs_move_block` `docs_duplicate_block` `docs_replace_text` `docs_add_comment` `docs_list_comments` `docs_resolve_comment` `docs_delete_comment` `docs_get_outline` `docs_list_versions` `docs_restore_version` `docs_export` `docs_duplicate` `docs_trash` `docs_restore` `docs_delete` `docs_get_stats` `docs_upload_image` `docs_translate` `docs_compare_versions` `docs_import_docx` | Heron 在线文档：块级富文本编辑（标题/列表/待办/引用/代码块语法高亮与复制、表格/图片/文件附件/视频内嵌/折叠块/目录/分栏/公式/子页面列表）、目录导航组件设置（标题层级/隐藏标题/页码/样式）、智能排版（合并空行/删除空标题/清理空格/修正列表缩进/可选裁剪表格）、块多选批量操作（删除/复制/剪切/粘贴/缩进/转换）、行内样式与颜色、行内公式与 @文档/@用户 提及、图片宽高对齐与说明（含裁剪/蒙版、图片区域评论标注）、评论富文本（粗/斜/删除线/行内代码/http(s) 链接）与评论编辑、评论图片附件与 @所有人、封面与 emoji 图标、20 套模板库、评论回复串与评论 @提及、版本历史与版本对比、页面树/子页面（拖拽移动/同级排序）、Word(.docx) 导入、格式刷、文档锁定只读、大纲、AI 写作助手（总结/续写/润色/翻译/生成大纲/改写）、与文档对话（Ask AI：确定性关键词检索 ≤5 个引用块后由模型基于引用回答，引用可点击定位）、整篇 AI 翻译生成副本（保留结构，列表显示「译文」徽标）、表格表头/列宽/单元格底色/合并、文件上传、页面设置（纸张/方向/页边距/页眉页脚）、文档内查找替换、快捷键帮助、回收站与云空间文件夹，支持 Markdown / HTML / Word / 长图(PNG) 导出与打印 / 另存为 PDF。 |
+| 42 | 在线表格 `office_sheets` | capability | 开 | — | `sheets_list` `sheets_search` `sheets_create` `sheets_import` `sheets_get_workbook` `sheets_read_range` `sheets_write_range` `sheets_write_formulas` `sheets_format_range` `sheets_clear_range` `sheets_add_sheet` `sheets_update_sheet` `sheets_delete_sheet` `sheets_insert_rows` `sheets_delete_rows` `sheets_insert_cols` `sheets_delete_cols` `sheets_merge_cells` `sheets_sort_range` `sheets_find` `sheets_replace` `sheets_add_chart` `sheets_export` `sheets_duplicate` `sheets_trash` `sheets_restore` `sheets_delete` `sheets_conditional_format` `sheets_set_validation` `sheets_cell_note` `sheets_pivot_table` `sheets_sparkline` `sheets_filter_view` `sheets_update_chart` `sheets_protect` `sheets_sheet_copy` `sheets_image` `sheets_transform` `sheets_history` `sheets_formula_audit` `sheets_comment` `sheets_clean` `sheets_ai_format` | 创建和编辑 Heron 在线表格：工作表（复制/隐藏）、单元格与公式（动态数组）、条件格式（数据条/色阶/图标集/排名/公式 + AI 建议一键应用）、迷你图、筛选（多列 AND/OR 条件叠加/筛选视图）、隐藏行列与分组、数据验证、单元格备注、单元格/区域评论线程（回复/解决）、行列/合并/排序、图表（条形/柱状/散点/雷达/组合/漏斗/仪表盘/树状 + 数据表/趋势线）、AI 助手（数据摘要/公式解释/公式生成/清洗建议/图表推荐/条件格式建议）与确定性清洗、表头筛选按钮、单元格图片与浮动图片、带密码的工作表保护、分列与删除重复项，支持 XLSX / CSV 导入导出。 |
+| 43 | 在线演示 `office_slides` | capability | 开 | — | `slides_list` `slides_search` `slides_create` `slides_import_pptx` `slides_get_deck` `slides_add_slide` `slides_update_slide` `slides_update_layout` `slides_manage_layout` `slides_delete_slide` `slides_reorder_slides` `slides_add_elements` `slides_update_element` `slides_set_animation` `slides_group_elements` `slides_ungroup_elements` `slides_delete_element` `slides_set_theme` `slides_set_notes` `slides_replace_text` `slides_comment` `slides_export` `slides_duplicate` `slides_duplicate_slide` `slides_trash` `slides_restore` `slides_delete` | 创建和编辑 Heron 在线演示文稿：16:9 / 4:3 / 16:10 / 自定义画布、8 种内置版式 + 自定义版式（从内置版式克隆并独立编辑样式/占位符）、6 套主题、文本/形状/图片（裁剪/蒙版）/表格/图表元素、元素组合、进入/强调/退出动画、演讲者备注与演讲者视图（计时重置、备注字号/折叠、打印备注页字号）、页面切换（fade/slide/zoom/push/wipe/cover）与放映（自动放映可调停留秒数/循环）、幻灯片编号（起始页码可自定义、页脚 {page} 变量）、AI 演示助手（大纲/演讲备注/设计建议/整稿摘要）、幻灯片/元素评论线程（发表/回复/解决/删除，独立表不占 revision）、屏幕录制（纯前端 WebM，可选摄像头画中画），PPTX 导入（还原切换/动画/分节）、讲义打印与写入动画/切换/分节的 PPTX / HTML 导出。 |
+| 44 | 办公套件 `office_core` | capability | 开 | — | `office_search` `office_list_folders` `office_create_folder` `office_move_to_folder` `office_import_workbench` `office_trash` `office_capabilities` | Heron 办公套件的共享能力：跨应用搜索、云空间文件夹、把文档/表格/演示移入文件夹、跨应用回收站，以及套件能力目录。 |
+| 45 | [Open Skydive · 桌面活动](skydive.md) `skydive` | always-on | 关 | — | skydive_activity、skydive_patterns | 仅在桌面端本人授权后记录所选应用。汇总读取另行开启。 |
 
 > 生活服务的 API 可行性、凭据与边界见 [`integrations.md`](./integrations.md)。
 
@@ -79,7 +64,7 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 
 来源观测方式：
 
-- **轮询（poll）**：`arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`youtube`、`reddit`、`notion`、`mail_archive`、`weather`、`v2ex`、`todoist`、`finance_fx`、`ashare`、`amap`、`imap_mail`、`ticktick`、`yuque`、`linear`、`raindrop`、`readwise`、`caldav`、`npm_pypi`、`uptime`、`gitlab`、`sentry`、`jira`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`wecom_app`、`telegram`、`slack_app`、`rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。由 `timers` 表按固定间隔 + 抖动调度（其中 `ashare` 盯盘支持 60 秒轮询，`taobao / jd` 抢购 `mode: "rush"` 默认 30 秒、支持 15–600 秒高频盯加货轮询）；普通生活服务来源有 10–60 分钟的礼貌下限，避免对 12306/公开职位源高频请求。插件被停用后立即停止观测，数据与已收条目保留。
+- **轮询（poll）**包括 `arxiv`、`rss`、`calendar`、`github`、`hackernews`、`huggingface`、`obsidian`、`mail_archive`、`weather`、`v2ex`、`finance_fx`、`ashare`、`amap`、`npm_pypi`、`uptime`、`podcast`、`scholar_feeds`、`personal_finance`、`apple_health`、`steam`、`webpage_diff`、`wechat`、`alipay`、`dingtalk_app`、`rail12306`、`flight_hotel`、`meituan`、`dianping`、`jd`、`taobao`、`boss`、`maimai`、`jobs_feed`。
 - **推送（push）**：`webhook`、`slack`、`email`、`wecom`、`dingtalk`、`ruliu`、`feishu`。每个来源实例有独立本地回调地址与 token，写入同一个收件箱。
 
 ## 2. 按场景看
@@ -87,18 +72,16 @@ Heron 的每一个能力都是一个**插件**：一个来源、一个通道、�
 | 你想让 Heron 做什么 | 需要开启的插件 | 典型来源配置 |
 |---|---|---|
 | 早晚通勤拥堵预警与路线查询 | 高德地图 | 免费 Web 服务 Key + 起点/终点 + 耗时预警阈值 |
-| 实时收网易邮箱大师 / QQ / Gmail 新邮件 | IMAP 实时邮箱 | 选预设（如网易 163）+ 邮箱账号与 IMAP 授权码 |
-| 钉钉 / 企业微信 / Telegram / Slack 双向收发 | 钉钉开放平台 / 企业微信应用 / Telegram Bot / Slack 应用 | 官方自建应用凭据或 Bot Token |
-| 管每日待办、逾期提醒与随手建任务 | Todoist / 滴答清单 | 个人 API Token + 到期/逾期范围 |
-| 追踪个人与团队文档知识库 | 本地知识库（Obsidian）/ Notion / 语雀 / Readwise / Raindrop | 本地 Vault 目录或官方 API Token |
-| 双向同步苹果 iCloud / Nextcloud 日程 | CalDAV 双向日历 | CalDAV 日历地址 + 账号与应用专用密码 |
+| 读取本地邮件 | 邮件归档 | 指定本地导出的邮件文件或归档目录 |
+| 待办与团队通知 | 钉钉待办、企业微信应用和群机器人 | 配置对应应用或机器人 |
+| 追踪文档 | Obsidian、飞书 | 本地知识库或获授权的飞书文档 |
 | 盯 AI 论文与生物医学文献 | arXiv + 学术前沿（OpenReview / PubMed）+ Hugging Face | 主题关键词 / 顶会 Venue |
-| 追开源生态、CI 流水线与线上异常 | GitHub / GitLab / 开源包与漏洞（npm/PyPI+OSV）/ Sentry / Jira / Linear | 仓库或项目标识 + 可选 Token |
+| 跟踪开源项目和依赖风险 | GitHub / 开源包与漏洞（npm/PyPI+OSV） | 仓库或项目标识 + 可选 Token |
 | 监控个人站点宕机、SSL 证书到期与网页变化 | 站点可用性与证书巡检 / 公开网页变更监控 | 公开网页 URL + 证书临期天数或关注关键词 |
-| 追科技社区、播客、视频与游戏特惠 | Hacker News / Reddit / V2EX / YouTube / 播客 / Steam / RSS | 频道 / Subreddit / 节点 / 播客 RSS / AppID |
+| 追科技社区、播客与游戏特惠 | Hacker News / V2EX / 播客 / Steam / RSS | 节点 / 播客 RSS / AppID |
 | 每日天气、换汇窗口与收支/健康复盘 | 本地天气 / 汇率与行情 / 支付宝账单 / 微信支付+Beancount / Apple Health | 城市 / 货币对 / 本地导出账单或 `export.xml` |
 | A 股自选股与核心龙头多因子量化盯盘 | A股行情与量化盯盘 `ashare` | 免 Key 开箱即用；支持核心池或指定代码 + 信号评分阈值（只做买点/买卖价/仓位提醒，绝不代下单） |
-| 旗舰店稀缺商品常驻抢购盯加货与自动加购提醒 | 淘宝 `taobao` / 京东 `jd`（`mode: "rush"`） | 本机浏览器扫码登录一次（免联盟 Key）+ 店铺名/商品关键词或直达链接 + 30 秒无货蹲守加货（放货瞬间自动加购并弹窗提醒，绝不自动付款） |
+| 旗舰店商品提醒 | 淘宝 `taobao` / 京东 `jd` | 扫码登录后按店铺和商品监控补货，按授权加购，绝不自动付款 |
 | 上传简历后常驻盯 BOSS 直聘与脉脉新岗 | BOSS直聘 `boss` + 脉脉 `maimai` + 公开职位源 `jobs_feed` | 先在对话中上传/粘贴简历生成 `RESUME.md`，再按匹配分阈值常驻盯岗与生成定制招呼语 |
 | 让助理自己研究并改进自己 | 自进化（RSI） | 无需额外配置（需要 git 仓库） |
 

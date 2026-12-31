@@ -1,3 +1,4 @@
+import { draftPrompt, materialPrompt, planPrompt } from "./brief.js";
 import type {
   WorkbenchArtifactKindInfo,
   WorkbenchCatalog,
@@ -197,6 +198,7 @@ export const WORKBENCH_ARTIFACT_KINDS: WorkbenchArtifactKindInfo[] = [
 const SCENARIOS: WorkbenchScenario[] = [
   {
     id: "ai-frontier",
+    pluginIds: ["web", "rss", "arxiv", "github", "huggingface", "research", "hackernews", "scholar_feeds", "webpage_diff", "wechat", "v2ex", "podcast"],
     name: "AI 前沿追踪官",
     category: "AI 与前沿研究",
     icon: "🚀",
@@ -234,15 +236,16 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "start-frontier-watch",
         name: "制定长期追踪策略",
         prompt:
-          "结合我的个人画像和当前项目，帮我设计一份「紧跟 AI 进展」的最小高信噪比追踪方案（包含该开哪些实验室、过滤规则、日报/周报呈现格式），确认后由你帮我创建对应关注任务。",
+          planPrompt("结合我的个人画像和当前项目，帮我设计一份「紧跟 AI 进展」的最小高信噪比追踪方案（包含该开哪些实验室、过滤规则、日报/周报呈现格式），确认后由你帮我创建对应关注任务。"),
       },
     ],
     skillIds: ["research", "summary", "fact-check", "translate", "document"],
-    tools: ["web_fetch", "citations_lookup", "github_search_code", "RSS/网页追踪", "文档生成"],
+    tools: ["web_fetch", "github_search_code", "RSS/网页追踪", "文档生成"],
     artifactKinds: ["markdown", "html", "docx", "pptx"],
   },
   {
     id: "finance-research",
+    pluginIds: ["web", "rss", "finance_fx", "ashare", "personal_finance", "alipay", "webpage_diff"],
     name: "金融投研",
     category: "金融与咨询",
     icon: "📈",
@@ -261,7 +264,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "earnings",
         name: "财报解读",
         prompt:
-          "请解读我粘贴的财报/公告（附在下方）：核心结论、关键数字、同比/环比变化、利润率与现金流、管理层指引、待确认问题。不要编造未披露数据。\n\n【粘贴财报或公告原文】",
+          materialPrompt("请解读我粘贴的财报/公告（附在下方）：核心结论、关键数字、同比/环比变化、利润率与现金流、管理层指引、待确认问题。不要编造未披露数据。\n\n【粘贴财报或公告原文】"),
       },
       {
         id: "industry",
@@ -283,11 +286,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["research", "data-analysis", "document", "fact-check", "spreadsheet"],
-    tools: ["web_search", "web_fetch", "read_file", "插件/连接器", "文档生成", "表格生成"],
+    tools: ["web_fetch", "read_file", "插件/连接器", "文档生成", "表格生成"],
     artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
   },
   {
     id: "consulting",
+    pluginIds: ["web", "rss", "research", "webpage_diff", "finance_fx"],
     name: "咨询顾问",
     category: "金融与咨询",
     icon: "🧭",
@@ -318,21 +322,22 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "interview-guide",
         name: "访谈提纲",
         prompt:
-          "请为【研究主题】设计专家访谈提纲：目标、受访者画像、暖场、核心问题（开放式）、追问、收尾；并给出访谈后如何编码和提炼结论。",
+          draftPrompt("请为【研究主题】设计专家访谈提纲：目标、受访者画像、暖场、核心问题（开放式）、追问、收尾；并给出访谈后如何编码和提炼结论。"),
       },
       {
         id: "strategy-brief",
         name: "战略简报",
         prompt:
-          "请把以下材料整理成战略简报：结论先行、3 个关键论据、选项对比、推荐方案、风险与下一步。\n\n【粘贴材料】",
+          materialPrompt("请把以下材料整理成战略简报：结论先行、3 个关键论据、选项对比、推荐方案、风险与下一步。\n\n【粘贴材料】"),
       },
     ],
     skillIds: ["research", "outline", "document", "slides", "interview"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "演示生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "演示生成"],
     artifactKinds: ["markdown", "docx", "pptx", "html"],
   },
   {
     id: "finance-ops",
+    pluginIds: ["finance_fx", "personal_finance", "alipay", "feishu", "mail_archive", "web"],
     name: "财务分析",
     category: "金融与咨询",
     icon: "💰",
@@ -345,7 +350,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "statement",
         name: "报表分析",
         prompt:
-          "请分析以下财务报表数据：收入质量、毛利率与费用率、经营现金流、应收/存货/负债风险、同比与预算差异。输出指标表、异常项和 5 个追问。\n\n【粘贴报表数据】",
+          materialPrompt("请分析以下财务报表数据：收入质量、毛利率与费用率、经营现金流、应收/存货/负债风险、同比与预算差异。输出指标表、异常项和 5 个追问。\n\n【粘贴报表数据】"),
       },
       {
         id: "budget",
@@ -378,6 +383,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "marketing",
+    pluginIds: ["web", "rss", "podcast", "wechat", "webpage_diff"],
     name: "市场营销",
     category: "营销与设计",
     icon: "📣",
@@ -402,7 +408,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "content-calendar",
         name: "内容日历",
         prompt:
-          "请为【账号/业务】生成 4 周内容日历：栏目、选题、形式、发布平台、时间、目标、素材需求、复用关系。用表格输出。",
+          draftPrompt("请为【账号/业务】生成 4 周内容日历：栏目、选题、形式、发布平台、时间、目标、素材需求、复用关系。用表格输出。"),
       },
       {
         id: "competitor-monitor",
@@ -414,15 +420,16 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "media-review",
         name: "投放复盘",
         prompt:
-          "请根据以下投放数据做复盘：分渠道 ROI、转化漏斗、素材表现、受众差异、预算再分配建议、下一轮测试清单。\n\n【粘贴投放数据】",
+          materialPrompt("请根据以下投放数据做复盘：分渠道 ROI、转化漏斗、素材表现、受众差异、预算再分配建议、下一轮测试清单。\n\n【粘贴投放数据】"),
       },
     ],
     skillIds: ["research", "visual-brief", "document", "plan", "slides"],
-    tools: ["web_search", "web_fetch", "插件/连接器", "文档生成", "演示生成", "网页生成"],
+    tools: ["web_fetch", "插件/连接器", "文档生成", "演示生成", "网页生成"],
     artifactKinds: ["markdown", "pptx", "docx", "html"],
   },
   {
     id: "creative-design",
+    pluginIds: ["web", "webpage_diff"],
     name: "创意设计",
     category: "营销与设计",
     icon: "🎨",
@@ -435,7 +442,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "poster",
         name: "海报文案",
         prompt:
-          "请为【活动/产品】设计海报方案：主标题、副标题、利益点、行动号召、视觉概念、构图与色彩建议、3 个风格方向、适配尺寸清单。",
+          draftPrompt("请为【活动/产品】设计海报方案：主标题、副标题、利益点、行动号召、视觉概念、构图与色彩建议、3 个风格方向、适配尺寸清单。"),
       },
       {
         id: "ecommerce-visual",
@@ -447,7 +454,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "brand-vi",
         name: "品牌 VI 提案",
         prompt:
-          "请为【品牌】写 VI 提案：品牌关键词、标志概念、色彩系统、字体建议、辅助图形、应用场景（名片/包装/社媒）、交付清单。",
+          draftPrompt("请为【品牌】写 VI 提案：品牌关键词、标志概念、色彩系统、字体建议、辅助图形、应用场景（名片/包装/社媒）、交付清单。"),
       },
       {
         id: "social-visual",
@@ -459,7 +466,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "video-script",
         name: "视频脚本",
         prompt:
-          "请为【产品/主题】写 60 秒短视频脚本：钩子、分镜、画面、台词/字幕、音乐节奏、行动号召。输出分镜表并标注拍摄难度。",
+          draftPrompt("请为【产品/主题】写 60 秒短视频脚本：钩子、分镜、画面、台词/字幕、音乐节奏、行动号召。输出分镜表并标注拍摄难度。"),
       },
     ],
     skillIds: ["visual-brief", "document", "outline", "slides"],
@@ -468,6 +475,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "ecommerce",
+    pluginIds: ["web", "jd", "taobao", "webpage_diff", "finance_fx"],
     name: "电商运营",
     category: "营销与设计",
     icon: "🛍️",
@@ -492,13 +500,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "service-scripts",
         name: "客服话术",
         prompt:
-          "请为【商品/场景】编写客服话术：售前咨询、催付、发货、物流异常、退换货、差评安抚、投诉升级。每条给适用场景和禁用表达。",
+          draftPrompt("请为【商品/场景】编写客服话术：售前咨询、催付、发货、物流异常、退换货、差评安抚、投诉升级。每条给适用场景和禁用表达。"),
       },
       {
         id: "review-insight",
         name: "评价分析",
         prompt:
-          "请分析以下评价/退货原因：高频问题聚类、影响转化的因素、商品/详情/物流/客服归因、优先改进项、可回复模板。\n\n【粘贴评价数据】",
+          materialPrompt("请分析以下评价/退货原因：高频问题聚类、影响转化的因素、商品/详情/物流/客服归因、优先改进项、可回复模板。\n\n【粘贴评价数据】"),
       },
       {
         id: "selection",
@@ -508,11 +516,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["research", "document", "data-analysis", "email"],
-    tools: ["web_search", "web_fetch", "插件/连接器", "文档生成", "表格生成"],
+    tools: ["web_fetch", "插件/连接器", "文档生成", "表格生成"],
     artifactKinds: ["markdown", "docx", "xlsx"],
   },
   {
     id: "teaching",
+    pluginIds: ["web", "rss", "arxiv", "scholar_feeds", "research", "podcast", "obsidian"],
     name: "教学备课",
     category: "教育与医疗",
     icon: "📚",
@@ -525,31 +534,31 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "lesson-plan",
         name: "教案设计",
         prompt:
-          "请为【学段/学科/课题】设计 40 分钟教案：学习目标、重难点、导入、探究活动、例题、课堂练习、小结、作业、板书设计、学生易错点与追问。",
+          draftPrompt("请为【学段/学科/课题】设计 40 分钟教案：学习目标、重难点、导入、探究活动、例题、课堂练习、小结、作业、板书设计、学生易错点与追问。"),
       },
       {
         id: "courseware",
         name: "课件大纲",
         prompt:
-          "请为【课题】生成课件大纲：每页标题、核心内容、配图/动画建议、提问、课堂互动、时间分配。控制在 15 页内。",
+          draftPrompt("请为【课题】生成课件大纲：每页标题、核心内容、配图/动画建议、提问、课堂互动、时间分配。控制在 15 页内。"),
       },
       {
         id: "exercises",
         name: "练习题",
         prompt:
-          "请为【知识点】设计分层练习：基础 5 题、进阶 3 题、挑战 1 题，附答案与解析；标注每题考查目标和常见错误。",
+          draftPrompt("请为【知识点】设计分层练习：基础 5 题、进阶 3 题、挑战 1 题，附答案与解析；标注每题考查目标和常见错误。"),
       },
       {
         id: "learning-analysis",
         name: "学情分析",
         prompt:
-          "请根据以下成绩/作业数据做学情分析：知识点掌握分布、典型错误、分层学生名单（用编号）、教学调整建议、需要个别辅导的学生特征。\n\n【粘贴数据】",
+          materialPrompt("请根据以下成绩/作业数据做学情分析：知识点掌握分布、典型错误、分层学生名单（用编号）、教学调整建议、需要个别辅导的学生特征。\n\n【粘贴数据】"),
       },
       {
         id: "parent-letter",
         name: "家长沟通",
         prompt:
-          "请写一封【场景】的家长沟通文案：先说事实与进步，再说需要配合的具体动作，最后给沟通边界和后续安排。语气尊重、不贴标签。",
+          draftPrompt("请写一封【场景】的家长沟通文案：先说事实与进步，再说需要配合的具体动作，最后给沟通边界和后续安排。语气尊重、不贴标签。"),
       },
     ],
     skillIds: ["outline", "document", "slides", "plan", "review"],
@@ -558,6 +567,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "healthcare",
+    pluginIds: ["web", "scholar_feeds", "research", "apple_health"],
     name: "医疗健康",
     category: "教育与医疗",
     icon: "🩺",
@@ -570,7 +580,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "record-summary",
         name: "病历摘要",
         prompt:
-          "请把以下病历资料整理成结构化摘要：主诉、现病史、既往史、检查、诊断、治疗经过、当前问题、随访计划。缺失信息标“未记录”，不做推断性诊断。\n\n【粘贴病历】",
+          materialPrompt("请把以下病历资料整理成结构化摘要：主诉、现病史、既往史、检查、诊断、治疗经过、当前问题、随访计划。缺失信息标“未记录”，不做推断性诊断。\n\n【粘贴病历】"),
       },
       {
         id: "patient-education",
@@ -598,11 +608,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["research", "summary", "document", "review", "plan"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "表格生成"],
     artifactKinds: ["markdown", "docx", "xlsx"],
   },
   {
     id: "academic-research",
+    pluginIds: ["web", "rss", "arxiv", "scholar_feeds", "huggingface", "github", "research", "hackernews", "v2ex", "podcast", "webpage_diff", "obsidian"],
     name: "科研学术",
     category: "教育与医疗",
     icon: "🧪",
@@ -627,7 +638,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "abstract",
         name: "论文摘要",
         prompt:
-          "请根据以下研究内容写结构化摘要（背景/方法/结果/结论）：突出贡献与限制，控制在 250 词内。\n\n【粘贴研究内容】",
+          materialPrompt("请根据以下研究内容写结构化摘要（背景/方法/结果/结论）：突出贡献与限制，控制在 250 词内。\n\n【粘贴研究内容】"),
       },
       {
         id: "grant",
@@ -639,15 +650,16 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "peer-review",
         name: "审稿回复",
         prompt:
-          "请根据以下审稿意见起草逐条回复：意见摘要、修改动作、修改位置、仍未解决的分歧。语气专业、不防御。\n\n【粘贴审稿意见】",
+          materialPrompt("请根据以下审稿意见起草逐条回复：意见摘要、修改动作、修改位置、仍未解决的分歧。语气专业、不防御。\n\n【粘贴审稿意见】"),
       },
     ],
     skillIds: ["research", "document", "data-analysis", "review", "translate"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "表格生成"],
     artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
   },
   {
     id: "legal",
+    pluginIds: ["web", "rss", "webpage_diff", "mail_archive", "feishu", "calendar"],
     name: "法律合规",
     category: "法律与人力",
     icon: "⚖️",
@@ -660,7 +672,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "contract-review",
         name: "合同审查清单",
         prompt:
-          "请审查以下合同并输出清单：主体与授权、标的、价款与支付、交付/验收、违约、知识产权、保密、数据合规、争议解决、缺失条款。按高/中/低风险排序。\n\n【粘贴合同】",
+          materialPrompt("请审查以下合同并输出清单：主体与授权、标的、价款与支付、交付/验收、违约、知识产权、保密、数据合规、争议解决、缺失条款。按高/中/低风险排序。\n\n【粘贴合同】"),
       },
       {
         id: "regulation",
@@ -678,7 +690,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "case-summary",
         name: "案件摘要",
         prompt:
-          "请把以下案件材料整理成摘要：当事人、事实、争议焦点、双方主张、证据、裁判结果、可借鉴要点。不虚构案号或判决内容。\n\n【粘贴材料】",
+          materialPrompt("请把以下案件材料整理成摘要：当事人、事实、争议焦点、双方主张、证据、裁判结果、可借鉴要点。不虚构案号或判决内容。\n\n【粘贴材料】"),
       },
       {
         id: "compliance-training",
@@ -688,11 +700,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["research", "review", "document", "summary"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成"],
     artifactKinds: ["markdown", "docx", "pptx"],
   },
   {
     id: "hr",
+    pluginIds: ["web", "rss", "webpage_diff", "calendar", "feishu", "mail_archive", "obsidian"],
     name: "人力资源",
     category: "法律与人力",
     icon: "👥",
@@ -711,25 +724,25 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "interview-kit",
         name: "面试题库",
         prompt:
-          "请为【岗位】设计结构化面试题库：能力维度、行为面试问题、追问、评分锚点、红线信号、参考回答要点。控制在 8 个核心问题。",
+          draftPrompt("请为【岗位】设计结构化面试题库：能力维度、行为面试问题、追问、评分锚点、红线信号、参考回答要点。控制在 8 个核心问题。"),
       },
       {
         id: "performance-feedback",
         name: "绩效反馈",
         prompt:
-          "请把以下绩效观察整理成反馈：事实、影响、期望、支持措施、改进计划与复盘时间。使用 SBI 框架，避免人格评判。\n\n【粘贴观察记录】",
+          materialPrompt("请把以下绩效观察整理成反馈：事实、影响、期望、支持措施、改进计划与复盘时间。使用 SBI 框架，避免人格评判。\n\n【粘贴观察记录】"),
       },
       {
         id: "training-plan",
         name: "培训方案",
         prompt:
-          "请为【团队/能力】设计培训方案：能力差距、学习目标、内容模块、形式、时间安排、练习、评估与转化计划、预算框架。",
+          draftPrompt("请为【团队/能力】设计培训方案：能力差距、学习目标、内容模块、形式、时间安排、练习、评估与转化计划、预算框架。"),
       },
       {
         id: "org-diagnosis",
         name: "组织诊断",
         prompt:
-          "请基于以下信息做组织诊断：战略、结构、流程、人才、文化、激励机制的问题假设、证据需求、干预建议、优先级。\n\n【粘贴组织信息】",
+          materialPrompt("请基于以下信息做组织诊断：战略、结构、流程、人才、文化、激励机制的问题假设、证据需求、干预建议、优先级。\n\n【粘贴组织信息】"),
       },
     ],
     skillIds: ["document", "interview", "plan", "review", "email"],
@@ -738,6 +751,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "admin",
+    pluginIds: ["web", "rss", "webpage_diff", "calendar", "feishu", "mail_archive", "webhook", "dingtalk_app", "wecom_app", "amap", "weather"],
     name: "行政办公",
     category: "法律与人力",
     icon: "🗂️",
@@ -750,13 +764,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "minutes",
         name: "会议纪要",
         prompt:
-          "请根据以下记录整理会议纪要：会议信息、结论、决议表（事项/负责人/截止）、待确认项、下次会议安排。不要把讨论中的想法写成决议。\n\n【粘贴记录】",
+          materialPrompt("请根据以下记录整理会议纪要：会议信息、结论、决议表（事项/负责人/截止）、待确认项、下次会议安排。不要把讨论中的想法写成决议。\n\n【粘贴记录】"),
       },
       {
         id: "notice",
         name: "通知公告",
         prompt:
-          "请起草【主题】通知：背景、适用范围、具体安排、需要配合的事项、联系人、截止时间。语气正式、信息完整。",
+          draftPrompt("请起草【主题】通知：背景、适用范围、具体安排、需要配合的事项、联系人、截止时间。语气正式、信息完整。"),
       },
       {
         id: "itinerary",
@@ -768,13 +782,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "procurement",
         name: "采购对比",
         prompt:
-          "请根据以下报价做采购对比：供应商、规格、价格、交期、付款、售后、风险、推荐方案。输出对比表和谈判要点。\n\n【粘贴报价】",
+          materialPrompt("请根据以下报价做采购对比：供应商、规格、价格、交期、付款、售后、风险、推荐方案。输出对比表和谈判要点。\n\n【粘贴报价】"),
       },
       {
         id: "policy",
         name: "制度起草",
         prompt:
-          "请起草【主题】管理制度：目的、适用范围、职责、流程、审批权限、违规处理、附则。条款编号清晰，避免歧义。",
+          draftPrompt("请起草【主题】管理制度：目的、适用范围、职责、流程、审批权限、违规处理、附则。条款编号清晰，避免歧义。"),
       },
     ],
     skillIds: ["meeting", "summary", "document", "email", "plan"],
@@ -783,6 +797,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "product",
+    pluginIds: ["web", "github", "webpage_diff", "feishu", "v2ex", "npm_pypi"],
     name: "产品经理",
     category: "产品与研发",
     icon: "🧩",
@@ -795,13 +810,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "prd",
         name: "PRD",
         prompt:
-          "请为【功能】写 PRD：背景与问题、目标与指标、用户与场景、范围与非目标、流程、功能需求、异常与边界、验收标准、埋点、上线计划、风险。",
+          draftPrompt("请为【功能】写 PRD：背景与问题、目标与指标、用户与场景、范围与非目标、流程、功能需求、异常与边界、验收标准、埋点、上线计划、风险。"),
       },
       {
         id: "user-stories",
         name: "用户故事",
         prompt:
-          "请把【需求】拆成用户故事：角色、目标、价值、验收标准（Given/When/Then）、优先级、依赖。按 MVP 和后续版本分组。",
+          draftPrompt("请把【需求】拆成用户故事：角色、目标、价值、验收标准（Given/When/Then）、优先级、依赖。按 MVP 和后续版本分组。"),
       },
       {
         id: "competitor",
@@ -813,21 +828,22 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "prioritization",
         name: "需求优先级",
         prompt:
-          "请用 RICE/价值-成本矩阵对以下需求排序：用户价值、覆盖人数、信心、投入、依赖、风险。给出排序结果和理由。\n\n【粘贴需求列表】",
+          materialPrompt("请用 RICE/价值-成本矩阵对以下需求排序：用户价值、覆盖人数、信心、投入、依赖、风险。给出排序结果和理由。\n\n【粘贴需求列表】"),
       },
       {
         id: "launch-review",
         name: "上线复盘",
         prompt:
-          "请根据以下上线数据做复盘：目标达成、核心指标、用户反馈、问题与根因、做得好的地方、改进项、下一步计划。\n\n【粘贴数据与反馈】",
+          materialPrompt("请根据以下上线数据做复盘：目标达成、核心指标、用户反馈、问题与根因、做得好的地方、改进项、下一步计划。\n\n【粘贴数据与反馈】"),
       },
     ],
     skillIds: ["outline", "document", "research", "data-analysis", "plan"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成", "演示生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "表格生成", "演示生成"],
     artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
   },
   {
     id: "engineering",
+    pluginIds: ["web", "github", "research", "npm_pypi", "uptime", "webpage_diff", "feishu", "webhook", "rss", "hackernews", "steam", "office_slides"],
     name: "软件研发",
     category: "产品与研发",
     icon: "💻",
@@ -840,31 +856,31 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "tech-design",
         name: "技术方案",
         prompt:
-          "请为【需求】写技术方案：背景与约束、非目标、总体架构、数据模型、接口、关键流程、错误处理、性能与容量、安全、测试、发布与回滚、风险。",
+          draftPrompt("请为【需求】写技术方案：背景与约束、非目标、总体架构、数据模型、接口、关键流程、错误处理、性能与容量、安全、测试、发布与回滚、风险。"),
       },
       {
         id: "code-review",
         name: "代码审查",
         prompt:
-          "请审查以下代码/PR：正确性、边界条件、并发、错误处理、安全、性能、可维护性、测试缺口。按 blocker/major/minor 分级，给具体修改建议。\n\n【粘贴代码或 diff】",
+          materialPrompt("请审查以下代码/PR：正确性、边界条件、并发、错误处理、安全、性能、可维护性、测试缺口。按 blocker/major/minor 分级，给具体修改建议。\n\n【粘贴代码或 diff】"),
       },
       {
         id: "postmortem",
         name: "故障复盘",
         prompt:
-          "请把以下故障信息整理成复盘：时间线、影响、根因、发现与响应、做得好/不好、行动项（负责人/截止）、预防措施。避免归咎个人。\n\n【粘贴故障记录】",
+          materialPrompt("请把以下故障信息整理成复盘：时间线、影响、根因、发现与响应、做得好/不好、行动项（负责人/截止）、预防措施。避免归咎个人。\n\n【粘贴故障记录】"),
       },
       {
         id: "api-doc",
         name: "API 文档",
         prompt:
-          "请为以下接口写文档：用途、鉴权、请求参数、响应字段、错误码、示例、限流、版本与兼容性说明。\n\n【粘贴接口定义】",
+          materialPrompt("请为以下接口写文档：用途、鉴权、请求参数、响应字段、错误码、示例、限流、版本与兼容性说明。\n\n【粘贴接口定义】"),
       },
       {
         id: "test-plan",
         name: "测试计划",
         prompt:
-          "请为【功能】写测试计划：范围、测试策略、环境、数据、用例矩阵、边界/异常、回归范围、准入准出、风险。",
+          draftPrompt("请为【功能】写测试计划：范围、测试策略、环境、数据、用例矩阵、边界/异常、回归范围、准入准出、风险。"),
       },
     ],
     skillIds: ["code", "review", "document", "outline", "fact-check"],
@@ -873,6 +889,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "project-management",
+    pluginIds: ["web", "github", "calendar", "feishu", "dingtalk_app", "wecom_app"],
     name: "项目管理",
     category: "产品与研发",
     icon: "📋",
@@ -885,25 +902,25 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "plan",
         name: "项目计划",
         prompt:
-          "请为【项目】制定计划：目标与成功标准、范围、里程碑、WBS、依赖、关键路径、资源假设、风险、沟通节奏。输出表格。",
+          draftPrompt("请为【项目】制定计划：目标与成功标准、范围、里程碑、WBS、依赖、关键路径、资源假设、风险、沟通节奏。输出表格。"),
       },
       {
         id: "risk-register",
         name: "风险登记",
         prompt:
-          "请为【项目】建立风险登记册：风险描述、类别、概率、影响、等级、触发信号、应对、负责人、复查日期。按等级排序。",
+          draftPrompt("请为【项目】建立风险登记册：风险描述、类别、概率、影响、等级、触发信号、应对、负责人、复查日期。按等级排序。"),
       },
       {
         id: "weekly",
         name: "项目周报",
         prompt:
-          "请根据以下进展写项目周报：总体状态（红黄绿）、本周完成、下周计划、风险与阻塞、需要决策的事项、关键指标。\n\n【粘贴进展】",
+          materialPrompt("请根据以下进展写项目周报：总体状态（红黄绿）、本周完成、下周计划、风险与阻塞、需要决策的事项、关键指标。\n\n【粘贴进展】"),
       },
       {
         id: "meeting",
         name: "会议纪要",
         prompt:
-          "请整理项目会议纪要：结论、决议、行动项（负责人/截止）、风险、待确认问题、下次会议。每项行动都要可追踪。\n\n【粘贴记录】",
+          materialPrompt("请整理项目会议纪要：结论、决议、行动项（负责人/截止）、风险、待确认问题、下次会议。每项行动都要可追踪。\n\n【粘贴记录】"),
       },
       {
         id: "retro",
@@ -918,6 +935,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "data-analysis",
+    pluginIds: ["web", "finance_fx", "feishu"],
     name: "数据分析",
     category: "数据与分析",
     icon: "📊",
@@ -936,7 +954,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "cleaning",
         name: "数据清洗",
         prompt:
-          "请为以下数据设计清洗方案：字段含义、缺失值、异常值、重复、单位/日期格式、衍生字段、校验规则、清洗后的质量报告。\n\n【粘贴字段或样例数据】",
+          materialPrompt("请为以下数据设计清洗方案：字段含义、缺失值、异常值、重复、单位/日期格式、衍生字段、校验规则、清洗后的质量报告。\n\n【粘贴字段或样例数据】"),
       },
       {
         id: "report-design",
@@ -948,7 +966,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "attribution",
         name: "归因分析",
         prompt:
-          "请分析【指标】变化的原因：拆解到维度/漏斗/渠道/用户分层，列出竞争性假设、需要的证据、验证方法、结论与建议。\n\n【粘贴数据】",
+          materialPrompt("请分析【指标】变化的原因：拆解到维度/漏斗/渠道/用户分层，列出竞争性假设、需要的证据、验证方法、结论与建议。\n\n【粘贴数据】"),
       },
       {
         id: "visualization",
@@ -963,6 +981,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "growth",
+    pluginIds: ["web", "rss", "webpage_diff", "wechat"],
     name: "运营增长",
     category: "数据与分析",
     icon: "🌱",
@@ -987,13 +1006,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "campaign-review",
         name: "活动复盘",
         prompt:
-          "请根据以下活动数据复盘：目标达成、参与漏斗、渠道贡献、用户质量、成本、问题与根因、可复用经验、下一轮建议。\n\n【粘贴数据】",
+          materialPrompt("请根据以下活动数据复盘：目标达成、参与漏斗、渠道贡献、用户质量、成本、问题与根因、可复用经验、下一轮建议。\n\n【粘贴数据】"),
       },
       {
         id: "channel",
         name: "渠道分析",
         prompt:
-          "请对比以下获客渠道：量、成本、转化、留存、LTV、回本周期、质量、风险。给出预算再分配建议和测试计划。\n\n【粘贴数据】",
+          materialPrompt("请对比以下获客渠道：量、成本、转化、留存、LTV、回本周期、质量、风险。给出预算再分配建议和测试计划。\n\n【粘贴数据】"),
       },
       {
         id: "retention",
@@ -1008,6 +1027,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "writing",
+    pluginIds: ["web", "rss", "obsidian", "research", "arxiv"],
     name: "内容写作",
     category: "写作与媒体",
     icon: "✍️",
@@ -1032,27 +1052,28 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "script",
         name: "剧本",
         prompt:
-          "请写一个【时长/类型】剧本：人物小传、场景表、对白、冲突推进、高潮、结尾。输出标准剧本格式，标出可拍摄难点。",
+          draftPrompt("请写一个【时长/类型】剧本：人物小传、场景表、对白、冲突推进、高潮、结尾。输出标准剧本格式，标出可拍摄难点。"),
       },
       {
         id: "book-outline",
         name: "书稿大纲",
         prompt:
-          "请为【书名/主题】设计书稿大纲：读者、核心承诺、章节结构、每章要点与案例、字数分配、参考资料需求、写作排期。",
+          draftPrompt("请为【书名/主题】设计书稿大纲：读者、核心承诺、章节结构、每章要点与案例、字数分配、参考资料需求、写作排期。"),
       },
       {
         id: "polish",
         name: "润色",
         prompt:
-          "请润色以下文本：保留原意和事实，改掉冗长、歧义和空话；输出修改版、修改说明、仍需要的作者补充。\n\n【粘贴文本】",
+          materialPrompt("请润色以下文本：保留原意和事实，改掉冗长、歧义和空话；输出修改版、修改说明、仍需要的作者补充。\n\n【粘贴文本】"),
       },
     ],
     skillIds: ["document", "outline", "summary", "review", "translate"],
-    tools: ["web_search", "工作区文件", "文档生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "网页生成"],
     artifactKinds: ["markdown", "docx", "html"],
   },
   {
     id: "media",
+    pluginIds: ["web", "rss", "webpage_diff", "hackernews", "v2ex", "podcast", "wechat"],
     name: "媒体新闻",
     category: "写作与媒体",
     icon: "📰",
@@ -1077,27 +1098,28 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "press-release",
         name: "新闻稿",
         prompt:
-          "请根据以下信息写新闻稿：标题、导语（5W1H）、主体、引语、背景、结尾。区分事实与宣传口径，标出需要核实的内容。\n\n【粘贴信息】",
+          materialPrompt("请根据以下信息写新闻稿：标题、导语（5W1H）、主体、引语、背景、结尾。区分事实与宣传口径，标出需要核实的内容。\n\n【粘贴信息】"),
       },
       {
         id: "fact-check",
         name: "事实核查",
         prompt:
-          "请核查以下文本中的关键断言：逐条列出处、日期、原文、置信度、是否需要更正。找不到来源的明确标“未核实”。\n\n【粘贴文本】",
+          materialPrompt("请核查以下文本中的关键断言：逐条列出处、日期、原文、置信度、是否需要更正。找不到来源的明确标“未核实”。\n\n【粘贴文本】", "public"),
       },
       {
         id: "social-rewrite",
         name: "社媒改写",
         prompt:
-          "请把以下内容改写成【平台】文案：3 个版本（信息型/观点型/故事型）、标题、正文、话题标签、配图建议、合规检查。\n\n【粘贴内容】",
+          materialPrompt("请把以下内容改写成【平台】文案：3 个版本（信息型/观点型/故事型）、标题、正文、话题标签、配图建议、合规检查。\n\n【粘贴内容】"),
       },
     ],
     skillIds: ["research", "interview", "fact-check", "document", "summary"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "网页生成"],
     artifactKinds: ["markdown", "html", "docx"],
   },
   {
     id: "translation",
+    pluginIds: ["web", "obsidian"],
     name: "翻译本地化",
     category: "写作与媒体",
     icon: "🌐",
@@ -1110,7 +1132,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "document",
         name: "文档翻译",
         prompt:
-          "请把以下文档翻译成【目标语言】：保留标题层级和表格；先给术语表；译文后附 5 个需要确认的歧义点。\n\n【粘贴原文】",
+          materialPrompt("请把以下文档翻译成【目标语言】：保留标题层级和表格；先给术语表；译文后附 5 个需要确认的歧义点。\n\n【粘贴原文】"),
       },
       {
         id: "glossary",
@@ -1122,19 +1144,19 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "localization-review",
         name: "本地化审校",
         prompt:
-          "请审校以下译文：准确性、术语一致性、语气、文化适配、格式、漏译/多译。按严重程度列问题并给修改版。\n\n【粘贴原文与译文】",
+          materialPrompt("请审校以下译文：准确性、术语一致性、语气、文化适配、格式、漏译/多译。按严重程度列问题并给修改版。\n\n【粘贴原文与译文】"),
       },
       {
         id: "multilingual-summary",
         name: "多语摘要",
         prompt:
-          "请把以下内容分别用中文、英文、【第三语言】写 150 字摘要，保留关键数字与结论，语气适合商务阅读。\n\n【粘贴内容】",
+          materialPrompt("请把以下内容分别用中文、英文、【第三语言】写 150 字摘要，保留关键数字与结论，语气适合商务阅读。\n\n【粘贴内容】"),
       },
       {
         id: "subtitles",
         name: "字幕",
         prompt:
-          "请把以下字幕文本翻译成【目标语言】：每行不超过 42 字符，保留时间轴，口语自然，术语一致，标出需要听译确认的位置。\n\n【粘贴字幕】",
+          materialPrompt("请把以下字幕文本翻译成【目标语言】：每行不超过 42 字符，保留时间轴，口语自然，术语一致，标出需要听译确认的位置。\n\n【粘贴字幕】"),
       },
     ],
     skillIds: ["translate", "review", "document", "summary"],
@@ -1143,6 +1165,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "sales",
+    pluginIds: ["web", "calendar", "mail_archive", "feishu", "finance_fx", "webpage_diff", "hackernews"],
     name: "销售商务",
     category: "商务与服务",
     icon: "🤝",
@@ -1161,7 +1184,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "talk-track",
         name: "销售话术",
         prompt:
-          "请为【产品】设计销售话术：开场、需求挖掘问题、价值主张、异议处理（价格/竞品/风险）、案例、推进下一步。按客户角色区分版本。",
+          draftPrompt("请为【产品】设计销售话术：开场、需求挖掘问题、价值主张、异议处理（价格/竞品/风险）、案例、推进下一步。按客户角色区分版本。"),
       },
       {
         id: "proposal",
@@ -1173,21 +1196,22 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "bid",
         name: "投标文件",
         prompt:
-          "请根据以下招标要求列出投标响应框架：逐条响应表、技术方案、实施计划、团队、案例、偏离表、风险、需要补充的资质材料。\n\n【粘贴招标要求】",
+          materialPrompt("请根据以下招标要求列出投标响应框架：逐条响应表、技术方案、实施计划、团队、案例、偏离表、风险、需要补充的资质材料。\n\n【粘贴招标要求】"),
       },
       {
         id: "deal-review",
         name: "销售复盘",
         prompt:
-          "请复盘以下商机：客户决策链、赢/输原因、关键节点、竞争动作、我方失误、可复用经验、下一步跟进计划。\n\n【粘贴商机信息】",
+          materialPrompt("请复盘以下商机：客户决策链、赢/输原因、关键节点、竞争动作、我方失误、可复用经验、下一步跟进计划。\n\n【粘贴商机信息】"),
       },
     ],
     skillIds: ["research", "document", "email", "slides", "review"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "演示生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "演示生成"],
     artifactKinds: ["markdown", "docx", "pptx", "xlsx"],
   },
   {
     id: "customer-support",
+    pluginIds: ["web", "feishu", "wecom_app", "dingtalk_app", "mail_archive", "webhook", "uptime"],
     name: "客户支持",
     category: "商务与服务",
     icon: "🎧",
@@ -1206,19 +1230,19 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "ticket-summary",
         name: "工单摘要",
         prompt:
-          "请把以下工单整理成摘要：用户问题、已尝试、根因假设、影响范围、建议处理、需要升级的部门、回复草稿。\n\n【粘贴工单】",
+          materialPrompt("请把以下工单整理成摘要：用户问题、已尝试、根因假设、影响范围、建议处理、需要升级的部门、回复草稿。\n\n【粘贴工单】"),
       },
       {
         id: "reply-templates",
         name: "回复模板",
         prompt:
-          "请为【场景】编写 5 个回复模板：正常、延迟、无法满足、需要更多信息、升级。每个模板含开头、正文、下一步、语气说明。",
+          draftPrompt("请为【场景】编写 5 个回复模板：正常、延迟、无法满足、需要更多信息、升级。每个模板含开头、正文、下一步、语气说明。"),
       },
       {
         id: "complaint-analysis",
         name: "投诉分析",
         prompt:
-          "请分析以下投诉数据：问题聚类、频次、影响用户/金额、根因、责任环节、短期安抚、长期改进、预警指标。\n\n【粘贴数据】",
+          materialPrompt("请分析以下投诉数据：问题聚类、频次、影响用户/金额、根因、责任环节、短期安抚、长期改进、预警指标。\n\n【粘贴数据】"),
       },
       {
         id: "faq",
@@ -1233,6 +1257,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "career",
+    pluginIds: ["web", "boss", "maimai", "jobs_feed", "amap", "webpage_diff"],
     name: "求职招聘",
     category: "商务与服务",
     icon: "🎯",
@@ -1245,7 +1270,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "resume",
         name: "简历优化",
         prompt:
-          "请优化以下简历：目标岗位、匹配度、经历改写（动作-方法-结果-量化）、技能排序、删减建议、ATS 关键词、仍需补充的信息。\n\n【粘贴简历】",
+          materialPrompt("请优化以下简历：目标岗位、匹配度、经历改写（动作-方法-结果-量化）、技能排序、删减建议、ATS 关键词、仍需补充的信息。\n\n【粘贴简历】"),
       },
       {
         id: "interview",
@@ -1257,7 +1282,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "career-plan",
         name: "职业规划",
         prompt:
-          "请基于以下背景做职业规划：现状、优势、约束、3 个可能方向、每个方向的能力差距/风险/验证方式、12 个月行动计划。\n\n【粘贴背景】",
+          materialPrompt("请基于以下背景做职业规划：现状、优势、约束、3 个可能方向、每个方向的能力差距/风险/验证方式、12 个月行动计划。\n\n【粘贴背景】"),
       },
       {
         id: "salary",
@@ -1269,15 +1294,30 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "portfolio",
         name: "作品集",
         prompt:
-          "请为【岗位】设计作品集结构：项目选择、每个项目的背景/职责/过程/结果/反思、视觉呈现建议、讲述脚本、常见追问。",
+          draftPrompt("请为【岗位】设计作品集结构：项目选择、每个项目的背景/职责/过程/结果/反思、视觉呈现建议、讲述脚本、常见追问。"),
       },
     ],
     skillIds: ["review", "interview", "document", "research", "roleplay"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "网页生成"],
     artifactKinds: ["markdown", "docx", "html"],
   },
   {
+    id: "always-on",
+    name: "Always-on · 活动画像", category: "个人效率", icon: "🪂",
+    tagline: "回顾一天的桌面活动，发现长期工作习惯",
+    description: "自选要统计的 Windows 应用，按天查看时长和切换趋势。根据一周证据确认可以记住的习惯。",
+    pluginIds: ["skydive"], skillIds: ["data-analysis","review","summary"],
+    instructions: "先用 skydive_activity 或 skydive_patterns 查看已授权汇总。说明日期、覆盖范围和证据不足之处。只提出可验证的工作习惯建议，不判断性格、效率或健康，不代替用户保存画像。未授权时引导用户查看本地面板。",
+    entryPoints: [
+      {id:"day",name:"回顾今天",prompt:"根据今天的桌面活动统计，按时段列出已观测的活动和无法判断的部分。"},
+      {id:"compare",name:"对比昨天",prompt:"比较昨天和今天所选应用的时长与切换次数，注明日期和数据缺口，不评价效率。"},
+      {id:"week",name:"一周节奏",prompt:"查看近七日桌面活动，列出有日期证据的工作习惯，给我一个可尝试的时间安排。"},
+    ],
+    tools:["桌面活动","习惯证据","长期画像"], artifactKinds:["markdown"],
+  },
+  {
     id: "personal-assistant",
+    pluginIds: ["web", "calendar", "mail_archive", "feishu", "wechat", "webhook", "dingtalk_app", "wecom_app", "obsidian", "rss", "weather", "amap"],
     name: "个人助理",
     category: "个人效率",
     icon: "🗓️",
@@ -1290,19 +1330,19 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "daily-plan",
         name: "今日规划",
         prompt:
-          "请根据以下待办和日程安排今天：优先级、时间块、每项下一步、预计耗时、可推迟项、需要沟通的人。\n\n【粘贴待办/日程】",
+          materialPrompt("请根据以下待办和日程安排今天：优先级、时间块、每项下一步、预计耗时、可推迟项、需要沟通的人。\n\n【粘贴待办/日程】"),
       },
       {
         id: "meeting-notes",
         name: "会议纪要",
         prompt:
-          "请把以下记录整理成个人版会议纪要：结论、我的行动项、他人承诺、待确认、后续跟进时间。\n\n【粘贴记录】",
+          materialPrompt("请把以下记录整理成个人版会议纪要：结论、我的行动项、他人承诺、待确认、后续跟进时间。\n\n【粘贴记录】"),
       },
       {
         id: "email-draft",
         name: "邮件草稿",
         prompt:
-          "请帮我写一封【目的】邮件：收件人、背景、请求、时间、附件、语气【】。给主题行 3 个备选和一段更短的版本。",
+          draftPrompt("请帮我写一封【目的】邮件：收件人、背景、请求、时间、附件、语气【】。给主题行 3 个备选和一段更短的版本。"),
       },
       {
         id: "travel",
@@ -1314,7 +1354,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "info-organize",
         name: "信息整理",
         prompt:
-          "请把以下零散信息整理成结构化笔记：主题、关键事实、来源、待办、疑问、可归档标签。用 Markdown 输出。\n\n【粘贴信息】",
+          materialPrompt("请把以下零散信息整理成结构化笔记：主题、关键事实、来源、待办、疑问、可归档标签。用 Markdown 输出。\n\n【粘贴信息】"),
       },
     ],
     skillIds: ["plan", "meeting", "email", "summary", "research"],
@@ -1323,6 +1363,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "student",
+    pluginIds: ["web", "arxiv", "scholar_feeds", "research", "podcast", "obsidian", "calendar"],
     name: "高校学生",
     category: "教育与医疗",
     icon: "🎓",
@@ -1335,13 +1376,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "study-plan",
         name: "学习规划",
         prompt:
-          "请根据以下课程表、目标和截止时间制定 4 周学习计划：每周重点、每日时间块、阅读/作业/复习安排、里程碑、风险与调整方案。输出表格。\n\n【粘贴课程与目标】",
+          materialPrompt("请根据以下课程表、目标和截止时间制定 4 周学习计划：每周重点、每日时间块、阅读/作业/复习安排、里程碑、风险与调整方案。输出表格。\n\n【粘贴课程与目标】"),
       },
       {
         id: "paper-reading",
         name: "论文阅读",
         prompt:
-          "请拆解以下论文：研究问题、方法、数据、主要结果、贡献、局限、可复现性、与我的研究方向的关系，并列出 5 个可以继续追问的问题。\n\n【粘贴论文或链接】",
+          materialPrompt("请拆解以下论文：研究问题、方法、数据、主要结果、贡献、局限、可复现性、与我的研究方向的关系，并列出 5 个可以继续追问的问题。\n\n【粘贴论文或链接】", "link"),
       },
       {
         id: "literature-review",
@@ -1353,21 +1394,22 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "exam-review",
         name: "考试复习",
         prompt:
-          "请为【课程/考试】制定复习方案：知识点清单、优先级、典型题型、易错点、每日复习量、模拟测试安排和考前检查清单。",
+          draftPrompt("请为【课程/考试】制定复习方案：知识点清单、优先级、典型题型、易错点、每日复习量、模拟测试安排和考前检查清单。"),
       },
       {
         id: "campus-writing",
         name: "校园文书",
         prompt:
-          "请帮我起草一份【奖学金/交换/社团/申请】材料：结构、要点、个人经历改写建议、需要补充的证明材料和常见问题。不要编造经历。",
+          draftPrompt("请帮我起草一份【奖学金/交换/社团/申请】材料：结构、要点、个人经历改写建议、需要补充的证明材料和常见问题。不要编造经历。"),
       },
     ],
     skillIds: ["outline", "document", "research", "summary", "plan"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "表格生成"],
     artifactKinds: ["markdown", "docx", "xlsx", "pptx"],
   },
   {
     id: "new-media",
+    pluginIds: ["web", "rss", "podcast", "wechat", "webpage_diff", "v2ex"],
     name: "新媒体创作",
     category: "写作与媒体",
     icon: "📱",
@@ -1386,13 +1428,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "short-video",
         name: "短视频脚本",
         prompt:
-          "请为【主题】写 3 条 60 秒短视频脚本：前 3 秒钩子、分镜、口播/字幕、画面素材、音乐节奏、行动号召。每条标注拍摄难度。",
+          draftPrompt("请为【主题】写 3 条 60 秒短视频脚本：前 3 秒钩子、分镜、口播/字幕、画面素材、音乐节奏、行动号召。每条标注拍摄难度。"),
       },
       {
         id: "social-copy",
         name: "平台文案",
         prompt:
-          "请把以下内容改写为【平台】文案：3 个标题、正文、话题标签、封面文案、评论区引导、合规检查。保持信息准确。\n\n【粘贴素材】",
+          materialPrompt("请把以下内容改写为【平台】文案：3 个标题、正文、话题标签、封面文案、评论区引导、合规检查。保持信息准确。\n\n【粘贴素材】"),
       },
       {
         id: "account-positioning",
@@ -1404,15 +1446,16 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "content-review",
         name: "数据复盘",
         prompt:
-          "请根据以下内容数据做复盘：完播/互动/涨粉/转化、选题与形式表现、发布时间、问题与假设、下一轮测试清单。\n\n【粘贴数据】",
+          materialPrompt("请根据以下内容数据做复盘：完播/互动/涨粉/转化、选题与形式表现、发布时间、问题与假设、下一轮测试清单。\n\n【粘贴数据】"),
       },
     ],
     skillIds: ["document", "visual-brief", "outline", "summary", "data-analysis"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "网页生成", "表格生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "网页生成", "表格生成"],
     artifactKinds: ["markdown", "html", "docx", "xlsx"],
   },
   {
     id: "story",
+    pluginIds: ["web", "obsidian", "rss", "webpage_diff", "office_slides"],
     name: "剧情创作",
     category: "写作与媒体",
     icon: "🎬",
@@ -1425,31 +1468,31 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "outline",
         name: "故事大纲",
         prompt:
-          "请为【类型/篇幅】设计故事大纲：一句话梗概、主题、核心冲突、三幕/分集结构、关键转折、结尾、人物弧光。先给 3 个方向再推荐一个。",
+          draftPrompt("请为【类型/篇幅】设计故事大纲：一句话梗概、主题、核心冲突、三幕/分集结构、关键转折、结尾、人物弧光。先给 3 个方向再推荐一个。"),
       },
       {
         id: "characters",
         name: "人物小传",
         prompt:
-          "请为主要人物写小传：身份、欲望、恐惧、秘密、关系网、成长弧线、代表性台词和行动逻辑。避免工具人。",
+          draftPrompt("请为主要人物写小传：身份、欲望、恐惧、秘密、关系网、成长弧线、代表性台词和行动逻辑。避免工具人。"),
       },
       {
         id: "scene-breakdown",
         name: "分场/分集",
         prompt:
-          "请把以下大纲拆成分场或分集：每场目标、冲突、信息增量、出场人物、地点、时长、结尾钩子。输出表格。\n\n【粘贴大纲】",
+          materialPrompt("请把以下大纲拆成分场或分集：每场目标、冲突、信息增量、出场人物、地点、时长、结尾钩子。输出表格。\n\n【粘贴大纲】"),
       },
       {
         id: "dialogue",
         name: "对白润色",
         prompt:
-          "请润色以下对白：保留人物语气，删掉解释性台词，让冲突更具体，标出潜台词。同时给 2 个更克制的版本。\n\n【粘贴对白】",
+          materialPrompt("请润色以下对白：保留人物语气，删掉解释性台词，让冲突更具体，标出潜台词。同时给 2 个更克制的版本。\n\n【粘贴对白】"),
       },
       {
         id: "conflict",
         name: "冲突设计",
         prompt:
-          "请为【情节节点】设计 5 种冲突升级方式：外部障碍、关系破裂、信息反转、道德困境、时间压力。每种说明对人物弧光的影响。",
+          draftPrompt("请为【情节节点】设计 5 种冲突升级方式：外部障碍、关系破裂、信息反转、道德困境、时间压力。每种说明对人物弧光的影响。"),
       },
     ],
     skillIds: ["outline", "document", "visual-brief", "review"],
@@ -1458,6 +1501,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "video-assembly",
+    pluginIds: ["web", "podcast"],
     name: "视频组装",
     category: "写作与媒体",
     icon: "🎞️",
@@ -1470,25 +1514,25 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "storyboard",
         name: "分镜脚本",
         prompt:
-          "请把以下脚本拆成分镜表：镜号、时长、景别、画面、运镜、台词/字幕、音效/音乐、转场、拍摄备注。\n\n【粘贴脚本】",
+          materialPrompt("请把以下脚本拆成分镜表：镜号、时长、景别、画面、运镜、台词/字幕、音效/音乐、转场、拍摄备注。\n\n【粘贴脚本】"),
       },
       {
         id: "edit-script",
         name: "剪辑脚本",
         prompt:
-          "请为【视频主题/时长】写剪辑脚本：开场钩子、叙事结构、时间轴、素材类型、节奏点、转场、字幕样式、结尾 CTA。",
+          draftPrompt("请为【视频主题/时长】写剪辑脚本：开场钩子、叙事结构、时间轴、素材类型、节奏点、转场、字幕样式、结尾 CTA。"),
       },
       {
         id: "asset-list",
         name: "素材清单",
         prompt:
-          "请根据以下脚本列出素材清单：视频、图片、音频、字体、特效、版权来源、获取方式、优先级、缺失风险。输出表格。\n\n【粘贴脚本】",
+          materialPrompt("请根据以下脚本列出素材清单：视频、图片、音频、字体、特效、版权来源、获取方式、优先级、缺失风险。输出表格。\n\n【粘贴脚本】"),
       },
       {
         id: "subtitle",
         name: "字幕/配音稿",
         prompt:
-          "请把以下内容整理成字幕/配音稿：按镜头分段、每行不超过 42 字符、口语自然、保留时间点、标出需要重录或确认的位置。\n\n【粘贴文本】",
+          materialPrompt("请把以下内容整理成字幕/配音稿：按镜头分段、每行不超过 42 字符、口语自然、保留时间点、标出需要重录或确认的位置。\n\n【粘贴文本】"),
       },
       {
         id: "publish-copy",
@@ -1503,6 +1547,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "game-production",
+    pluginIds: ["web", "github", "steam", "webpage_diff"],
     name: "游戏制作",
     category: "产品与研发",
     icon: "🎮",
@@ -1515,7 +1560,7 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "gdd",
         name: "游戏策划案",
         prompt:
-          "请为【游戏类型/平台】写 GDD：核心体验、目标玩家、核心循环、玩法系统、关卡结构、美术风格、音频需求、商业化、MVP 范围、风险。先给一页摘要。",
+          draftPrompt("请为【游戏类型/平台】写 GDD：核心体验、目标玩家、核心循环、玩法系统、关卡结构、美术风格、音频需求、商业化、MVP 范围、风险。先给一页摘要。"),
       },
       {
         id: "core-loop",
@@ -1527,27 +1572,28 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "level-design",
         name: "关卡设计",
         prompt:
-          "请为【关卡主题/目标时长】设计关卡：布局、目标、障碍、节奏、教学点、奖励、失败恢复、可测试指标。给文字地图和流程图。",
+          draftPrompt("请为【关卡主题/目标时长】设计关卡：布局、目标、障碍、节奏、教学点、奖励、失败恢复、可测试指标。给文字地图和流程图。"),
       },
       {
         id: "art-audio-brief",
         name: "美术音频需求",
         prompt:
-          "请为【游戏/关卡】列美术与音频需求：风格参考、角色/场景/UI 资产、动画、音效、音乐、交付规格、优先级、外包沟通要点。输出表格。",
+          draftPrompt("请为【游戏/关卡】列美术与音频需求：风格参考、角色/场景/UI 资产、动画、音效、音乐、交付规格、优先级、外包沟通要点。输出表格。"),
       },
       {
         id: "test-plan",
         name: "测试与发布",
         prompt:
-          "请为【游戏/版本】制定测试与发布计划：功能测试、兼容性、性能、可玩性、埋点、商店素材、上线检查、热修与回滚。",
+          draftPrompt("请为【游戏/版本】制定测试与发布计划：功能测试、兼容性、性能、可玩性、埋点、商店素材、上线检查、热修与回滚。"),
       },
     ],
     skillIds: ["code", "outline", "document", "plan", "review"],
-    tools: ["web_search", "web_fetch", "工作区文件", "文档生成", "表格生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "文档生成", "表格生成", "网页生成"],
     artifactKinds: ["markdown", "docx", "html", "xlsx", "pptx"],
   },
   {
     id: "travel-planning",
+    pluginIds: ["web", "rail12306", "travel", "amap", "weather", "meituan", "dianping", "webpage_diff", "calendar", "finance_fx", "office_slides"],
     name: "出行规划",
     category: "生活服务",
     icon: "🧳",
@@ -1588,11 +1634,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["plan", "research", "summary", "email", "spreadsheet"],
-    tools: ["web_search", "web_fetch", "工作区文件", "表格生成", "文档生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "表格生成", "文档生成", "网页生成"],
     artifactKinds: ["markdown", "xlsx", "docx", "html"],
   },
   {
     id: "home-renovation",
+    pluginIds: ["web", "webpage_diff", "weather", "obsidian", "amap", "jd", "taobao"],
     name: "家居装修",
     category: "生活服务",
     icon: "🏠",
@@ -1633,11 +1680,12 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["plan", "research", "spreadsheet", "document", "review"],
-    tools: ["web_search", "web_fetch", "工作区文件", "表格生成", "文档生成", "网页生成"],
+    tools: ["web_fetch", "工作区文件", "表格生成", "文档生成", "网页生成"],
     artifactKinds: ["markdown", "xlsx", "docx", "html"],
   },
   {
     id: "formal-documents",
+    pluginIds: ["web", "webpage_diff", "feishu", "mail_archive"],
     name: "正式材料",
     category: "商务与服务",
     icon: "📑",
@@ -1650,31 +1698,31 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "official-draft",
         name: "公文起草",
         prompt:
-          "请起草一份【文种：通知/请示/报告/函/纪要】：发文单位、主送单位、背景依据、事项、要求、时限、附件、落款。先列结构，再出正式稿，并标出需核实的信息。\n\n【补充背景】",
+          draftPrompt("请起草一份【文种：通知/请示/报告/函/纪要】：发文单位、主送单位、背景依据、事项、要求、时限、附件、落款。先列结构，再出正式稿，并标出需核实的信息。\n\n【补充背景】"),
       },
       {
         id: "work-summary",
         name: "总结汇报",
         prompt:
-          "请根据以下素材写【年度/季度/专项】工作总结：主要成绩（用事实和数据）、做法、存在问题、下一步安排、需协调事项。语言务实，不空泛，不编造数据。\n\n【粘贴素材】",
+          materialPrompt("请根据以下素材写【年度/季度/专项】工作总结：主要成绩（用事实和数据）、做法、存在问题、下一步安排、需协调事项。语言务实，不空泛，不编造数据。\n\n【粘贴素材】"),
       },
       {
         id: "speech",
         name: "讲话稿",
         prompt:
-          "请为【场合/听众/时长/身份】写讲话稿：开场、形势判断、重点任务、保障要求、结尾。给 3 个不同基调的提纲，再推荐一个并展开。",
+          draftPrompt("请为【场合/听众/时长/身份】写讲话稿：开场、形势判断、重点任务、保障要求、结尾。给 3 个不同基调的提纲，再推荐一个并展开。"),
       },
       {
         id: "policy-doc",
         name: "制度方案",
         prompt:
-          "请起草【制度/工作方案】：目的依据、适用范围、职责分工、流程、时限、监督与附则。列出需要会签的部门和待确认条款。",
+          draftPrompt("请起草【制度/工作方案】：目的依据、适用范围、职责分工、流程、时限、监督与附则。列出需要会签的部门和待确认条款。"),
       },
       {
         id: "proofread",
         name: "材料核校",
         prompt:
-          "请核校以下正式材料：文种是否匹配、标题与主送、层次序号、称谓、数字/日期/计量单位、附件、落款、口径一致性、错别字和敏感表述。输出修改清单和正式版。\n\n【粘贴材料】",
+          materialPrompt("请核校以下正式材料：文种是否匹配、标题与主送、层次序号、称谓、数字/日期/计量单位、附件、落款、口径一致性、错别字和敏感表述。输出修改清单和正式版。\n\n【粘贴材料】"),
       },
     ],
     skillIds: ["document", "outline", "review", "email", "summary"],
@@ -1683,6 +1731,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "coding",
+    pluginIds: ["web", "github", "npm_pypi", "uptime", "research"],
     name: "编程开发",
     category: "产品与研发",
     icon: "💻",
@@ -1695,13 +1744,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "repo-understand",
         name: "代码理解",
         prompt:
-          "请帮我理解这个仓库/模块：目录结构、核心入口、关键数据流、依赖关系、启动方式、高风险区域和阅读顺序。基于我提供的文件或目录内容，不要猜不存在的文件。\n\n【粘贴目录/代码】",
+          materialPrompt("请帮我理解这个仓库/模块：目录结构、核心入口、关键数据流、依赖关系、启动方式、高风险区域和阅读顺序。基于我提供的文件或目录内容，不要猜不存在的文件。\n\n【粘贴目录/代码】", "workspace"),
       },
       {
         id: "bug-locate",
         name: "Bug 定位",
         prompt:
-          "请定位这个 Bug：现象、复现步骤、期望/实际、日志、最近改动。给 3 个假设、验证方法（含最小复现/二分/日志点）、最可能的根因和修复方案。\n\n【粘贴信息】",
+          materialPrompt("请定位这个 Bug：现象、复现步骤、期望/实际、日志、最近改动。给 3 个假设、验证方法（含最小复现/二分/日志点）、最可能的根因和修复方案。\n\n【粘贴信息】"),
       },
       {
         id: "implementation",
@@ -1713,13 +1762,13 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "code-review",
         name: "代码评审",
         prompt:
-          "请评审以下代码：正确性、并发/安全、性能、可维护性、错误处理、测试缺口。按严重程度排序，每条给出具体修改建议和示例。\n\n【粘贴代码/PR】",
+          materialPrompt("请评审以下代码：正确性、并发/安全、性能、可维护性、错误处理、测试缺口。按严重程度排序，每条给出具体修改建议和示例。\n\n【粘贴代码/PR】", "link"),
       },
       {
         id: "test-plan",
         name: "测试与上线",
         prompt:
-          "请为【改动/版本】生成测试与上线清单：单元/集成/回归、边界数据、性能与安全、灰度/监控、回滚条件和验证命令。",
+          draftPrompt("请为【改动/版本】生成测试与上线清单：单元/集成/回归、边界数据、性能与安全、灰度/监控、回滚条件和验证命令。"),
       },
     ],
     skillIds: ["code", "review", "document", "plan", "research"],
@@ -1728,6 +1777,7 @@ const SCENARIOS: WorkbenchScenario[] = [
   },
   {
     id: "accounting",
+    pluginIds: ["web", "finance_fx", "personal_finance", "alipay", "mail_archive"],
     name: "会计",
     category: "金融与咨询",
     icon: "🧾",
@@ -1740,19 +1790,19 @@ const SCENARIOS: WorkbenchScenario[] = [
         id: "voucher",
         name: "凭证/分录",
         prompt:
-          "请根据以下业务生成会计分录：业务摘要、借贷科目、金额、附件要求、税务处理、易错点和复核要点。输出表格。\n\n【粘贴业务】",
+          materialPrompt("请根据以下业务生成会计分录：业务摘要、借贷科目、金额、附件要求、税务处理、易错点和复核要点。输出表格。\n\n【粘贴业务】"),
       },
       {
         id: "reconciliation",
         name: "对账",
         prompt:
-          "请对以下银行流水/往来账做对账：匹配规则、未达账项、差异明细、可能原因、调整建议、后续跟进。输出差异表。\n\n【粘贴数据】",
+          materialPrompt("请对以下银行流水/往来账做对账：匹配规则、未达账项、差异明细、可能原因、调整建议、后续跟进。输出差异表。\n\n【粘贴数据】"),
       },
       {
         id: "statements",
         name: "报表与勾稽",
         prompt:
-          "请根据以下科目余额/报表做分析：结构、趋势、勾稽关系、异常波动、可能原因、需要补充的资料和访谈问题。输出表格。\n\n【粘贴数据】",
+          materialPrompt("请根据以下科目余额/报表做分析：结构、趋势、勾稽关系、异常波动、可能原因、需要补充的资料和访谈问题。输出表格。\n\n【粘贴数据】"),
       },
       {
         id: "tax",
@@ -1768,7 +1818,7 @@ const SCENARIOS: WorkbenchScenario[] = [
       },
     ],
     skillIds: ["spreadsheet", "data-analysis", "document", "review", "summary"],
-    tools: ["web_search", "web_fetch", "工作区文件", "表格生成", "文档生成"],
+    tools: ["web_fetch", "工作区文件", "表格生成", "文档生成"],
     artifactKinds: ["markdown", "xlsx", "docx"],
   },
 ];

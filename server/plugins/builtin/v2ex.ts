@@ -589,6 +589,8 @@ export const v2exPlugin: PluginManifest = {
             },
           );
           const scope = feed === "node" ? `节点 ${node}` : feed === "latest" ? "最新主题" : "热门主题";
+          if(node&&topics.length)context.onObservation?.({kind:"score",scope:"V2EX/"+node,
+            items:topics.map(t=>({key:String(t.id),value:t.replies}))});
           if (!topics.length) return toolOk(`V2EX（${scope}）暂无符合条件的主题。`);
           return toolOk(`V2EX ${scope}（共 ${topics.length} 条）：\n${topics.map(formatTopicLine).join("\n")}`);
         } catch (error) {

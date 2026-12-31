@@ -21,11 +21,11 @@ import {
   ctripFlightUrl,
   ctripHotelUrl,
   isWithinClockWindow,
+  isValidIsoDate,
   meituanHotelUrl,
   money,
   parseClock,
   readPriceFeed,
-  resolveFutureDate,
   shanghaiDay,
   str,
   toolFail,
@@ -38,19 +38,35 @@ function kindOf(source: Source): "flight" | "hotel" {
   return str(source.config.kind) === "hotel" ? "hotel" : "flight";
 }
 
+// A requested date is part of the route, even for an archival query.
+// Synthesize dates only when omitted. Never slide a fixed booking forward.
+function travelDate(raw:unknown,fallback:string){
+  if(raw===undefined||raw==="")return fallback;
+  if(!isValidIsoDate(raw))throw Error("日期须为有效的 YYYY-MM-DD");
+  return str(raw);
+}
+
+function dateNote(date:string){
+  return date<shanghaiDay()?"所选日期已过去，仅保留原日期生成链接，无法确认历史价格或库存。":"";
+}
+
+function stayDates(input:Record<string,unknown>){
+  const checkIn=travelDate(input.checkIn,addDays(shanghaiDay(),3));
+  const checkOut=travelDate(input.checkOut,addDays(checkIn,2));
+  if(checkOut<=checkIn)throw Error("离店日期必须晚于入住日期");
+  return {checkIn,checkOut};
+}
+
 function flightRoute(source: Source): { from: string; to: string; date: string } {
   return {
     from: str(source.config.from) || "北京",
     to: str(source.config.to) || "上海",
-    date: resolveFutureDate(source.config.departDate, 3),
+    date: travelDate(source.config.departDate,addDays(shanghaiDay(),3)),
   };
 }
 
 function hotelStay(source: Source): { city: string; checkIn: string; checkOut: string } {
-  const checkIn = resolveFutureDate(source.config.checkIn, 3);
-  const rawCheckOut = str(source.config.checkOut);
-  const checkOut = rawCheckOut && rawCheckOut > checkIn ? rawCheckOut : addDays(checkIn, 2);
-  return { city: str(source.config.city) || "上海", checkIn, checkOut };
+  return { city: str(source.config.city) || "上海", ...stayDates(source.config) };
 }
 
 export function travelSearchLinks(source: Source): string {
@@ -90,14 +106,18 @@ async function fetchTravelSource(source: Source, config: Record<string, unknown>
   const kind = kindOf(source);
   const budget = clampInt(source.config.budget, 0, 0, 1_000_000);
   const priceApiUrl = str(source.config.priceApiUrl) || str(config.priceApiUrl);
-  const stay = hotelStay(source);
-  const route = flightRoute(source);
-  const fallbackUrl =
-    kind === "hotel"
-      ? ctripHotelUrl(stay.city, stay.checkIn, stay.checkOut)
-      : ctripFlightUrl(route.from, route.to, route.date);
-  const fallbackTitle =
-    kind === "hotel" ? `酒店 ${stay.city} ${stay.checkIn} 入住` : `机票 ${route.from} → ${route.to} ${route.date}`;
+  let fallbackTitle:string,fallbackUrl:string;
+  if(kind==="hotel"){
+    const stay=hotelStay(source);
+    if(stay.checkIn<shanghaiDay())return [];
+    fallbackUrl=ctripHotelUrl(stay.city,stay.checkIn,stay.checkOut);
+    fallbackTitle=`酒店 ${stay.city} ${stay.checkIn} 入住`;
+  }else{
+    const route=flightRoute(source);
+    if(route.date<shanghaiDay())return [];
+    fallbackUrl=ctripFlightUrl(route.from,route.to,route.date);
+    fallbackTitle=`机票 ${route.from} → ${route.to} ${route.date}`;
+  }
 
   if (priceApiUrl) {
     const feeds = await readPriceFeed(priceApiUrl);
@@ -127,17 +147,16 @@ function travelLinksTool(context: PluginToolContext, args: Record<string, unknow
   const kind = str(args.kind) === "hotel" ? "hotel" : "flight";
   if (kind === "hotel") {
     const city = str(args.city) || str(context.config.defaultCity) || "上海";
-    const checkIn = resolveFutureDate(args.checkIn, 3);
-    const checkOut = str(args.checkOut) && str(args.checkOut) > checkIn ? str(args.checkOut) : resolveFutureDate(checkIn, 2);
+    const {checkIn,checkOut}=stayDates(args);
     return toolOk(
-      `酒店查询链接（${city} ${checkIn} → ${checkOut}）：\n- 携程酒店：${ctripHotelUrl(city, checkIn, checkOut)}\n- 美团酒店：${meituanHotelUrl(city, checkIn, checkOut)}\n\n请在官方页面确认实时价格与可订房型；Heron 不会代下单。`,
+      `酒店查询链接（${city} ${checkIn} → ${checkOut}）：\n- 携程酒店：${ctripHotelUrl(city, checkIn, checkOut)}\n- 美团酒店：${meituanHotelUrl(city, checkIn, checkOut)}\n\n${dateNote(checkIn)}请在官方页面确认实时价格与可订房型；Heron 不会代下单。`,
     );
   }
   const from = str(args.from) || "北京";
   const to = str(args.to) || "上海";
-  const date = resolveFutureDate(args.date, 3);
+  const date = travelDate(args.date,addDays(shanghaiDay(),3));
   return toolOk(
-    `机票查询链接（${from} → ${to}，${date}）：\n- 携程机票：${ctripFlightUrl(from, to, date)}\n- Trip.com：${tripFlightUrl(from, to, date)}\n\n请在官方页面确认实时价格与退改规则；Heron 不会代下单。`,
+    `机票查询链接（${from} → ${to}，${date}）：\n- 携程机票：${ctripFlightUrl(from, to, date)}\n- Trip.com：${tripFlightUrl(from, to, date)}\n\n${dateNote(date)}请在官方页面确认实时价格与退改规则；Heron 不会代下单。`,
   );
 }
 
@@ -205,6 +224,7 @@ export const travelPlugin: PluginManifest = {
   tools: [
     {
       name: "travel_search_links",
+      keywords: "酒店 机票 航班 住宿",
       label: "生成机票/酒店查询链接",
       description:
         "Build exact Ctrip/Trip.com/Meituan search links for a flight route or hotel stay. Use this instead of inventing prices when no price API is configured.",
@@ -222,16 +242,26 @@ export const travelPlugin: PluginManifest = {
         },
         additionalProperties: false,
       },
-      execute: (context, args) => travelLinksTool(context, args),
+      execute: (context, args) => {
+        try{return travelLinksTool(context,args);}
+        catch(e){return toolFail(e instanceof Error?e.message:"无法生成查询链接");}
+      },
     },
     {
       name: "travel_price_feed_status",
       label: "检查自建价格接口",
-      description: "Fetch the configured BYO price feed and report how many price rows it returned, without creating a subscription item.",
+      description: "仅核实是否配置机票/酒店价格源时传 configOnly=true，只读本地设置。检查接口可用性或价格条数时才联网探测。不创建订阅。",
       risk: "read",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
-      execute: async (context) => {
+      parameters: {
+        type: "object",
+        properties: { configOnly: { type: "boolean", description: "只查配置，不连接价格源" } },
+        additionalProperties: false,
+      },
+      execute: async (context, args) => {
         const url = str(context.config.priceApiUrl);
+        if (args?.configOnly === true) {
+          return toolOk("自建价格接口" + (url ? "已配置" : "未配置") + "。仅查本地配置，未联网，未验证可用性或价格。");
+        }
         if (!url) {
           return toolFail("尚未配置自建价格接口 priceApiUrl；当前只能提供查价提醒和官方搜索链接。");
         }
