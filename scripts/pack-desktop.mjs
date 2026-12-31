@@ -28,6 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { verifyHarness } from "./desktop-runtime.cjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(path.join(root, "package.json"));
@@ -128,6 +129,7 @@ const packagedApp = path.join(releaseDir, "win-unpacked", "resources", "app");
 const reuse = usePrepackaged && process.platform === "win32";
 const infoRoot = reuse ? packagedApp : root;
 const includeWorkspace = dirOnly && !review;
+if (reuse) verifyHarness(packagedApp);
 try {
   if (reuse && JSON.parse(fs.readFileSync(path.join(packagedApp, "package.json"), "utf8")).version !== pkg.version) {
     fail("复用目录的版本不匹配，请重新构建");
@@ -231,10 +233,17 @@ try {
   );
   await builder.build({
     projectDir: root,
-    ...(review ? {
-      publish: "never",
-      config: { extends: path.join(root, "electron-builder.yml"), directories: { output: path.relative(root, releaseDir) } },
-    } : {}),
+    ...(review ? { publish: "never" } : {}),
+    config: {
+      extends: path.join(root, "electron-builder.yml"),
+      ...(review ? { directories: { output: path.relative(root, releaseDir) } } : {}),
+      afterPack({ appOutDir, electronPlatformName, packager }) {
+        const resources = electronPlatformName === "darwin"
+          ? path.join(appOutDir, packager.appInfo.productFilename + ".app", "Contents", "Resources")
+          : path.join(appOutDir, "resources");
+        verifyHarness(path.join(resources, "app"));
+      },
+    },
     targets: resolvePlatformTargets(),
     ...(prepackagedDir ? { prepackaged: prepackagedDir } : {}),
   });
@@ -293,11 +302,14 @@ try {
       });
       const smokeWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "heron-pack-smoke-"));
       let serverOut = "";
-      const srv = spawn(unpackedWinExe, [packedServerEntry], {
+      const srv = spawn(unpackedWinExe, ["--require", path.join(root, "scripts", "desktop-runtime.cjs"), packedServerEntry], {
         cwd: path.join(unpackedRoot, "resources", "app"),
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
+          HERON_PACK_SMOKE: "1",
+          NODE_PATH: "",
+          NODE_OPTIONS: "",
           PORT: String(freePort),
           HERON_WORKSPACE_ROOT: path.join(smokeWorkspace, "ws"),
           HERON_LEGACY_DATA_DIR: path.join(smokeWorkspace, "legacy"),
@@ -327,7 +339,7 @@ try {
             const res = await fetch(`http://127.0.0.1:${freePort}/api/health`);
             if (res.ok) {
               const body = await res.json();
-              if (body && body.degraded === false) {
+              if (body?.ok && body.version === pkg.version && body.degraded === false && body.users?.loaded === 0) {
                 healthy = true;
                 break;
               }

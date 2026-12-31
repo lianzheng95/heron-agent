@@ -3,12 +3,23 @@
 本项目所有值得记录的变更都写在这里。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号采用项目约定的 `x.y.z`。x 表示产品阶段，0 为测试、1 为商用。新增需求递增 y 并将 z 归零，缺陷修复递增 z。单纯重跑验收不变更产品版本。
 
-**最新正式版 [v1.2.1](https://github.com/lianzheng95/heron-agent/releases/tag/v1.2.1)**。v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
+**最新正式版 [v1.2.2](https://github.com/lianzheng95/heron-agent/releases/tag/v1.2.2)**。v1.0.0 是第一个正式发布版本。从 1.0.0 起，1.x 系列保持向后兼容：配置格式、数据库结构与 HTTP API
 在 1.x 内不做破坏性变更；破坏性变更只会出现在新的主版本中。
 
 This file is the single authoritative release list.
 
+## 1.2.2 — 2026-12-31
+
+[修复说明与安装包校验](releases/v1.2.2.md) · [Windows x64 下载](https://github.com/lianzheng95/heron-agent/releases/tag/v1.2.2)
+
+- 修复 Windows 安装后后端因缺少 `@deepseek-ai/dsh-error` 等组件而退出的问题。显式声明 18 个 DSH 运行依赖，版本与原锁文件一致。已安装 v1.2.1 的用户可直接覆盖安装，无需删除工作区。
+- 打包时检查 DSH 必需依赖，对启动测试中的模块解析范围加以限制。原先在项目内运行时能从上级目录找到漏装的依赖，导致测试误通过。
+- 缺少运行组件时停止重复启动，显示修复建议。日志保留错误分类，过滤包名、堆栈和本地路径。
+- [新增三项回归测试](../test/engineering/desktop-runtime.test.ts)，公开源码 1,131 项工程测试全部通过。在实际安装路径使用隔离工作区验证后端、主窗口、档案切换和正常退出。
+
 ## 1.2.1 — 2026-12-31
+
+> Windows 安装包存在启动问题，请使用 [v1.2.2](releases/v1.2.2.md) 覆盖安装。
 
 [发布说明与安装包校验](releases/v1.2.1.md) · [Windows x64 下载](https://github.com/lianzheng95/heron-agent/releases/tag/v1.2.1)
 

@@ -80,6 +80,7 @@ function createBackendRecovery({
         owner=token;
         return handle;
       }catch(error){
+        if(error?.code==="HERON_RUNTIME_DEPENDENCY")throw error;
         failure=error;
         if(n<3&&!stopped())await delay(600);
       }

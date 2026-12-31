@@ -8,6 +8,11 @@ const path = require("node:path");
 // Keep stdout and stderr lines separate. SDK chatter, stack traces and free-
 // form console messages can contain filenames, messages or credentials.
 function diagnosticLine(line) {
+  // Keep a stable startup reason without recording module names, paths or stacks.
+  if (/^Error \[(?:ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_PACKAGE_IMPORT_NOT_DEFINED)\]:/.test(line) ||
+      /^\s*code: ['"]MODULE_NOT_FOUND['"],?\s*$/.test(line)) {
+    return "[startup] missing_runtime_dependency";
+  }
   if (/^\[shutdown\] (ipc|SIGTERM|SIGINT)$/.test(line)) return line;
   if (line.startsWith("{")) {
     try {
@@ -115,10 +120,12 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
   // A parent-side `disconnect` must not crash the shell if the child is gone.
   child.on("error", () => undefined);
 
+  let missingDependency = false;
   for (const input of [child.stdout, child.stderr]) {
     createInterface({ input, crlfDelay: Infinity }).on("line", (line) => {
       const safe = diagnosticLine(line);
       if (!safe) return;
+      if (input === child.stderr && safe === "[startup] missing_runtime_dependency") missingDependency = true;
       logStream.write(safe + "\n");
       onOutput(safe + "\n");
     });
@@ -185,6 +192,11 @@ async function startServer({ entry, port, dataDir, logDir, cwd, env = {}, onOutp
   } catch (error) {
     // Do not race a replacement against the previous process's SQLite shutdown.
     await handle.stop();
+    if (missingDependency) {
+      const failure = new Error("Heron 缺少必要的运行组件或组件版本不匹配。请使用最新完整安装包修复，无需删除工作区。");
+      failure.code = "HERON_RUNTIME_DEPENDENCY";
+      throw failure;
+    }
     throw new Error(`${error.message}\n服务端日志：${logFile}`);
   }
 }
