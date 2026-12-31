@@ -21,11 +21,22 @@
 
 Heron is a personal AI assistant that runs on your computer. Ask it to research a topic or work with your files in chat. It can also track changes in the background, send regular reports and alert you when something new happens.
 
-| Goal | Example request |
-| --- | --- |
-| Prepare for a lab meeting | Find three recent papers on long-context models. Compare their experimental methods in a five-slide presentation. |
-| Check a budget | Compare this month’s expenses with my budget spreadsheet. Show how much is left in each category and flag any overspending. |
-| Track projects | Every Monday at 9 am, put a summary of last week’s releases from these GitHub repositories in my Heron inbox. Include links to the release notes. |
+<!-- GitHub stripes rows within each row group. Put the header second and give each data row its own group for both themes. -->
+<table>
+  <thead>
+    <tr></tr>
+    <tr><th width="165" align="left">Goal</th><th align="left">Try this in chat</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="docs/workbench.md">Prepare for a lab meeting</a></td><td>Find three recent papers on long-context models. Compare their experimental methods in a five-slide presentation.</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td><a href="docs/getting-started.md#核对预算">Check a budget</a></td><td>I’ve imported “Monthly expenses” and “Category budgets” into Heron Sheets. Show the remaining budget by category and flag overspending. Leave both sheets unchanged.</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td><a href="docs/background-tasks.md">Track projects</a></td><td>Every Monday at 9 am, put a summary of last week’s releases from these GitHub repositories in my Heron inbox. Include links to the release notes.</td></tr>
+  </tbody>
+</table>
 
 ## Quick start
 
@@ -43,11 +54,21 @@ Heron stores conversations and memories locally and keeps a scheduler running in
 
 ### Three-layer design
 
-| Layer | What it does | Lab meeting example |
-| --- | --- | --- |
-| [Plugins](docs/sources.md) | Each plugin focuses on one domain. It can supply a data source, tools or both. The 45 built-in plugins support 40 source types and 193 tools. | The arXiv plugin finds papers. The slides plugin builds the presentation. |
-| [Workbenches](docs/workbench.md) | Combine plugins and skills, and save recurring instructions. Choose from 36 built-in scenarios. Each workbench has its own chat. | Save your search criteria and preferred presentation format in a research workbench. |
-| Tasks | Specify the goal, inputs, deadline and deliverable for one assignment. | This week, focus on long-context models and deliver five slides by Friday. |
+<table>
+  <thead>
+    <tr></tr>
+    <tr><th width="150" nowrap align="left">Layer</th><th align="left">What it does</th><th align="left">Lab meeting example</th></tr>
+  </thead>
+  <tbody>
+    <tr><td nowrap><a href="docs/sources.md">Plugins</a></td><td>Each plugin serves one domain with a data source, tools or both. The 45 built-in plugins offer 40 source types and 193 tools.</td><td>Use arXiv to find papers and the slides plugin to build a deck.</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td nowrap><a href="docs/workbench.md">Workbenches</a></td><td>Group plugins and skills. Save custom rules for any of the 36 built-in roles. Each has a separate chat.</td><td>Save search filters and a slide format for your lab.</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td nowrap><a href="docs/background-tasks.md">Tasks</a></td><td>Set the goal, inputs, deadline and type of output.</td><td>Cover long-context models this week. Deliver five slides by Friday.</td></tr>
+  </tbody>
+</table>
 
 - **Free tasks** in a regular chat can use any enabled plugin you’ve authorized. You can start without a workbench.
 - **Workbench tasks** inherit the workbench settings and use the plugins you selected within the scenario’s limits.
@@ -81,13 +102,27 @@ On Windows, the Always-on activity workbench shows how much time you spent in se
 
 We tested Heron with DeepSeek Flash, public data sources and isolated business samples. The test suite contains 830 tasks. This comparison covers only the **320 tasks** scored under all four configurations. A strict pass requires valid results from the necessary tools on each turn and a conversation that meets the overall task requirements.
 
-| Metric | Baseline | Optimized |
-| --- | ---: | ---: |
-| Strict pass rate | 72.8% (233/320) | **84.1% (269/320)** |
-| Cross-plugin pass rate | 66.7% | 84.3% |
-| Pass rate for tasks with at least five turns | 59.7% | 79.1% |
-| Tool recall | 94.8% | 98.7% |
-| Input token cache hit rate | 53.6% | 55.8% |
+<table>
+  <thead>
+    <tr></tr>
+    <tr><th align="left">Metric</th><th align="right">Baseline</th><th align="right">Optimized</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Strict pass rate</td><td align="right">72.8% (233/320)</td><td align="right"><strong>84.1% (269/320)</strong></td></tr>
+  </tbody>
+  <tbody>
+    <tr><td>Cross-plugin pass rate</td><td align="right">66.7%</td><td align="right">84.3%</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td>Pass rate for tasks with at least five turns</td><td align="right">59.7%</td><td align="right">79.1%</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td>Tool recall</td><td align="right">94.8%</td><td align="right">98.7%</td></tr>
+  </tbody>
+  <tbody>
+    <tr><td>Input token cache hit rate</td><td align="right">53.6%</td><td align="right">55.8%</td></tr>
+  </tbody>
+</table>
 
 Total token usage rose by about 0.4%. Including time in the shared queue, 95th-percentile latency per turn rose from 10.29 to 26.20 seconds. [Methodology, full results and limitations](docs/evaluation.md)
 
