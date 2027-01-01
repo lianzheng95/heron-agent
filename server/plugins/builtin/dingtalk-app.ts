@@ -1,3 +1,4 @@
+import { accessOnly, probeAccess } from "../access-probe.js";
 import crypto from "node:crypto";
 import {todoSample,todoKey} from "../../bound-observation.js";
 import { assertPublicUrl } from "../../net.js";
@@ -678,6 +679,7 @@ export const dingtalkAppPlugin: PluginManifest = {
       parameters: {
         type: "object",
         properties: {
+          accessOnly,
           unionId: { type: "string", description: "Optional user unionId override" },
           onlyUndone: { type: "boolean", description: "Only return undone tasks (default true)" },
           query: { type: "string", description: "Optional substring keyword filter" },
@@ -687,10 +689,17 @@ export const dingtalkAppPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const unionId = str(args.unionId) || str(context.config.unionId) || undefined;
+          const probe = probeAccess(args.accessOnly, "钉钉待办", [
+            ...(!parseDingtalkUnionId(unionId) ? ["unionId"] : []),
+            ...(!str(context.config.appKey) ? ["appKey"] : []),
+            ...(!resolveAppSecret(context.config) ? ["appSecret"] : []),
+          ]);
+          if (probe) return probe;
           let covered=false;
           const todos = await fetchDingtalkTodos(
             {
-              unionId: str(args.unionId) || str(context.config.unionId) || undefined,
+              unionId,
               withAssignees:context.needTodoOwners,
               onCoverage:value=>{covered=value},
               onlyUndone: args.onlyUndone === undefined ? true : Boolean(args.onlyUndone),

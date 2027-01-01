@@ -37,6 +37,13 @@ function corroborated(kind:Kind,entries:Entry[],queries:Receipt[]){
   const r=results[0],s=r.excerpt!;
   if(r.status!=="ok"||r.redacted||r.clipped||digest(s)!==r.outputHash||r.parameters?.limit!==entries.length)return false;
   const lines=s.trimEnd().split("\n");
+  // Old snapshots have no sort line. Accept only the exact bounded metadata
+  // emitted by the connector. The original digest and every row still have to match.
+  const sort = lines[1]?.match(/^请求排序=(trending|likes|downloads|lastModified)（降序），仅限返回样本，未核验发布者身份。$/);
+  if (sort) {
+    if (r.parameters?.sort !== undefined && r.parameters.sort !== sort[1]) return false;
+    lines.splice(1, 1);
+  }
   return lines.length===1+2*entries.length&&entries.every(({id,likes,downloads},i)=>{
     const main=lines[1+2*i],prefix="- "+id+" (♥"+likes+" · ↓"+downloads;
     return (main===prefix+")"||main.startsWith(prefix+" · ")&&main.endsWith(")"))&&

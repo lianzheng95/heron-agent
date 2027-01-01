@@ -509,6 +509,7 @@ function toolFail(text: string): ToolExecutionResult {
 export const weatherPlugin: PluginManifest = {
   id: "weather",
   name: "本地天气与气象提醒",
+  access:{aliases:["天气","气象"]},
   description: "接入免 Key 的 Open-Meteo 气象接口，支持任意城市/经纬度的每日天气预报与高温、低温、强降水、雷暴预警。",
   icon: "🌤️",
   category: "source",

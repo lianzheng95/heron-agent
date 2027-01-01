@@ -1,3 +1,4 @@
+import { accessOnly, probeAccess } from "../access-probe.js";
 import crypto from "node:crypto";
 import type { Source, SourceItem } from "../../types.js";
 import type { PluginManifest, PluginTestResult, PluginToolContext } from "../types.js";
@@ -676,6 +677,7 @@ export const amapPlugin: PluginManifest = {
       parameters: {
         type: "object",
         properties: {
+          accessOnly,
           origin: { type: "string", description: "Origin address or 'lng,lat' coordinates (required)" },
           destination: { type: "string", description: "Destination address or 'lng,lat' coordinates (required)" },
           mode: { type: "string", enum: ["driving", "transit", "walking"], description: "Travel mode (default driving)" },
@@ -686,6 +688,8 @@ export const amapPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const probe = probeAccess(args.accessOnly, "高德地图", resolveApiKey(context.config) ? [] : ["Web 服务 API Key"]);
+          if (probe) return probe;
           const route = await queryAmapRoute(
             {
               origin: str(args.origin),
@@ -722,6 +726,7 @@ export const amapPlugin: PluginManifest = {
       parameters: {
         type: "object",
         properties: {
+          accessOnly,
           keywords: { type: "string", description: "POI search keywords (required)" },
           city: { type: "string", description: "Optional city filter" },
           types: { type: "string", description: "Optional Amap POI type code" },
@@ -732,6 +737,8 @@ export const amapPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const probe = probeAccess(args.accessOnly, "高德地图", resolveApiKey(context.config) ? [] : ["Web 服务 API Key"]);
+          if (probe) return probe;
           const pois = await searchAmapPoi(
             {
               keywords: str(args.keywords),
@@ -764,6 +771,7 @@ export const amapPlugin: PluginManifest = {
       parameters: {
         type: "object",
         properties: {
+          accessOnly,
           input: { type: "string", description: "Address text or 'lng,lat' coordinate string (required)" },
           city: { type: "string", description: "Optional city hint for forward geocoding" },
         },
@@ -772,6 +780,8 @@ export const amapPlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         try {
+          const probe = probeAccess(args.accessOnly, "高德地图", resolveApiKey(context.config) ? [] : ["Web 服务 API Key"]);
+          if (probe) return probe;
           const res = await geocodeAmap(
             str(args.input),
             { city: str(args.city) || str(context.config.defaultCity) || undefined },

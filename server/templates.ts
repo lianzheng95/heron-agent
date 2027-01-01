@@ -54,12 +54,10 @@ export const TEMPLATES: MonitorTemplate[] = [
   },
   {
     id: "shop-lychee-icewine",
-    title: "在悦荔官方旗舰店抢购一瓶荔枝冰酒",
-    description:
-      "常驻每 30 秒紧盯京东与淘宝/天猫「悦荔官方旗舰店」荔枝冰酒无货补货与放货动态；支持本机浏览器一键扫码保持登录、通过商城网页自动搜单品，一旦无货转现货立即自动安全加入购物车（严禁自动下单支付）并弹窗提醒你付款。",
-    tags: ["常驻抢购盯加货", "一键扫码连接", "自动加购提醒"],
-    intent:
-      "常驻高频（每30秒）紧盯京东与淘宝/天猫「悦荔官方旗舰店」一瓶荔枝冰酒的放货与加货库存动态；商品无货/售罄/待开抢期间保持静默持续蹲守不打扰，一旦检测到无货转有货上架，立即在本机已登录浏览器会话中自动执行安全加入购物车（严禁点击去结算、提交订单或触发任何支付扣款动作），并第一时间弹窗通知我本人打开购物车确认付款。",
+    title: "跟踪悦荔官方旗舰店荔枝冰酒到货情况",
+    description: "在已配置的京东和淘宝来源中查看补货情况，仅在应用内提醒。使用前请核对店铺、单品链接和规格。",
+    tags: ["库存跟踪", "到货提醒"],
+    intent: "核对悦荔官方旗舰店荔枝冰酒的商品和规格，检测到缺货转为有货时在应用内提醒。缺少有效商品页或平台授权时说明限制，不加购、不下单、不付款。",
     source: {
       type: "taobao",
       name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
@@ -69,7 +67,7 @@ export const TEMPLATES: MonitorTemplate[] = [
         keyword: "荔枝冰酒",
         quantity: 1,
         pollSeconds: 30,
-        autoAddToCart: true,
+        autoAddToCart: false,
       },
     },
     sources: [
@@ -82,7 +80,7 @@ export const TEMPLATES: MonitorTemplate[] = [
           keyword: "荔枝冰酒",
           quantity: 1,
           pollSeconds: 30,
-          autoAddToCart: true,
+          autoAddToCart: false,
         },
       },
       {
@@ -94,24 +92,13 @@ export const TEMPLATES: MonitorTemplate[] = [
           keyword: "荔枝冰酒",
           quantity: 1,
           pollSeconds: 30,
-          autoAddToCart: true,
+          autoAddToCart: false,
         },
       },
     ],
     volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 0 },
     output: { channel: "local", notify: "always" },
-    tools: [
-      "jd_browser_login",
-      "jd_search",
-      "jd_rush_cart",
-      "jd_purchase_handoff",
-      "taobao_browser_login",
-      "taobao_search",
-      "taobao_rush_cart",
-      "taobao_purchase_handoff",
-      "notify_user",
-      "web_fetch",
-    ],
+    tools: ["jd_search","taobao_search","notify_user"],
   },
   {
     id: "recruiting-boss-maimai",

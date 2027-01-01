@@ -626,7 +626,7 @@ export const huggingfacePlugin: PluginManifest = {
       name: "hf_search_models",
       keywords: "hugging face huggingface hf 模型社区 模型库 数据集 开源模型",
       label: "搜 HF 模型/数据集",
-      description: "Search Hugging Face Hub models or datasets by keyword, organization, pipeline task, and sort order.",
+      description: "Search Hugging Face Hub models or datasets. Default sort is trending, not downloads. Return IDs verbatim. Namespaces do not prove official status. Compare only the returned rows, using ♥ for likes and ↓ for downloads.",
       risk: "read",
       parameters: {
         type: "object",
@@ -642,6 +642,7 @@ export const huggingfacePlugin: PluginManifest = {
       },
       execute: async (context, args) => {
         const kind = str(args.kind).toLowerCase() === "datasets" ? "datasets" : "models";
+        const sort = normalizeHfSort(args.sort);
         try {
           const entries = await fetchHfHubEntries(
             {
@@ -649,7 +650,7 @@ export const huggingfacePlugin: PluginManifest = {
               query: str(args.query) || undefined,
               author: str(args.author) || undefined,
               pipelineTag: str(args.pipelineTag) || undefined,
-              sort: normalizeHfSort(args.sort),
+              sort,
               limit: clampInt(args.limit, 10, 1, 20),
             },
             {
@@ -659,7 +660,7 @@ export const huggingfacePlugin: PluginManifest = {
           );
           const label = kind === "datasets" ? "数据集" : "模型";
           if (!entries.length) return toolOk(`在 Hugging Face 上没有找到匹配的${label}。`);
-          return toolOk(`Hugging Face ${label}检索结果（共 ${entries.length} 条）：\n${entries.map(formatHubLine).join("\n")}`);
+          return toolOk(`Hugging Face ${label}检索结果（共 ${entries.length} 条）：\n请求排序=${sort}（降序），仅限返回样本，未核验发布者身份。\n${entries.map(formatHubLine).join("\n")}`);
         } catch (error) {
           return toolFail(error instanceof Error ? error.message : String(error));
         }

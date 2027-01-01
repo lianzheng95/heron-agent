@@ -7,7 +7,6 @@ import type {
   ApiConnectionView,
   ChatEntityRef,
   ChatMessage,
-  ChatSession,
   CustomSkill,
   Monitor,
   ProfileProbeAction,
@@ -15,7 +14,7 @@ import type {
   Schedule,
   Task,
 } from "./types";
-import type { WorkbenchSummary } from "./workbench-types";
+import { chatExamples } from "../../server/chat-examples.js";
 
 /** Deterministic shortcuts: no model call, no tokens, always available. */
 export const SLASH_COMMANDS: Array<{ name: string; description: string }> = [
@@ -269,7 +268,7 @@ export function nextTurnSuggestion(
       !toolNames.has("jd_browser_login") &&
       !toolNames.has("taobao_browser_login")
     ) {
-      text = `我主用京东，帮我直接弹出京东扫码窗口登录，随后自动锁定「${product}」盯紧加货`;
+      text = `请说明跟踪「${product}」需要哪些平台和商品信息，暂不登录或加购`;
     } else if (
       (toolNames.has("jd_browser_login") || toolNames.has("taobao_browser_login")) &&
       /(?:超时|未完成|需要重新扫码)/.test(lastAssistant.text)
@@ -278,14 +277,14 @@ export function nextTurnSuggestion(
     } else if (/(?:单品链接|productUrl|skuId|锁定精确规格)/i.test(lastAssistant.text)) {
       text = `补充「${product}」的具体单品链接与规格：`;
     } else {
-      text = `立即再巡检一次「${product}」最新加货库存，确认每30秒常驻蹲守状态`;
+      text = `帮我核对「${product}」到货提醒的准备情况，不登录、不加购`;
     }
   }
   // 4. Daily / Weekly Briefings, Local PPT / Office diff & Activity rollups
   else if (
     toolNames.has("list_activities") ||
     toolNames.has("daily_digest") ||
-    toolNames.has("weekly_report") ||
+    toolNames.has("weekly_digest") ||
     /(?:日报|周报|工作足迹|本地新建.*PPT|类\s*git\s*diff)/i.test(turnCorpus)
   ) {
     const doc = extractQuotedEntities(turnCorpus)[0] || extractFileEntity(turnCorpus, tools);
@@ -357,185 +356,15 @@ export function nextTurnSuggestion(
 }
 
 export interface HomeContext {
-  user: string;
-  ownerName?: string;
-  workspace: string;
-  defaultWorkspace?: string;
-  providerLabel: string;
-  model: string;
-  runningTasks: number;
-  activeMonitors: number;
-  sources: number;
-  profileHints?: Array<{ dimension: string; text: string }>;
-  recentActivities?: Array<{ kind: string; title: string; source?: string; url?: string; summary?: string }>;
-  monitors?: Monitor[];
-  schedules?: Schedule[];
-  workbenches?: WorkbenchSummary[];
-  chatSessions?: ChatSession[];
   recent: Array<{ id: string; title: string; status: string; monitor?: string; at: string }>;
   onOpenResults: () => void;
   onOpenTask?: (taskId: string) => void;
-}
-
-function hashSeed(input: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash);
-}
-
-function cleanHintPhrase(raw: string): string {
-  return raw
-    .replace(/^[-*•\d.)\s]+/, "")
-    .replace(/^(关注方向|关注领域|核心关注|偏好|兴趣|职业|身份|角色|目标|近期重点|正在做)[:：]\s*/i, "")
-    .replace(/[`*_#]/g, "")
-    .trim();
 }
 
 function basenameOfPath(dir: string): string {
   const cleaned = dir.replace(/[\\/]+$/, "");
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? "";
-}
-
-/**
- * Four flagship default recommended tips showcased on a fresh conversation:
- *   1. Always-on A-share quantitative market watch (real-time stream + buy/sell/stop-loss/position %, strictly no auto-trading)
- *   2. Always-on flash-sale sniping ("在悦荔官方旗舰店抢购一瓶荔枝冰酒" -> auto add-to-cart & notify user to pay)
- *   3. Always-on recruiting integration (Maimai & BOSS Zhipin -> interactive resume prerequisite first, then job matching & outreach)
- *   4. Full-system operation capture + `git diff`-style change rollup + zero-Feishu external local PPT/Office perception for Daily/Weekly Briefings
- */
-export const DEFAULT_RECOMMENDED_TIPS: readonly [string, string, string, string] = [
-  "帮我开启 A股常驻量化盯盘：实时获取沪深行情与 K 线数据流做多因子量化分析，当认为某只股票值得买入时提醒我，告知建议买入价格、目标与止损卖出价格及持仓比例（仅盯盘提醒，不代客买卖）",
-  "在悦荔官方旗舰店抢购一瓶荔枝冰酒：作为常驻抢购任务持续紧盯放货动态，一旦上架有货自动加入购物车并立即提醒我确认付款",
-  "接入脉脉与 BOSS直聘开启常驻求职盯岗与辅助投递：请先与我交互获取我的简历，再匹配合适岗位并生成定制打招呼话术",
-  "抓取并汇总我在系统内外的全部操作（含未接入飞书时本地新建或编辑的 PPT、文档及类 git diff 变更差异），生成今日日报与周报素材",
-];
-
-/**
- * Generates contextual starter tips on `新会话`:
- * - Prioritizes unactivated flagship default tips (`DEFAULT_RECOMMENDED_TIPS`) so a user
- *   always sees the 4 core capabilities out of the box (and keeps remaining ones visible
- *   across consecutive new sessions),
- * - Fills any remaining slots (up to 4) with personalized follow-ups from the user's
- *   active monitors, Heron Office / local PPT activities, workbenches, and `USER.md`.
- */
-export function buildPersonalizedHomeTips(home: HomeContext): string[] {
-  const tips: string[] = [];
-  const seen = new Set<string>();
-  const pushTip = (text: string) => {
-    const clean = text.replace(/\s+/g, " ").trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    tips.push(clean);
-  };
-
-  const monitors = home.monitors ?? [];
-  const schedules = home.schedules ?? [];
-  const monitorCorpus = monitors.map((m) => `${m.name} ${m.intent}`).join(" ");
-
-  const hasAshareMonitor = /(A股|沪深|股票|量化盯盘|买入价格|持仓比例)/i.test(monitorCorpus);
-  const hasRushShopMonitor = /(悦荔|荔枝冰酒|抢购|自动加入购物车)/i.test(monitorCorpus);
-  const hasRecruitingMonitor = /(BOSS|直聘|脉脉|招聘|求职|盯岗|投递简历)/i.test(monitorCorpus);
-
-  // 1. Keep unactivated flagship default recommended tips front and center
-  if (!hasAshareMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[0]);
-  if (!hasRushShopMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[1]);
-  if (!hasRecruitingMonitor) pushTip(DEFAULT_RECOMMENDED_TIPS[2]);
-
-  // Enrich Tip 4 when a local PPT or Heron Office document was recently touched, otherwise show standard Tip 4
-  const localPptOrOffice = (home.recentActivities ?? []).find(
-    (a) =>
-      /PPT|\.pptx/i.test(`${a.title} ${a.summary ?? ""}`) ||
-      a.kind === "office_slide" ||
-      a.kind === "office_doc" ||
-      a.kind === "office_sheet",
-  );
-  if (localPptOrOffice && monitors.length > 0) {
-    const quoted = /《([^》]+)》/.exec(localPptOrOffice.title)?.[1] ?? localPptOrOffice.title.slice(0, 16);
-    const shortName = quoted.length > 16 ? `${quoted.slice(0, 16)}…` : quoted;
-    pushTip(
-      `抓取并汇总我今天在系统内外的全部操作（含刚感知到的《${shortName}》与代码类 git diff 变更差异），生成结构化日报`,
-    );
-  } else {
-    pushTip(DEFAULT_RECOMMENDED_TIPS[3]);
-  }
-
-  if (tips.length >= 4) {
-    return tips.slice(0, 4);
-  }
-
-  // 2. Active monitor contextual follow-ups (fills slots once flagship monitors are already running)
-  const activeMonitors = monitors.filter((m) => m.enabled);
-  const pausedMonitors = monitors.filter((m) => !m.enabled);
-
-  for (const monitor of activeMonitors) {
-    const label = monitor.name.length > 14 ? `${monitor.name.slice(0, 14)}…` : monitor.name;
-    const corpus = `${monitor.name} ${monitor.intent}`;
-    if (/A股|沪深|量化|股票|买入|持仓/.test(corpus)) {
-      pushTip(`立即对「${label}」观察池执行一次盘中多因子量化扫描，更新最新买卖区间与仓位建议`);
-    } else if (/旗舰店|抢购|荔枝冰酒|盯货|补货|库存|购物车|淘宝|京东/.test(corpus)) {
-      pushTip(`检查「${label}」最新库存与加购状态，或补充具体单品链接以精准锁定规格`);
-    } else if (/BOSS|直聘|脉脉|招聘|盯岗|简历/.test(corpus)) {
-      pushTip(`根据我的最新简历画像刷新「${label}」高匹配岗位，并优化打招呼话术`);
-    } else if (/换汇|汇率|日元|美元|金价|理财|基金/.test(corpus)) {
-      pushTip(`结合「${label}」分析近期价格波动区间，微调触发提醒阈值`);
-    } else if (/机票|酒店|假期|出行|航线|特价|旅行/.test(corpus)) {
-      pushTip(`在「${label}」基础上补充备选出行日期或住宿预算条件`);
-    } else if (/实验室|论文|arXiv|AI|大模型|Agent|开源|科研/i.test(corpus)) {
-      pushTip(`汇总「${label}」追踪方向的核心进展，挑出最值得细读的一项`);
-    } else {
-      pushTip(`优化「${label}」的判断标准，让后续推送更贴合我当前的需求`);
-    }
-    if (tips.length >= 4) break;
-  }
-
-  // 3. User profile signals & recent results / schedules / workbenches
-  if (tips.length < 4 && home.recent.length > 0) {
-    const latest = home.recent[0];
-    const targetName = latest.monitor || latest.title.slice(0, 14);
-    pushTip(`复盘「${targetName}」最近的交付结果，提炼关键变化与下一步动作`);
-  }
-
-  const profileHints = (home.profileHints ?? [])
-    .map((item) => ({ dimension: item.dimension, text: cleanHintPhrase(item.text) }))
-    .filter((item) => item.text.length >= 3);
-  for (const item of profileHints) {
-    if (tips.length >= 4) break;
-    const snippet = item.text.length > 16 ? `${item.text.slice(0, 16)}…` : item.text;
-    pushTip(`围绕我关注的「${snippet}」，筛选近期关键进展并给出行动建议`);
-  }
-
-  if (tips.length < 4 && schedules.length > 0) {
-    const sched = schedules.find((s) => s.enabled) ?? schedules[0];
-    const label = (sched.name || sched.instruction).slice(0, 14);
-    pushTip(`预览定时任务「${label}」的输出结构，并按我的阅读习惯微调`);
-  }
-
-  if (tips.length < 4 && pausedMonitors.length > 0) {
-    const paused = pausedMonitors[0];
-    const label = paused.name.length > 14 ? `${paused.name.slice(0, 14)}…` : paused.name;
-    pushTip(`查看已暂停任务「${label}」，评估调整条件后是否重新开启`);
-  }
-
-  if (tips.length < 4 && (home.workbenches ?? []).length > 0) {
-    const wb = home.workbenches![0];
-    pushTip(`结合专业工作台「${wb.name}」的近期内容，整理下一步执行清单`);
-  }
-
-  const wsBase = basenameOfPath(home.workspace || "");
-  const fallbackPool = [
-    ...DEFAULT_RECOMMENDED_TIPS,
-    wsBase ? `查看本地工作目录「${wsBase}」里有哪些文件，帮我做个变更与结构梳理` : "梳理当前本地工作区中的文件与近期任务进展",
-  ];
-  const offset = hashSeed(`${home.user}:${home.ownerName ?? ""}:${monitors.length}:${schedules.length}`) % fallbackPool.length;
-  for (let i = 0; i < fallbackPool.length && tips.length < 4; i += 1) {
-    pushTip(fallbackPool[(offset + i) % fallbackPool.length]);
-  }
-
-  return tips.slice(0, 4);
 }
 
 /** The monitor/schedule this conversation belongs to (its results conversation). */
@@ -550,7 +379,6 @@ export function ChatPanel({
   messages,
   streaming,
   pendingApprovals,
-  contextStats,
   mentions,
   customSkills = [],
   suggestion,
@@ -588,7 +416,6 @@ export function ChatPanel({
   messages: ChatMessage[];
   streaming: boolean;
   pendingApprovals: number;
-  contextStats: { monitors: number; sources: number };
   mentions: ChatEntityRef[];
   customSkills?: CustomSkill[];
   suggestion: string;
@@ -638,22 +465,6 @@ export function ChatPanel({
     nonSystemMessages[0].text.startsWith("我是 Heron，住在这台电脑上的助理");
   const effectiveMessages = isSeededWelcomeOnly ? [] : messages;
   const isEmpty = effectiveMessages.filter((m) => m.role !== "system").length === 0;
-  const personalizedTips = useMemo(
-    () => buildPersonalizedHomeTips(home),
-    [
-      home.user,
-      home.ownerName,
-      home.workspace,
-      home.defaultWorkspace,
-      home.profileHints,
-      home.recentActivities,
-      home.monitors,
-      home.schedules,
-      home.workbenches,
-      home.chatSessions,
-      home.recent,
-    ],
-  );
   const hasDownstream =
     createdMonitors.length > 0 || createdStandaloneTasks.length > 0 || createdSchedules.length > 0;
 
@@ -686,7 +497,6 @@ export function ChatPanel({
         mentions={mentions}
         slashCommands={SLASH_COMMANDS}
         customSkills={customSkills}
-        contextStats={contextStats}
         probeEnabled={probeEnabled}
         probeOutcomes={probeOutcomes}
         onProbeResolved={onProbeResolved}
@@ -775,17 +585,18 @@ export function ChatPanel({
               <h1 className="home-wordmark">我能为你做些什么？</h1>
             </div>
 
-            <div className="home-starters" aria-label="个性化推荐提示" data-testid="home-starters">
-              {personalizedTips.map((starter, idx) => (
+            <div className="home-starters" aria-label="只用题中材料作答，不调用工具" data-testid="home-starters">
+              {chatExamples.map(({ request, material, message }, idx) => (
                 <button
                   type="button"
-                  key={starter}
+                  key={request}
                   data-testid={`home-starter-${idx}`}
                   className="home-starter"
-                  onClick={() => onSend(starter)}
+                  onClick={() => onSend(message)}
                   disabled={streaming}
                 >
-                  {starter}
+                  <strong>{request}</strong>{" "}
+                  <span>{material}</span>
                 </button>
               ))}
             </div>

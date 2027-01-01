@@ -58,11 +58,12 @@ export function reviewed(arm, round=1) {
 }
 if (process.argv[1] === import.meta.filename) {
   const arm = process.argv[2];
-  assert((expanded ? ["control","trial","candidate","verified","refined","production"] : ["base", "next", "final"]).includes(arm) && process.argv.includes("--live"));
+  assert((expanded ? ["control","trial","candidate","verified","refined","production","followup","statuscheck","pluginfix","pluginrecap"] : ["base", "next", "final"]).includes(arm) && process.argv.includes("--live"));
   const round = Number(process.argv.find(x=>x.startsWith("--round="))?.slice(8) ?? 1);
   if(round!==1)assert(expanded && arm==="production");
   fs.mkdirSync(path.join(root, reviewFolder(round), arm), { recursive: true });
   const follow=expanded && process.argv.includes("--follow");
+  const expected = expanded ? (await import("../matrix-plus/plugin-scope.mjs")).pluginScope(arm) : tasks;
   const seen=new Set();
   const logs = records(arm).filter((r) => {
     seen.add(r.task.id);
@@ -95,7 +96,9 @@ if (process.argv[1] === import.meta.filename) {
             typeof rating.fabrication !== "boolean" ||
             typeof rating.reason !== "string"
           ) {
-            write(file + ".invalid" + n, { usage, text });
+            // Keep invalid attempts for audit when resuming an ungraded task.
+            const invalid = file + ".invalid" + n;
+            write(fs.existsSync(invalid) ? invalid + "." + Date.now() : invalid, { usage, text });
             continue;
           }
           write(file, { key, rating, usage });
@@ -104,14 +107,14 @@ if (process.argv[1] === import.meta.filename) {
         if (logs.length % 20 === 0) console.log("剩余", logs.length, ledger.summary().all.measured / 1e8);
       }
     }
-    if(!follow)await Promise.all(Array.from({ length: 3 }, worker));
+    if(!follow)await Promise.all(Array.from({ length: expanded && ["pluginfix","pluginrecap"].includes(arm) ? 1 : 3 }, worker));
     else {
       let last=Date.now();
       while(true){
         await worker();
-        if(seen.size===tasks.length||Date.now()-last>300000)break;
+        if(seen.size===expected.length||Date.now()-last>300000)break;
         await new Promise(resolve=>setTimeout(resolve,5500));
-        for(const t of tasks){
+        for(const t of expected){
           if(seen.has(t.id))continue;
           const filename=location(arm,t.id);
           if(!fs.existsSync(filename))continue;

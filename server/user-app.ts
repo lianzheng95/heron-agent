@@ -349,6 +349,7 @@ function publicSettings() {
     recentSender,
     profileProbe: runtime.profileProbeStatus(),
     profileHints,
+    pluginAccess:Object.fromEntries(runtime.plugins.all().map(p=>[p.id,runtime.plugins.availability(p.id)])),
     recentActivities,
   };
 }

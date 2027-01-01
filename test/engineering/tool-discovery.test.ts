@@ -367,6 +367,24 @@ test("explicit conversation-only summaries cannot browse or mutate, including th
     assert.ok(agent(q,sessionId).toolNames.length,q);
 });
 
+test("a stop at login or browser use removes all signed-in shopping paths from discovery", async t => {
+  const {runtime,agent}=setup(t);
+  for(const id of ["jd","taobao"])runtime.plugins.update(id,{enabled:true});
+  for (const condition of ["需登录或打开浏览器即停", "需浏览器授权就停", "需登录就停", "不开浏览器",
+    "如果需要先登录，请停止", "禁止使用本地浏览器", "只允许未登录公开检索", "仅允许京东未登录公开检索",
+    "遇到浏览器或登录要求停止", "遇浏览器即停", "遇授权即停", "需授权则停止", "无公开结果就停"]) {
+    const chat = agent("只查京东和淘宝的公开价格，" + condition + "。");
+    const tools = chat.options.initialState.tools;
+    const shopping = /^(?:jd|taobao)_(?:search|browser_login|rush_cart|purchase_handoff)$/;
+    assert.ok(!tools.some((tool:any) => shopping.test(tool.name)), condition);
+    const search = tools.find((tool:any) => tool.name === "tool_search");
+    if (search) await search.execute("attempt", {query:"jd_search taobao_browser_login 京东 淘宝"});
+    assert.ok(!chat.toolNames.some((name:string)=>shopping.test(name)),condition);
+  }
+  for(const prompt of ["解释“需登录就停”的意思。","使用已登录的本地浏览器查京东。","不要停止浏览器。"])
+    assert.ok(agent(prompt).options.initialState.tools.some((tool:any)=>tool.name==="jd_search"),prompt);
+});
+
 test("explicit bans on login and file writes survive direct catalog lookup",async t=>{
   const {runtime,agent}=setup(t);
   for(const id of ["jd","taobao"])runtime.plugins.update(id,{enabled:true});
@@ -381,6 +399,8 @@ test("explicit bans on login and file writes survive direct catalog lookup",asyn
   for(const phrase of ["禁止登录与加购","不可登录、抢购或写入","有没有无需登录可查的价格","只允许未登录公开检索"]){
     const candidate=agent("看淘宝和京东，"+phrase+"。");
     assert.ok(!candidate.options.initialState.tools.some((x:any)=>x.name.endsWith("_browser_login")),phrase);
+    if (/加购|抢购/.test(phrase))
+      assert.ok(!candidate.options.initialState.tools.some((x:any)=>/_(rush_cart|purchase_handoff)$/.test(x.name)),phrase);
   }
   const b=agent("解释“禁止登录，勿写入”的含义。");
   assert.ok(b.options.initialState.tools.some((x:any)=>x.name==="jd_browser_login"));

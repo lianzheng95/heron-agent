@@ -11,6 +11,16 @@ const planRule = "本轮只读，先给方案，等我确认后再执行。";
 const draftRule = "本轮只读参考资料，草稿直接回复，不写入也不发送。";
 const divider = "\n\n材料原文\n";
 
+// Ordinary chat can opt into the same no-tool boundary as a pasted workbench brief.
+// Do not interpret link, workspace or search modes as free-chat permissions.
+export function textBrief(text = "") {
+  if (text.trimStart().split(/\r?\n/, 1)[0].trimEnd() === rules.text) return workbenchBrief(text);
+}
+
+export function textMaterialPrompt(request: string, material: string) {
+  return rules.text + "\n" + request + divider + material;
+}
+
 export function materialPrompt(template: string, mode: keyof typeof rules = "text") {
   const at = template.lastIndexOf("\n\n【粘贴");
   if (at < 0) throw new Error("缺少粘贴材料的位置");

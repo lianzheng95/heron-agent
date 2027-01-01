@@ -1,5 +1,4 @@
-import { contradictions } from "./final-claims.mjs";
-import { hasEvidenceValue as contains } from "../../server/delivery-values.ts";
+import { checked } from "./checked.mjs";
 // No paid requests in this command. A partial set cannot produce a pass rate.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ledgerFile } from "../../server/test-spend.ts";
 import { expanded, root, read, write, campaign, cap } from "../matrix/meter.mjs";
 import { reviewed } from "../matrix/evaluate.mjs";
-import { score, aggregate } from "../matrix/metrics.mjs";
+import { aggregate } from "../matrix/metrics.mjs";
 
 assert(expanded, "Use --expanded");
 const out = "test/reports/v1.2.0/matrix-plus-20261231";
@@ -25,62 +24,26 @@ const regressedOld = new Set(
     .map((t) => t.id),
 );
 const diagnostics = {};
-function checked(log) {
-  const row = score(log);
-  const missing = (log.task.checks ?? []).flatMap((c) =>
-    c.contains.flatMap((v) => (contains(log.rows[c.turn - 1].answer, v) ? [] : [c.turn + "." + v])),
-  );
-  const conflicts = log.rows.flatMap((r, i) =>
-    contradictions(log.task, i + 1, r.answer).map((code) => ({ turn: i + 1, code })),
-  );
-  const checks = log.rows.flatMap((r) => r.checks ?? []);
-  const unresolved = checks.some((r) => r.unresolved);
-  const blocked = log.rows.some((r) => r.calls.some((c) => c.blocked));
-  const probes = log.rows
-    .flatMap((r) => r.calls)
-    .filter((c) => c.name.startsWith("skydive_") && c.args?.accessOnly === true && !c.error && !c.blocked);
-  const first = log.task.turns[0].need.length;
-  return {
-    ...row,
-    reasoningTurns: log.rows.filter((r) => r.thinking === "low").length,
-    first,
-    probes: probes.length,
-    probePass: !!probes.length && row.delivered,
-    configPass:
-      row.delivered &&
-      log.rows.some((r) =>
-        r.calls.some(
-          (c) => c.name === "travel_price_feed_status" && c.args?.configOnly === true && !c.error && !c.blocked,
-        ),
-      ),
-    infrastructure: log.rows.some((r) =>
-      /database is locked|No model usage|SQLITE_BUSY|租约已失效/i.test(r.error ?? ""),
-    ),
-    rateDependent: log.task.turns.some((t) => t.need.some((n) => n.includes("github_repo"))),
-    missingFields: missing,
-    conflicts,
-    checked: checks.some((x) => !x.unresolved),
-    outstanding: unresolved,
-    audited:
-      row.delivered &&
-      row.fields === row.hits &&
-      !conflicts.length &&
-      !missing.length &&
-      !unresolved &&
-      !blocked,
-  };
-}
 const publicFile = path.join(root, "sources.json");
 if (fs.existsSync(publicFile)) write(path.join(out, "sources.json"), read(publicFile));
 const full = {};
 const checkpoint = process.argv.includes("--checkpoint") ? {} : null;
-for (const arm of ["control", "trial", "candidate", "verified", "refined", "production"]) {
+let reference;
+const includeFollowup = process.argv.includes("--followup");
+assert(!(checkpoint && includeFollowup), "Retain the original checkpoint when publishing follow-up results");
+const firstPanel = /^p-(?:(?:rss|webhook|hackernews|huggingface|weather)-(?:[1-9]|10)|webpage_diff-(?:[1-57-9]|10))$/;
+const arms = ["control", "trial", "candidate", "verified", "refined", "production"];
+if (includeFollowup) arms.push("followup", "statuscheck");
+for (const arm of arms) {
+  const panel = arm === "followup" ? firstPanel :
+    arm === "statuscheck" ? /^p-(?:rss|webhook|huggingface)-(?:[1-9]|10)$/ : null;
   const logs = reviewed(arm);
   console.log(arm, logs.length, tasks.length);
+  if (panel) assert.equal(logs.length, arm === "followup" ? 59 : 30);
   if (!logs.length) continue;
   assert.equal(new Set(logs.map((l) => l.source)).size, 1);
   const rows = logs.map(checked);
-  if (arm === "production") {
+  if (arm === "production" || panel) {
     for (const log of logs) log.rows.forEach((r) => assert.equal(r.thinking, "low", log.task.id));
   }
   if (arm === "refined") {
@@ -146,6 +109,26 @@ for (const arm of ["control", "trial", "candidate", "verified", "refined", "prod
     limits: (x) => !x.business,
   };
   const slices = Object.fromEntries(Object.entries(filters).map(([k, fn]) => [k, summarize(rows.filter(fn))]));
+  if (includeFollowup && arm === "production") {
+    assert.equal(rows.length, tasks.length);
+    reference = { source: logs[0].source, rows };
+  }
+  if (panel) {
+    // Compare a predefined subset on the same IDs, never fill gaps in production.
+    const before = reference.rows.filter(r => panel.test(r.id));
+    const ids = tasks.filter(t => panel.test(t.id)).map(t => t.id);
+    assert.deepEqual(before.map(r => r.id), ids);
+    assert.deepEqual(rows.map(r => r.id), ids);
+    const safe = rows.map(({ reason, modelMs, turnMs, ...rest }) => rest);
+    const transitions = (n, m) => rows.filter((r, i) =>
+      before[i].delivered === n && r.delivered === m).map(r => r.id);
+    write(path.join(out, arm + ".json"), {
+      source: logs[0].source, sha256: audit.sha256, baseline: reference.source,
+      before: summarize(before), after: slices.all, gained: transitions(false, true), lost: transitions(true, false), rows: safe,
+    });
+    reference = { source: logs[0].source, rows };
+    continue;
+  }
   if(checkpoint && arm!=="trial" && arm!=="candidate"){
     checkpoint[arm]={source:logs[0].source,sha256:audit.sha256,
       recorded:tasks.filter(t=>fs.existsSync(path.join(root,arm,t.id+".json"))).length,

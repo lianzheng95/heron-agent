@@ -327,7 +327,10 @@ export function buildOfficeCorePlugin(registeredApps: OfficeApp[]): PluginManife
             suite: "Heron 办公套件",
             scope: "已注册的功能目录。会话可用性受工作台范围和工具开关限制。",
             sharedTools: catalog.tools.map(tool => tool.name),
-            overview: apps.map(({id, label, description}) => ({id, label, description})),
+            overview: apps.map(({id, label, description, plugin}) => ({
+              id, label, description,
+              examples: plugin.tools.slice(0, 3).map(({name, label}) => [name, label]),
+            })),
           };
           if (args.summaryOnly === true) return text(JSON.stringify(overview));
           const payload = {

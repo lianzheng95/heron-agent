@@ -2022,7 +2022,7 @@ export async function inspectAndRushAddToCart(
 
   // 3. Persistent Real-Browser Stock Inspection, Per-Row SKU Selection & Safe Add-to-Cart
   const shouldLaunchBrowser =
-    Boolean(probeUrl) && !options.disableBrowser && (input.autoAddToCart ?? true);
+    Boolean(probeUrl) && !options.disableBrowser && input.autoAddToCart === true;
   if (shouldLaunchBrowser) {
     const browserResult = await tryPlaywrightSafeAddToCart({
       cartCheck:options.cartCheck,

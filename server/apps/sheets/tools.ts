@@ -399,7 +399,7 @@ export const SHEET_TOOLS: PluginManifest["tools"] = [
   {
     name: "sheets_import",
     label: "导入表格",
-    description: "把 CSV 文本或 xlsxBase64 导入为新的在线表格，返回表格 id。",
+    description: "仅用于已有 CSV 文本或 xlsxBase64 的导入。用户要求新建表格并填写单元格时，用 sheets_create 取得工作表 id 后用 sheets_write_range 写指定区域，不自行拼 CSV 导入。",
     risk: "write",
     parameters: {
       type: "object",

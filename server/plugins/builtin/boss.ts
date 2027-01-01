@@ -239,6 +239,7 @@ export async function fetchBossSource(
 export const bossPlugin: PluginManifest = {
   id: "boss",
   name: "BOSS直聘智能盯岗与简历匹配投递",
+  access:{aliases:["直聘"],anyOf:["sessionCookie","feedUrl"]},
   description:
     "结合用户求职简历（RESUME.md）常驻收集匹配 BOSS直聘岗位，输出 5 维契合度评分、定制化 BOSS 打招呼话术与官方一键投递接力。",
   icon: "💼",

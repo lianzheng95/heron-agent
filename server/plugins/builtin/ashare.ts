@@ -1491,6 +1491,7 @@ async function testAshareConnection(_context: PluginToolContext): Promise<{ ok: 
 export const asharePlugin: PluginManifest = {
   id: "ashare",
   name: "A股行情与量化盯盘",
+  access:{aliases:["A股","沪深","盯盘"]},
   description:
     "免 Key 双源直连沪深北 A股实时盘口与前复权 K 线流，内置多因子量化评分（MA/MACD/RSI/KDJ/BOLL/ATR/量比/相对强弱）与波动率仓位风控测算（仅提醒，不代客交易）。",
   icon: "📈",

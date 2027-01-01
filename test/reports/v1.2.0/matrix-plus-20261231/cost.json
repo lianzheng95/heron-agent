@@ -3,14 +3,14 @@
   "units": 100000000,
   "ceiling": 16000000000,
   "total": {
-    "requests": 19192,
+    "requests": 23267,
     "held": 5,
     "rejected": 4,
-    "measured": 9769438132,
-    "committed": 10969438132,
-    "hit": 42023283,
-    "miss": 38413797,
-    "output": 2398232
+    "measured": 12409595260,
+    "committed": 13609595260,
+    "hit": 52880115,
+    "miss": 47698466,
+    "output": 3322977
   },
   "stages": [
     {
@@ -36,6 +36,17 @@
       "output": 556056
     },
     {
+      "stage": "followup",
+      "requests": 285,
+      "held": 0,
+      "rejected": 0,
+      "measured": 174071880,
+      "committed": 174071880,
+      "hit": 670720,
+      "miss": 599017,
+      "output": 64482
+    },
+    {
       "stage": "grade-candidate",
       "requests": 166,
       "held": 0,
@@ -58,15 +69,26 @@
       "output": 44918
     },
     {
+      "stage": "grade-followup",
+      "requests": 60,
+      "held": 0,
+      "rejected": 0,
+      "measured": 20609352,
+      "committed": 20609352,
+      "hit": 9088,
+      "miss": 89949,
+      "output": 3229
+    },
+    {
       "stage": "grade-production",
-      "requests": 323,
+      "requests": 841,
       "held": 0,
       "rejected": 1,
-      "measured": 93590616,
-      "committed": 93590616,
-      "hit": 43904,
-      "miss": 398367,
-      "output": 17177
+      "measured": 324839856,
+      "committed": 324839856,
+      "hit": 126464,
+      "miss": 1441138,
+      "output": 45133
     },
     {
       "stage": "grade-refined",
@@ -78,6 +100,17 @@
       "hit": 100477,
       "miss": 1096688,
       "output": 38360
+    },
+    {
+      "stage": "grade-statuscheck",
+      "requests": 30,
+      "held": 0,
+      "rejected": 0,
+      "measured": 10405360,
+      "committed": 10405360,
+      "hit": 3840,
+      "miss": 45698,
+      "output": 1563
     },
     {
       "stage": "grade-trial",
@@ -103,14 +136,14 @@
     },
     {
       "stage": "production",
-      "requests": 1332,
+      "requests": 4360,
       "held": 1,
       "rejected": 0,
-      "measured": 669961760,
-      "committed": 909961760,
-      "hit": 2957440,
-      "miss": 2359760,
-      "output": 232725
+      "measured": 2781989984,
+      "committed": 3021989984,
+      "hit": 12644096,
+      "miss": 9543924,
+      "output": 1028286
     },
     {
       "stage": "refined",
@@ -144,6 +177,17 @@
       "hit": 40315,
       "miss": 5458,
       "output": 1612
+    },
+    {
+      "stage": "statuscheck",
+      "requests": 154,
+      "held": 0,
+      "rejected": 0,
+      "measured": 91793072,
+      "committed": 91793072,
+      "hit": 403968,
+      "miss": 323070,
+      "output": 31954
     },
     {
       "stage": "trial",

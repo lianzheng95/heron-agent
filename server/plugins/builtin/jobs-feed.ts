@@ -371,7 +371,9 @@ export const jobsFeedPlugin: PluginManifest = {
             provider:jobProvider(context.config,args.provider),
             location: str(args.location) || undefined,
             remoteOnly: Boolean(args.remoteOnly),
-            limit,
+            // The provider caps the sample before local title and location
+            // checks. Keep the visible count separate from that sample.
+            limit: Math.max(limit, 20),
           });
           return toolOk(jobCoverage(pool)+"\n"+jobSearchPreview(pool, keyword, limit));
         } catch (error) {

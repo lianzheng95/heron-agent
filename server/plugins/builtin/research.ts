@@ -1,3 +1,4 @@
+import { accessOnly, probeAccess } from "../access-probe.js";
 import type { PluginManifest, PluginToolContext, ToolExecutionResult } from "../types.js";
 import { fetchWithSafeRedirects, readBoundedResponseText, str } from "../http-kit.js";
 import { USER_AGENT } from "../../version.js";
@@ -13,6 +14,8 @@ function text(body:string,isError=false):ToolExecutionResult{
 async function runGithubSearch(context:PluginToolContext, args:Record<string,unknown>){
   const repo=context.codeRepository;
   const token=githubToken(context);
+  const probe = probeAccess(args.accessOnly, "GitHub 代码搜索", token ? [] : ["GitHub Token"]);
+  if (probe) return probe;
   if (!token) {
     return text("GITHUB_TOKEN 未配置，无法搜索代码；可在「插件 → 引用与代码检索 / GitHub」中填写 Token（或设置环境变量 GITHUB_TOKEN），或用 web_fetch 检查论文页链接。", true);
   }
@@ -87,6 +90,7 @@ export const researchPlugin: PluginManifest = {
       parameters: {
         type: "object",
         properties: {
+          accessOnly,
           query: { type: "string", description: "Search query, e.g. paper title or method name" },
           limit: { type: "number", description: "Max results, default 5" },
         },

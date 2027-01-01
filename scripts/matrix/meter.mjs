@@ -12,7 +12,9 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 export const expanded = process.argv.includes("--expanded");
 export const campaign = expanded ? "matrix-plus-1230" : "matrix-1230";
 // One envelope for the 830-task run, grading and all retests.
-export const cap = expanded ? 160 : 80;
+// The approved extension covers the outstanding plugin retest and its
+// first reviews. The existing ledger is mandatory and keeps all prior holds.
+export const cap = expanded ? 165 : 80;
 export const root = path.resolve("test/.private", campaign);
 export const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 export const write = (file, x) => fs.writeFileSync(file, JSON.stringify(x, null, 2) + "\n");

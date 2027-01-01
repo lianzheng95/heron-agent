@@ -46,7 +46,7 @@ function facts(turn: number, name: string, output: string, reply: string): Fact[
 const currencies:Record<string,string>={欧元:"EUR",美元:"USD",英镑:"GBP",日元:"JPY",加元:"CAD",澳元:"AUD",港币:"HKD"};
 const currency=/欧元|美元|英镑|日元|加元|澳元|港币|\b(?:EUR|USD|GBP|JPY|CAD|AUD|HKD)\b/i;
 const updates=/取消|撤销|不再|不用|不选|放弃|改成|改为|改回|只留|保留|禁止|不得|不能|仍然|仍走|仅限|只对|暂缓|下调|上调|至少|缩到|减到|变成|改到|限制|预算|上限|总共/;
-const recap=/已有|上轮|前面|前文|此前|刚才|之前|上次|最初|首轮|原来|原先|沿用|最终|不查|不联网|撤销|只留|保留|改成|改为|重新算|余量|余额|差额|汇总|整理|总结|回到|继续|同一|最早|再查|仍在|还是那/;
+const recap=/已有|上轮|不再查询|不再检索|前面|前文|此前|刚才|之前|上次|最初|首轮|原来|原先|沿用|最终|不查|不联网|撤销|只留|保留|改成|改为|重新算|余量|余额|差额|汇总|整理|总结|回到|继续|同一|最早|再查|仍在|还是那/;
 const counts=/(?<![\d.])(\d{1,5}|[一二两三四五六七八九十])\s*(场|人(?!民)|分钟|条线|小时)/g;
 const number=(s:string)=>/^\d+$/.test(s)?Number(s):"零一二三四五六七八九十".indexOf(s.replace("两","二"));
 
@@ -144,8 +144,15 @@ export function conversationCheck(history: readonly ChatMessage[], sessionId: st
   if(changes.length)lines.push("条件变化 "+JSON.stringify(changes.slice(-3)));
   const requested=input.match(/(?:第\s*([一二三四五六七八九十\d]+)\s*轮|首轮)[^，。、\n]{0,10}(?:原题|讨论|帖子|论坛)/);
   const sourceTurn=requested?number(requested[1]??"1"):0;
-  const original=titles.get(sourceTurn);
-  if(original?.size===1)lines.push("讨论按第"+sourceTurn+"轮回答中的原题核对，勿换成后来同一平台的其他条目");
+  // Project the location, never a third-party title or URL. Multiple candidates
+  // in one cited list are fine. Do not choose between unrelated turns.
+  const titleRequest = /原题|原标题|讨论题名|帖子标题|讨论标题/.test(input) &&
+    !/(?:不要|无需|不必|不用|省略|别|不列|去掉|不再列|删去)[^，。；\n]{0,10}(?:原题|原标题|讨论题名|帖子标题|讨论标题)/.test(input);
+  const citedTurn = sourceTurn || (titleRequest && titles.size === 1 ? [...titles.keys()][0] : 0);
+  const original = titles.get(citedTurn);
+  const titleRecap = !!original?.size && titleRequest && (historyOnlyReply(input) || /只用已有|仅用已有/.test(input));
+  if (original?.size && titleRequest && (sourceTurn || titleRecap))
+    lines.push("第"+citedTurn+"轮回答有"+original.size+"个可与讨论列表核对的题名。回到该轮原答逐字引用，不把摘录未列出当成题名缺失。");
   const verified=evidence.filter(f=>f.quote?financial&&f.quote!==quote&&quotes.includes(f.quote):true);
   if(verified.length&&/日期|降水|天气|版本|编号|标识|报价|汇率|金额|首轮|软件|模型|预算/.test(input))
     lines.push("历史回执 "+verified.slice(-4).map(f=>f.turn+"."+f.text).join("；"));
@@ -154,7 +161,7 @@ export function conversationCheck(history: readonly ChatMessage[], sessionId: st
   // values. A user requesting a new quote must not be bound to an old one.
   const summary=/已有|不查|不联网|不再检索|只根据|只依据|只用前/.test(input);
   const checkMoney=!!quote&&financial&&/(?:金额|报价|租金|人民币|预算|费用|上限)/.test(input);
-  const mayRevise=summary&&(checkMoney||revised.length>0||priorCatalog)||catalogRequest;
+  const mayRevise=titleRecap||summary&&(checkMoney||revised.length>0||priorCatalog)||catalogRequest;
   const inspect=(draft:string,reads:ReadonlySet<string>=new Set())=>{
     const issues:string[]=[];
     if(!mayRevise)return issues;
@@ -166,9 +173,9 @@ export function conversationCheck(history: readonly ChatMessage[], sessionId: st
          claims.some(s=>/(?:下载量|评论数|热度|分数|得分|人气|播放量|点赞数|关注数)(?:为|是)?(?:最高|最多)|排名第一|其余.{0,10}均为|其他结果都是/.test(s)))
         issues.push("删去未要求且没有逐项核实的排名和概括");
     }
+    if (titleRecap && original && !reads.size && ![...original].some(t => fold(draft).includes(t)))
+      issues.push("第"+citedTurn+"轮题名未匹配，回到可见的该轮回答逐字核对原题，不补造新标题");
     if(!summary)return issues;
-    if(original?.size===1&&/原题|原标题/.test(input)&&![...original].some(t=>fold(draft).includes(t)))
-      issues.push("第"+sourceTurn+"轮题名未匹配，回到该轮逐字核对原题");
     const mentions=[...draft.replace(/[*_]/g,"").matchAll(counts)];
     for(const [unit,slot] of revised){
       const values=mentions.filter(m=>m[2]===unit).map(m=>number(m[1]));

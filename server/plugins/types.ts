@@ -173,6 +173,9 @@ export interface PluginManifest {
   value?: string;
   /** What must be configured before it can run. */
   setupHint?: string;
+  /** Optional, non-secret routing terms and alternate credential fields.
+   * A populated field does not attest to a live connection. */
+  access?: { aliases?:string[]; anyOf?:string[] };
   fields: PluginField[];
   /**
    * Optional bridge to an older config surface (Feishu keeps `config.feishu`).

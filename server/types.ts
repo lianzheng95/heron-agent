@@ -394,6 +394,7 @@ export interface ChatToolTrace {
 export interface ChatContext {
   at: string;
   sinceLastTurnMs?: number;
+  materialOnly?: boolean;
   monitors: string[];
   sources: string[];
   memoryFiles: string[];

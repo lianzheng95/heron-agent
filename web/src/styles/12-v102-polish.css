@@ -1231,6 +1231,9 @@ textarea {
 }
 
 .home-empty-stack .home-starter {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   width: 100%;
   padding: 11px 15px;
   border-radius: 12px;
@@ -1240,6 +1243,13 @@ textarea {
   font-size: 13px;
   line-height: 1.55;
   text-align: left;
+}
+
+.home-empty-stack .home-starter strong {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: 4px;
 }
 
 .home-empty-stack .home-starter:hover:not(:disabled) {

@@ -246,6 +246,7 @@ export interface ChatToolTrace {
 export interface ChatContext {
   at: string;
   sinceLastTurnMs?: number;
+  materialOnly?: boolean;
   monitors: string[];
   sources: string[];
   memoryFiles: string[];
@@ -499,6 +500,7 @@ export interface PublicSettings {
   /** Periodic profile questions ("定时询问") master switch and counters. */
   profileProbe?: ProfileProbeStatus;
   /** Sanitized excerpts from USER.md used for personalized home tips. */
+  pluginAccess?: Record<string,"disabled"|"needs_setup"|"limited"|"enabled">;
   profileHints?: Array<{ dimension: string; text: string }>;
   /** Recent user actions from HistoryJournal used for personalized home tips. */
   recentActivities?: Array<{ kind: string; title: string }>;

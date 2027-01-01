@@ -79,13 +79,7 @@ function TraceRow({ tool }: { tool: ChatToolTrace }) {
   );
 }
 
-function ProcessTrace({
-  message,
-  contextStats,
-}: {
-  message: ChatMessage;
-  contextStats?: { monitors: number; sources: number };
-}) {
+function ProcessTrace({ message }: { message: ChatMessage }) {
   const tools = message.tools ?? [];
   const running = tools.some((tool) => tool.status === "running");
   const labels: string[] = [];
@@ -123,12 +117,7 @@ function ProcessTrace({
             {gapLabel && <span className="trace-dot" aria-hidden>·</span>}
             {gapLabel && <span>{gapLabel}</span>}
             <span className="trace-dot" aria-hidden>·</span>
-            <span>上下文注入</span>
-            <span className="trace-dot" aria-hidden>·</span>
-            <span>
-              {monitors.length || contextStats?.monitors || 0} 个任务、
-              {sources.length || contextStats?.sources || 0} 个来源
-            </span>
+            <span>{context.materialOnly ? "仅用本轮材料" : `会话环境 · ${monitors.length} 个监控、${sources.length} 个来源`}</span>
             <span className="trace-chevron" aria-hidden />
           </summary>
           <div className="trace-context-body">
@@ -142,7 +131,7 @@ function ProcessTrace({
             {memoryFiles.length > 0 ? (
               <p>记忆：{memoryFiles.join("、")}</p>
             ) : (
-              <p>记忆：按需混合检索长期记忆</p>
+              <p>{context.materialOnly ? "本轮未使用历史对话、长期记忆或工具。" : "未附加记忆文件。"}</p>
             )}
           </div>
         </details>
@@ -197,7 +186,6 @@ export interface ConversationSurfaceProps {
   mentions?: ChatEntityRef[];
   slashCommands?: SlashCommandSpec[];
   customSkills?: CustomSkill[];
-  contextStats?: { monitors: number; sources: number };
   probeEnabled?: boolean;
   probeOutcomes?: Record<string, ProfileProbeAction>;
   onProbeResolved?: (question: ProfileProbeQuestion, action: ProfileProbeAction) => void;
@@ -239,7 +227,6 @@ export function ConversationSurface({
   mentions = [],
   slashCommands = [],
   customSkills = [],
-  contextStats,
   probeEnabled = false,
   probeOutcomes = {},
   onProbeResolved,
@@ -561,7 +548,7 @@ export function ConversationSurface({
                     </div>
                   )}
                   {!isUser && (message.thinking || (message.tools && message.tools.length > 0)) && (
-                    <ProcessTrace message={message} contextStats={contextStats} />
+                    <ProcessTrace message={message} />
                   )}
                   {isUser ? (
                     message.text.split("\n").map((line, lineIdx) => <p key={lineIdx}>{line || " "}</p>)

@@ -42,7 +42,7 @@ Heron is a personal AI assistant that runs on your computer. Ask it to research 
 
 1. [Download the Windows installer](https://github.com/lianzheng95/heron-agent/releases/latest) or [run from source](docs/getting-started.md#从源码运行), then create a local user.
 2. Choose a model provider and enter your API key. Enable the plugins you need and connect any relevant data sources.
-3. Open a chat and describe the task. For recurring work, specify when it should run and where to deliver the results.
+3. Start a new chat and try a [self-contained example](docs/getting-started.md#试用新会话样例) or describe your task. For recurring work, specify when it should run and where to deliver the results.
 
 Heron can keep running in the system tray after you close the main window. Keep your computer awake for scheduled tasks.
 
@@ -100,31 +100,33 @@ On Windows, the Always-on activity workbench shows how much time you spent in se
 
 ## Test results
 
-We tested Heron with DeepSeek Flash, public data sources and isolated business samples. The test suite contains 830 tasks. This comparison covers only the **320 tasks** scored under all four configurations. A strict pass requires valid results from the necessary tools on each turn and a conversation that meets the overall task requirements.
+We ran DeepSeek Flash on **830 tasks** with public data and isolated fixtures. Both the baseline and the default reasoning configuration used frozen server snapshots. A strict pass requires valid tool results and a satisfactory response across the whole conversation. Desktop delivery, scheduled execution and notifications are tested separately.
 
 <table>
   <thead>
     <tr></tr>
-    <tr><th align="left">Metric</th><th align="right">Baseline</th><th align="right">Optimized</th></tr>
+    <tr><th align="left">Metric</th><th align="right">Baseline</th><th align="right">Default reasoning</th></tr>
   </thead>
   <tbody>
-    <tr><td>Strict pass rate</td><td align="right">72.8% (233/320)</td><td align="right"><strong>84.1% (269/320)</strong></td></tr>
+    <tr><td>Strict pass rate</td><td align="right">71.9% (597/830)</td><td align="right"><strong>86.4% (717/830)</strong></td></tr>
   </tbody>
   <tbody>
-    <tr><td>Cross-plugin pass rate</td><td align="right">66.7%</td><td align="right">84.3%</td></tr>
+    <tr><td>Cross-plugin pass rate</td><td align="right">68.2%</td><td align="right">87.4%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>Pass rate for tasks with at least five turns</td><td align="right">59.7%</td><td align="right">79.1%</td></tr>
+    <tr><td>Pass rate for tasks with at least five turns</td><td align="right">62.9%</td><td align="right">83.7%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>Tool recall</td><td align="right">94.8%</td><td align="right">98.7%</td></tr>
+    <tr><td>Tool recall</td><td align="right">95.4%</td><td align="right">99.1%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>Input token cache hit rate</td><td align="right">53.6%</td><td align="right">55.8%</td></tr>
+    <tr><td>Input token cache hit rate</td><td align="right">56.9%</td><td align="right">57.0%</td></tr>
   </tbody>
 </table>
 
-Total token usage rose by about 0.4%. Including time in the shared queue, 95th-percentile latency per turn rose from 10.29 to 26.20 seconds. [Methodology, full results and limitations](docs/evaluation.md)
+Total token usage rose by 5.8%. The 95th percentile of turn latency, including time in the shared queue, went from 15.44 to 19.36 seconds. [Full results and limitations](docs/evaluation.md)
+
+In a separate [450-task plugin retest](test/reports/plugin-retest-20270101/README.md), the strict pass rate rose from 80.4% to 82.4%, driven by permission checks. The pass rate on the 290 business tasks fell from 92.1% to 89.3%.
 
 ## Documentation
 

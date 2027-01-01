@@ -10,7 +10,7 @@ import {localMonitor} from "./local-monitor.js";
 import {scheduleReview} from "./schedule-review.js";
 import {automationIntent} from "./automation-intent.js";
 import {deliveryLimits} from "./delivery-limits.js";
-import {explicitControlLimits} from "./control-limits.js";
+import {explicitControlLimits,inlineDraftOnly} from "./control-limits.js";
 import {workbenchBrief} from "./brief.js";
 
 export interface WorkbenchScope {
@@ -91,7 +91,8 @@ export function instructionLimits(instruction="",plugins?:PluginService,workspac
   const explicitBan=/(?:不要|请勿|禁止|不得|不能|不允许|不)(?:创建|新建|写入?|保存|修改|输出)(?:任何|本地|工作区)?文件(?=[，。；！？、\s,.!;]|\/在线(?:文档|演示|表格)|$)|\bdo not (?:write|create) (?:any )?files?\b/i.test(instruction);
   const inlineOnly=/(?:仅|直接|只)(?:在对话中|在聊天中|在这里)?(?:回复|回答)|输出\s*(?:一份\s*)?Markdown(?=[，。；！？\s,.!;]|$)/i.test(instruction)
     && !/写入|写进|保存|另存|导出|创建|新建|生成文件|\.md\b|\.xlsx\b|\.docx\b|\.pptx\b|定时|监控|每天|常驻/.test(instruction);
-  const noFiles=explicitBan || inlineOnly;
+  const draftOnly=inlineDraftOnly(instruction);
+  const noFiles=explicitBan || inlineOnly || draftOnly;
   const denied = new Set<string>();
   explicitControlLimits(instruction,denied);
   if(excludesPersonalContext(instruction)){
@@ -204,6 +205,12 @@ export function instructionLimits(instruction="",plugins?:PluginService,workspac
       if(id==="core")return name==="list_files"||name==="read_file";
       return !!id&&office.apps.some(app=>id==="office_"+app)&&officeAllowed(office,id,name);
     }));
+  }
+  // Apply the general risk ceiling after inferring the requested domain.
+  // Denying Office writes on a draft is not itself an Office request.
+  if(draftOnly&&plugins){
+    for(const plugin of plugins.all())for(const tool of plugin.tools)
+      if(tool.risk!=="read")denied.add(tool.name);
   }
   if(selected)denied.add("update_profile");
   return {suppliedOnly,noFiles,denied,selected,source,watch,monitor,office,schedule};

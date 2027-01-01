@@ -81,6 +81,17 @@ export function monitorRuleEvidence(store: Store, monitor: Monitor) {
   return {
     instruction:safe.slice(0,4000),
     sourceIds:monitor.sourceIds.slice(0,40),
+    // A list obtained before the write cannot prove (or disprove) a new binding.
+    // Read only the bound rows. Config can contain secrets and signed URLs.
+    boundSources:monitor.sourceIds.slice(0,40).map(id=>{
+      const s=store.getSource(id);
+      if(!s)return {id,exists:false};
+      const symbols=s.type==="ashare"&&typeof s.config.symbols==="string"
+        ?s.config.symbols.split(/[,，、\s]+/).filter(Boolean):[];
+      return {id,exists:true,type:s.type,health:s.health,
+        name:clean(store,s.name).replace(/https?:\/\/\S+/gi,"[链接已隐藏]").slice(0,80),
+        ...(symbols.length?{symbolCount:symbols.length}:{})};
+    }),
     maxSummaryChars:monitor.maxSummaryChars,
     ...(safe!==monitor.intent?{redacted:true}:{}),
     ...(safe.length>4000||monitor.sourceIds.length>40?{clipped:true}:{}),

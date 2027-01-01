@@ -119,6 +119,25 @@ test("updated head count and time survive a change of topic inside the same proj
  assert.deepEqual(state.inspect("原为6人，最终5人，录制28分钟。"),[]);
 });
 
+test("point back to the verified discussion turn without copying arbitrary titles", () => {
+  const post = (title: string) => ({...price,name:"hn_search",output:"- [51分 · 26评] "+title+" (2025-01-02)"});
+  const first = "Queues and traffic", second = "Storing model data";
+  const rows = [msg("user","查两篇讨论"),msg("assistant",first+" 和 "+second,[post(first),post(second)]),
+    msg("user","汇总一下"),msg("assistant","方向互补")];
+  const q="沿用最新约束，不再查询。列一条讨论题名。";
+  const state = conversationCheck(rows,"chat",q,()=>true)!;
+  assert.match(state.brief,/第1轮回答有2个/);
+  assert.doesNotMatch(state.brief,/Queues|Storing/);
+  assert.equal(state.inspect("上文没有讨论标题。").length,1);
+  assert.deepEqual(state.inspect(second),[]);
+  assert.deepEqual(conversationCheck(rows,"chat","只用已有记录，不要列讨论题名。",()=>true)?.inspect("方向互补"),[]);
+  assert.deepEqual(state.inspect("另查了新结果。",new Set(["hn_search"])),[]);
+  assert.doesNotMatch(conversationCheck(rows,"chat",q,()=>false)?.brief??"",/个可与讨论/);
+  const mixed = [...rows, msg("user","新的检索"), msg("assistant", second, [post(second)])];
+  assert.doesNotMatch(conversationCheck(mixed,"chat",q,()=>true)!.brief,/个可与讨论/);
+  assert.deepEqual(conversationCheck(rows,"chat","重新查询讨论标题",()=>true)?.inspect("没有结果"),[]);
+});
+
 test("match a cited title to the intended read, not a later result or a model invention",()=>{
  const first="Two ways to manage a collection",second="A different collection";
  const post=(title:string)=>({...price,name:"hn_search",output:"- [51分 · 26评] "+title+" (2025-01-02)"});

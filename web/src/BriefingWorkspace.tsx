@@ -1488,9 +1488,9 @@ export function BriefingWorkspace({
               <div className="briefing-charts">
                 {weekly.daily && weekly.daily.length > 0 && (
                   <section className="briefing-card">
-                    <h3>本周每日产出（周一 – 周日）</h3>
+                    <h3>本周每日产出</h3>
                     <div className="briefing-bars">
-                      {weekly.daily.map((point) => {
+                      {weekly.daily.filter(point => point.date <= weekly.end).map((point) => {
                         const total = point.done + point.cancelled;
                         const heightPct = Math.round((total / maxDaily) * 100);
                         return (

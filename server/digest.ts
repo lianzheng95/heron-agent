@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Store } from "./store.js";
 import type { TaskTriggerKind } from "./types.js";
 import { localDay } from "./export.js";
@@ -227,7 +228,30 @@ export function summarizeActivityDiffRollup(entries: ActivityEntry[]): string | 
   let gitCommits = 0;
   let localPpts = 0;
   let externalLocalCount = 0;
+  // A working tree is a cumulative snapshot, not a new edit at each poll.
+  // Keep only the latest snapshot per repository, and avoid counting its
+  // tracked paths again through the file watcher. Untracked files still count.
+  const snapshots=new Map<string,ActivityEntry>();
+  for(const item of entries){
+    const ref=item.targetRef;
+    if(item.kind!=="workspace_fs"||!ref?.startsWith("git_wt:"))continue;
+    const prev=snapshots.get(ref);
+    if(!prev||item.occurredAt>prev.occurredAt)snapshots.set(ref,item);
+  }
+  const covered=new Set<string>();
+  const normalize=(file:string)=>process.platform==="win32"?path.resolve(file).toLowerCase():path.resolve(file);
+  let partial=false;
+  for(const [ref,item] of snapshots){
+    const files=item.metadata?.changedSections;
+    if(!Array.isArray(files))continue;
+    if(Number(item.metadata?.filesChanged)>files.length)partial=true;
+    for(const file of files)if(typeof file==="string")covered.add(normalize(path.join(ref.slice(7),file)));
+  }
   for (const entry of entries) {
+    const ref=entry.targetRef;
+    if(ref&&snapshots.has(ref)&&snapshots.get(ref)!==entry)continue;
+    const file=ref?.startsWith("file:")?ref.slice(5):entry.metadata?.filePath;
+    if(entry.kind==="workspace_fs"&&typeof file==="string"&&covered.has(normalize(file)))continue;
     if (entry.kind === "git_commit") gitCommits += 1;
     const meta = entry.metadata;
     if (!meta) continue;
@@ -237,7 +261,7 @@ export function summarizeActivityDiffRollup(entries: ActivityEntry[]): string | 
     if (meta.isExternalLocal === true) externalLocalCount += 1;
   }
   const parts: string[] = [];
-  if (linesAdded > 0 || linesDeleted > 0) parts.push(`文本与代码差异累计 +${linesAdded} / -${linesDeleted} 行`);
+  if (linesAdded > 0 || linesDeleted > 0) parts.push(`文本与代码差异累计 +${linesAdded} / -${linesDeleted} 行`+(partial?"（Git 文件清单不全，可能重叠）":""));
   if (gitCommits > 0) parts.push(`Git 提交 ${gitCommits} 次`);
   if (localPpts > 0) parts.push(`演示文稿/本地 PPT 演进 ${localPpts} 项`);
   if (externalLocalCount > 0) parts.push(`本机外部文档感知 ${externalLocalCount} 项`);

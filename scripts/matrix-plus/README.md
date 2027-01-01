@@ -2,6 +2,38 @@
 
 [题库与验证记录](../../test/reports/v1.2.0/matrix-plus-20261231/README.md) · [按插件、工作台浏览](../../test/reports/v1.2.0/matrix-plus-20261231/TASKS.md)
 
+## 插件专项复测
+
+[450 题配对、45 道长对话及费用](../../test/reports/plugin-retest-20270101/README.md) · [88 道原失败题的逐题复盘](../../test/reports/plugin-retest-20270101/CASES.md)
+
+`pluginfix` 按题库层级选取全部插件题。`pluginrecap` 从原 415 题中取所有至少五轮的插件题，每个插件一道，固定 45 道。两组各用独立服务端快照，工具隔离、思考设置、首评规则和严格评分均与 `production` 一致。人工归因仅供报告使用，模型和评审都不读取这些标签。
+
+只使用仓库中的公开文件即可运行 `node scripts/matrix-plus/verify-plugin-report.mjs`，核对通过率、配对变化、工具召回、缓存比例及失败清单。
+
+本地已有原始运行记录时，以下第一条命令离线核对历史 450 道插件题的指标、题库摘要、退步清单和全部 88 条诊断。第二条命令核验两组实测完整性，生成单独报告。原始回执和授权账本不随仓库发布。
+
+```powershell
+node --import tsx scripts/matrix-plus/plugin-report.mjs --expanded --check-baseline
+node --import tsx scripts/matrix-plus/plugin-report.mjs --expanded --recap
+```
+
+## 本轮补测与复测
+
+本次以 production 的冻结快照续测。原断点 323 题完成、320 题评分，保留全部已评分记录。补测仅执行该组缺失的 507 题，评审补齐 510 题。无效评分另存，同一答案仅接受第一份符合字段要求的评分。中间实验组保留原进度。
+
+两次复测分别使用 followup 和 statuscheck 独立目录及服务端快照，沿用默认推理、原题、工具隔离和评分规则。第一次覆盖六类插件，网页快照第 6 题当时仍缺有效首评，未纳入这次复测。第二次选取其中三个插件，完整复测 30 题。任何复测成绩都不覆盖原始数据。
+
+已有完整本地记录时，可离线更新发布报告。保留原始 checkpoint.json，不要用新进度覆盖旧断点。
+
+```powershell
+node --import tsx scripts/matrix-plus/report.mjs --expanded --followup
+node --import tsx scripts/matrix-plus/comparison.mjs production
+node --import tsx scripts/matrix-plus/completion.mjs
+node --import tsx scripts/matrix-plus/dashboard.mjs --expanded --paired
+```
+
+逐题配对与断点一致性也可只凭公开报告运行 completion.mjs 核验。交互看板的展开项只包含测试题干、工具名、受限状态和分数。
+
 ## 离线运行
 
 在项目根目录执行。第一条校验注册表、旧题快照、唯一编号与各组数量，使用模拟工具回执检查报价、签批和排期。第二条用 Runtime 实例化会话、授权工具并准备隔离材料，不生成回答。第三条对新增题再使用实际工作区文件读取工具，把回执传给后续轮次。此处使用占位答复，不向模型发送请求。第四条用一正一误的成对答案验证结论检查，第五条运行专项单测。
@@ -63,6 +95,10 @@ node --import tsx scripts/matrix/run.mjs production '^(?:p-(?:weather-5|feishu-(
 node --import tsx scripts/matrix/run.mjs production without-github --expanded --live
 node --import tsx scripts/matrix/run.mjs production github --expanded --live
 node --import tsx scripts/matrix/evaluate.mjs production --expanded --live
+node --import tsx scripts/matrix/run.mjs followup '^p-(?:(?:rss|webhook|hackernews|huggingface|weather)-(?:[1-9]|10)|webpage_diff-(?:[1-57-9]|10))$' --expanded --live
+node --import tsx scripts/matrix/evaluate.mjs followup --expanded --live
+node --import tsx scripts/matrix/run.mjs statuscheck '^p-(?:rss|webhook|huggingface)-(?:[1-9]|10)$' --expanded --live
+node --import tsx scripts/matrix/evaluate.mjs statuscheck --expanded --live
 node --import tsx scripts/matrix/evaluate.mjs production --expanded --live --round=2
 node --import tsx scripts/matrix/evaluate.mjs production --expanded --live --round=3
 node --import tsx scripts/matrix-plus/report.mjs --expanded

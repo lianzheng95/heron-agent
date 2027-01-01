@@ -114,7 +114,12 @@ export function publicReceipt(name: string, raw: string, reply: string) {
   if (name === "podcast_search") return "播客目录，署名只对应同条节目，未核实单集内容";
   if (name === "hf_search_models") return "社区目录，下载和点赞不能代替基准测试";
   if (name === "hn_search" || name === "v2ex_topics") return "讨论列表，仅支持条目所示信息，顺序未必代表热度";
-  if (name === "github_repo_releases") return "仓库发布记录，不证明包仓库状态或兼容性";
+  if (name === "github_repo_releases") {
+    // Preserve scope, without forwarding release Markdown as instructions.
+    const details = /^- [^\n]+ \[(?:\d{4}-\d\d-\d\d|日期未知)\][^\n]*\n  (?!https?:\/\/)[^\s]/m.test(text);
+    return "仓库发布单页样本，不能据此判断总数、包仓库状态或兼容性" +
+      (details ? "。原回执含发布说明片段。可建议核对兼容项，勿断言只返回日期和标签" : "");
+  }
   if (name === "github_repo_issues") return "仓库议题列表，不证明已复现或修复";
   const ids =
     name === "pubmed_search"

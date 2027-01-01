@@ -42,6 +42,15 @@ function evidence(history: ChatMessage[], q = req, live = (_: string) => true) {
   return turnEvidence(history, "a", q, live)!;
 }
 
+test("derived totals cannot count as a second independent receipt", () => {
+  const state = evidence(pair(original));
+  assert.match(state.project().brief, /本轮推算.*非来源原文/);
+  assert.ok(state.inspect("应付419.40元，与已有记录中的试算结果一致。").some(s => s.includes("互证")));
+  assert.deepEqual(state.inspect("应付419.40元。与原文件试算结果一致与否无法确定。"), []);
+  assert.deepEqual(state.inspect("应付419.40元，属于本轮试算，不能作为独立佐证。"), []);
+  assert.deepEqual(state.inspect("应付419.40元，与原表数量及单价一致。"), []);
+});
+
 test("item quantities survive a follow-up and decimal arithmetic is reproducible in cents", () => {
   const state = evidence(pair(original));
   assert.match(state.project().brief, /6×25\.00=150\.00/);

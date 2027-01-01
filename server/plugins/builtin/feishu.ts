@@ -1,3 +1,4 @@
+import { accessOnly } from "../access-probe.js";
 import type { PluginManifest } from "../types.js";
 
 /**
@@ -112,7 +113,7 @@ export const feishuPlugin: PluginManifest = {
       description:
         "List the Feishu group chats and direct chats the bot belongs to, with their chatId. Use it before sending to a group whose id you do not know.",
       risk: "read",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
+      parameters: { type: "object", properties: { accessOnly }, additionalProperties: false },
     },
     {
       name: "feishu_read_messages",

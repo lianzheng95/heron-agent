@@ -144,7 +144,7 @@ export async function fetchTaobaoSource(
     let itemId = str(source.config.itemId) || (productUrl ? extractProductIdFromUrl("taobao", productUrl) : undefined);
     const quantity = clampInt(source.config.quantity, 1, 1, 20);
     const maxPrice = parsePrice(source.config.maxPrice);
-    const autoAddToCart = source.config.autoAddToCart !== false;
+    const autoAddToCart = source.config.autoAddToCart === true;
     const profileDir = rushOptions.browserProfileDir ?? resolveShoppingBrowserProfileDir(userDir, "taobao");
 
     if (!productUrl && !itemId) {
@@ -289,6 +289,7 @@ export async function fetchTaobaoSource(
 export const taobaoPlugin: PluginManifest = {
   id: "taobao",
   name: "淘宝/天猫商品搜索与常驻抢购盯货",
+  access:{aliases:["淘宝","天猫","抢购","购物车","加购"]},
   description:
     "通过本机淘宝/天猫网页登录会话搜索商品、监控补货。可按授权加购并提醒，绝不自动下单或支付。",
   icon: "🧾",
@@ -329,7 +330,7 @@ export const taobaoPlugin: PluginManifest = {
       { key: "itemId", label: "淘宝/天猫商品 ID（可选）", type: "text", placeholder: "例如 789012345678" },
       { key: "quantity", label: "抢购/加购数量", type: "number", default: 1, min: 1, max: 20 },
       { key: "pollSeconds", label: "抢购加货巡检间隔（秒）", type: "number", default: 30, min: 15, max: 600 },
-      { key: "autoAddToCart", label: "检测到加货时自动加入购物车（绝不自动支付）", type: "boolean", default: true },
+      { key: "autoAddToCart", label: "检测到加货时自动加入购物车（绝不自动支付）", type: "boolean", default: false },
       { key: "maxPrice", label: "预算上限（元，0=不限）", type: "number", default: 0, min: 0, max: 1_000_000 },
       { key: "remindTime", label: "接力提醒时间（HH:MM）", type: "text", default: "09:00", placeholder: "09:00" },
     ],

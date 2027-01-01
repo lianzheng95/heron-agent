@@ -1,4 +1,5 @@
 import { writePrivateJson } from "./private-json.js";
+import { textBrief } from "./workbench/brief.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Db } from "./db.js";
@@ -2967,7 +2968,11 @@ export class Store {
     if (message.role === "user") {
       const session = this.getChatSession(sessionId);
       if (session && (session.title === "新会话" || session.title === "新对话" || !session.title.trim())) {
-        this.renameChatSession(sessionId, message.text.replace(/\s+/g, " ").trim().slice(0, 24) || "新对话");
+        // The shared material-mode header is identical for every example.
+        // Use the request, never the pasted content, as the session title.
+        const brief = textBrief(message.text);
+        const title = brief ? brief.goal.split("\n").slice(1).join(" ") : message.text;
+        this.renameChatSession(sessionId, title.replace(/\s+/g, " ").trim().slice(0, 24) || "新对话");
       }
     }
     // Full conversation history is also mirrored to disk (the DB keeps a rolling window).

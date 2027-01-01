@@ -347,6 +347,17 @@ function quoteSheet(items: Line[], messages: string[], query: string): FactSheet
     "，合计" +
     yuan(original) +
     "元";
+  // A requested subset is distinct from the grand total. Keep it as a
+  // conditional subtotal, never enforce it after a revision or new scope.
+  const initial = messages[0] ?? "";
+  const selected = items.filter(x => initial.includes(x.label));
+  if (selected.length && selected.length < items.length &&
+      /多少钱|合计|小计|总价|总共/.test(initial) && !/全[部表]|所有|有效行|分别|剔除|去掉|除外|不要|不含|不算|取消|折扣|改为|打折|另加/.test(initial) &&
+      !items.some(x => items.some(y => x !== y && y.label.includes(x.label))) &&
+      !messages.slice(1).some(m => /全部|全表|增减|减去|减少|去掉|新增|改为|只买|取消|打折|加上|改成/.test(m))) {
+    return { brief: "按最初点名项试算 " + selected.map(x => x.label + " " + x.qty + "×" + yuan(x.price)).join(" + ") +
+      " = " + yuan(subtotal(selected)) + "元，仅为这些行的小计，不能当作实付。" };
+  }
   const work = items.map((x) => ({ ...x }));
   let budget: number | undefined,
     rate = 10,
@@ -405,7 +416,7 @@ function quoteSheet(items: Line[], messages: string[], query: string): FactSheet
   const updated = Math.round((subtotal(work) * rate) / 10);
   const lines = [
     base,
-    "条件试算 " + work.map((r) => r.label + " " + r.qty + "×" + yuan(r.price)).join("，"),
+    "按用户最新条件试算（本轮推算，非来源原文，不能独立佐证） " + work.map((r) => r.label + " " + r.qty + "×" + yuan(r.price)).join("，"),
     "小计" + yuan(subtotal(work)) + (rate === 10 ? "" : " ×" + rate + "折") + "，应付" + yuan(updated) + "元",
     (updated <= original ? "节省" : "增加") + yuan(Math.abs(original - updated)) + "元",
   ];
@@ -551,6 +562,7 @@ export function turnEvidence(
     const sources = new Map<string, Set<string>>();
     const extremes: Extremes[] = [];
     const approvals: Decision[] = [];
+    const approvalKeys = new Set<string>();
     let expected: number | undefined;
     let money: MonetaryResult | undefined, timing: TimingResult | undefined;
     for (const { datum: d, source, turn } of active) {
@@ -604,7 +616,7 @@ export function turnEvidence(
       }
       if (d.kind === "room") {
         rooms.add(d.room);
-        summary = "地点分类（系统判读）" + d.status + " " + d.room;
+        summary = "地点（按措辞推断，须核对原文）" + d.status + " " + d.room;
         if (d.status === "确认") {
           const support = sources.get(d.room) ?? new Set<string>();
           support.add(source.replace(/^wechat_.+$/, "wechat"));
@@ -612,6 +624,9 @@ export function turnEvidence(
         }
       }
       if (d.kind === "approval") {
+        const key = JSON.stringify([source, d.approval.revision, d.approval.value]);
+        if (approvalKeys.has(key)) continue;
+        approvalKeys.add(key);
         approvals.push(d.approval);
         summary = "已签批 " + d.approval.revision + " " + d.approval.value;
       }
@@ -771,6 +786,11 @@ export function turnEvidence(
     });
     const mismatch = live("hf_search_models") ? catalog.inspect(draft) : undefined;
     if (mismatch) issues.push(mismatch);
+    // A recomputation from one receipt cannot independently confirm that receipt.
+    if ((money || timing) && draft.split(/[。！？\n]/).some(line =>
+      !/不能|不得|并非|无法|不构成|不是|尚未|未给出|未提供|仅为|不能算|仅是|假设|如果/.test(line) &&
+      /(?:已有记录|原始记录|原文|原表|源文件|回执|原文件).{0,15}(?:试算|测算)(?:结果|值).{0,16}(?:一致|相互核对|互证|印证)|(?:系统|本轮|本次)(?:的)?(?:试算|计算|测算).{0,12}(?:独立佐证|相互印证|互证)/.test(line)
+    )) issues.push("将试算标为按本轮条件推导，仅核对算式。除非有独立来源明确列出该结果，不声称原表已有试算或构成互证");
     const answer = draft.replace(/[*_]/g, "").replace(/(\d),(?=\d{3}\b)/g, "$1");
     if (
       remainingBudget !== undefined &&

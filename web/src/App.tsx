@@ -1443,10 +1443,6 @@ export function App() {
                 messages={messages}
                 streaming={streaming}
                 pendingApprovals={pendingApprovals}
-                contextStats={{
-                  monitors: bootstrap.state.monitors.length + bootstrap.state.schedules.length,
-                  sources: bootstrap.state.sources.length,
-                }}
                 mentions={entityMentions}
                 customSkills={customSkills}
                 suggestion={nextTurnSuggestion(messages, activeAutomationsCount, streaming)}
@@ -1493,21 +1489,6 @@ export function App() {
                 onProbeResolved={markProbeResolved}
                 externalDraft={chatExternalDraft}
                 home={{
-                  user: user ?? "default",
-                  ownerName: bootstrap.settings.owner?.name,
-                  workspace: activeWorkspaceDir,
-                  defaultWorkspace,
-                  providerLabel: bootstrap.settings.providerLabel,
-                  model: bootstrap.settings.model,
-                  runningTasks: queueCount,
-                  activeMonitors: activeAutomationsCount,
-                  sources: bootstrap.state.sources.length,
-                  profileHints: bootstrap.settings.profileHints,
-                  recentActivities: bootstrap.settings.recentActivities,
-                  monitors: bootstrap.state.monitors,
-                  schedules: bootstrap.state.schedules,
-                  workbenches,
-                  chatSessions: bootstrap.state.chatSessions,
                   recent: [...tasks]
                     .filter((t) => t.status === "done" || t.status === "cancelled")
                     .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))

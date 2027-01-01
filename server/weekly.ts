@@ -405,7 +405,9 @@ export function buildWeeklyReport(
   weeksAgo = 1,
   options: { monitorId?: string } = {},
 ): WeeklyReport {
-  const { start, end } = weekRange(now, weeksAgo);
+  const { start, end:periodEnd } = weekRange(now, weeksAgo);
+  // Calendar boundaries must not imply coverage of future days.
+  const end=Number.isFinite(now.getTime())&&now<periodEnd ? new Date(now.getTime()+1) : periodEnd;
   const rows = weekRows(store, start, end, options.monitorId);
 
   const dailyBuckets = new Map<string, WeekDayPoint>();
@@ -543,7 +545,7 @@ export function buildWeeklyReport(
   const shownActivities = activities.slice(0, 10);
 
   const startDay = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
-  const endDay = new Date(end.getTime() - 86_400_000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
+  const endDay = new Date(end.getTime() - 1).toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
   const completionRate = completionPercent(done, cancelled);
   const previousLabel = `${localDay(previousRange.start.toISOString())} ~ ${localDay(new Date(previousRange.end.getTime() - 86_400_000).toISOString())}`;
   const comparison: ReportComparison = {
@@ -566,7 +568,8 @@ export function buildWeeklyReport(
     `活跃任务 ${ordered.length} 个 · 收藏 ${bookmarked} 条 · 个人工作足迹 ${activities.length} 条` +
     `${costUsd > 0 ? ` · 花费 $${costUsd.toFixed(4)}` : ""}`;
   const themes = buildThemes(rows.filter((row) => row.status === "done").map((row) => row.title));
-  const rhythm = buildRhythm(daily);
+  const observedDays=daily.filter(day=>day.date<=localDay(new Date(end.getTime()-1).toISOString()));
+  const rhythm = buildRhythm(observedDays);
 
   const lines: string[] = [`# 周报 · ${startDay} – ${endDay}`, "", "## 概览数据", summaryLine, ""];
   if (!rows.length && !activities.length) {
@@ -591,9 +594,9 @@ export function buildWeeklyReport(
   }
 
   lines.push("## 一周节奏", "");
-  lines.push(`| 指标 | ${daily.map((point) => point.label).join(" | ")} |`, `| --- | ${daily.map(() => "---").join(" | ")} |`);
-  lines.push(`| 完成 | ${daily.map((point) => point.done).join(" | ")} |`);
-  lines.push(`| 跳过 | ${daily.map((point) => point.cancelled).join(" | ")} |`, "");
+  lines.push(`| 指标 | ${observedDays.map((point) => point.label).join(" | ")} |`, `| --- | ${observedDays.map(() => "---").join(" | ")} |`);
+  lines.push(`| 完成 | ${observedDays.map((point) => point.done).join(" | ")} |`);
+  lines.push(`| 跳过 | ${observedDays.map((point) => point.cancelled).join(" | ")} |`, "");
   lines.push(rhythm, "");
 
   lines.push("## 来源与任务分布", "");

@@ -7,7 +7,8 @@ import {releaseShoppingReads} from "./plugins/builtin/life/shopping-rush.js";
 import {combineReadAnswer,pairComparison,type StructuredRead} from "./structured-reads.js";
 import {observationProgram,type ObservationProgram} from "./local-observation.js";
 import {compareSample,observationDecision,observationHints,trackedSample,type Sample} from "./observation-delta.js";
-import { workbenchBrief } from "./workbench/brief.js";
+import { textBrief, workbenchBrief } from "./workbench/brief.js";
+import { demoExample } from "./demo-examples.js";
 import { captureDelegation, delegatedTools } from "./workbench/delegated-tools.js";
 import { currentMonitorNotice, monitorNoticeRequest, monitorNoticeTag } from "./workbench/monitor-notice.js";
 import { monitorEditError, monitorGrantTags } from "./workbench/monitor-edits.js";
@@ -35,6 +36,7 @@ import {sourceFileReaders,type SourceScope} from "./workbench/source-scope.js";
 import {sourceOrder} from "./workbench/source-order.js";
 import {meetingBinding,meetingCurrent,meetingFileSpec,meetingGuide,meetingNotices,meetingTools,type MeetingBinding} from "./workbench/meeting-monitor.js";
 import { deliver } from "./delivery.js";
+import {confirmedChanges,recordNativeRead,reportSnapshot} from "./chat-receipts.js";
 import { openContract, getContract, appendEvidence, monitorRuleEvidence, clean as cleanEvidence, evidence, type Contract } from "./quality.js";
 import {priorTurn} from "./prior-turn.js";
 import {translationAdvice} from "./translation-advice.js";
@@ -2262,7 +2264,7 @@ export class Runtime {
     const scope = binding && workbenchScope(binding.scenario, this.plugins,undefined,message);
     // Store and show the complete message. Only the brief can request an
     // operation, a dependency, a deliverable or a change of user preferences.
-    const brief = binding && workbenchBrief(message);
+    const brief = binding ? workbenchBrief(message) : textBrief(message);
     const material = brief?.kind === "material" ? brief : undefined;
     const instruction = material?.goal ?? message;
     if (options?.workspaceDir && !existedSession) {
@@ -2272,8 +2274,9 @@ export class Runtime {
       session = this.store.setChatSessionApiConnection(session.id, options.apiConnectionId) ?? session;
     }
     const activeWorkspaceDir = resolveWorkspaceRoot(this.store, session.workspaceDir);
-    if (!scope) await this.ensureFreshActivities(1_500);
-    const conversationState = this.store.state;
+    if (!scope && !material) await this.ensureFreshActivities(1_500);
+    const chatMaterial = !!material && !binding;
+    const conversationState = chatMaterial ? undefined : this.store.state;
     // Capture prior conversation history BEFORE persisting the incoming user message
     // so Agent.initialState.messages contains strictly prior turns and agent.prompt(message) appends the new turn once.
     const priorHistory = this.store.listChat(60, session.id);
@@ -2286,13 +2289,14 @@ export class Runtime {
     const excludeMemory=!!material||excludesPersonalContext(instruction);
     const baseMemoryFiles = excludeMemory ? [] : memoryPack(this.store, {}).files;
     const recalledMemory = excludeMemory ? "" : buildRsiMemoryContext(this.store, { query: message, limit: 6, maxChars: 900 });
-    const referenceContext = this.resolveChatReferences(options?.references);
+    const referenceContext = chatMaterial ? undefined : this.resolveChatReferences(options?.references);
     if (!material) this.captureImplicitUserFeedback(session.id, message);
     const context: ChatMessage["context"] = {
       at: nowIso(),
       sinceLastTurnMs: previous ? Math.max(0, Date.now() - Date.parse(previous.createdAt)) : undefined,
-      monitors: conversationState.monitors.filter(m => !scope || m.originChatSessionId === session.id).map(m => m.name),
-      sources: conversationState.sources.filter(s => !scope || scope.sourceTypes.includes(s.type)).map(s => s.name),
+      ...(chatMaterial ? { materialOnly: true } : {}),
+      monitors: conversationState?.monitors.filter(m => !scope || m.originChatSessionId === session.id).map(m => m.name) ?? [],
+      sources: conversationState?.sources.filter(s => !scope || scope.sourceTypes.includes(s.type)).map(s => s.name) ?? [],
       memoryFiles: recalledMemory ? [...baseMemoryFiles, "memory_rsi"] : baseMemoryFiles,
       ...(turnTarget.connectionId ? { apiConnectionId: turnTarget.connectionId } : {}),
       ...(turnTarget.connectionName ? { apiConnectionName: turnTarget.connectionName } : {}),
@@ -2313,18 +2317,27 @@ export class Runtime {
 
     const created = new Set<string>();
     try {
-      if (this.store.getSettings().demoMode) {
-        if (binding) {
-          const text = `当前为「${binding.scenario.name}」工作台演示模式，未调用模型或执行工具。连接模型后可在本工作台范围内执行任务。`;
+      const demo = this.store.getSettings().demoMode;
+      const hasTurnKey = !demo && (turnTarget.connectionId
+        ? this.store.hasApiKeyForConnection(turnTarget.connectionId)
+        : this.store.hasApiKey(turnTarget.provider));
+      const preview = !binding && !hasTurnKey && !options?.references?.length && demoExample(message);
+      if (preview) {
+        this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text: preview, createdAt: nowIso(), context });
+        emit({ type: "delta", text: preview });
+        emit({ type: "done" });
+        return;
+      }
+      if (demo) {
+        if (binding || material) {
+          const text = binding ? `当前为「${binding.scenario.name}」工作台演示模式，未调用模型或执行工具。连接模型后可在本工作台范围内执行任务。`
+            : "演示模式未处理自定义材料，也没有执行操作。请连接模型后再试。";
           this.store.addChat({ id: uid("msg"), sessionId: session.id, role: "assistant", text, createdAt: nowIso(), context });
           emit({ type: "delta", text });
           emit({ type: "done" });
         } else await this.demoChat(message, emit, session.id, context);
         return;
       }
-      const hasTurnKey = turnTarget.connectionId
-        ? this.store.hasApiKeyForConnection(turnTarget.connectionId)
-        : this.store.hasApiKey(turnTarget.provider);
       if (!hasTurnKey) {
         const text = "当前会话所选的 API 连接还没有配置密钥，请在用户配置 → API 连接中补填 API Key。";
         emit({ type: "error", message: text });
@@ -2335,7 +2348,7 @@ export class Runtime {
       const started=Date.now();
       const contract = openContract(this.store,{id:userMessage.id, sessionId:session.id,goal:instruction,
         ...(material ? {pastedMaterial:material.material} : {}),executionDate:new Date().toLocaleDateString("sv-SE")});
-      const needs=dependencies(instruction).filter(n=>(!scope || scope.pluginIds.includes(n)) && !configured(this,this.store,n));
+      const needs=chatMaterial ? [] : dependencies(instruction).filter(n=>(!scope || scope.pluginIds.includes(n)) && !configured(this,this.store,n));
       const waiting=waitForUser(this.store,contract,needs);
       if(waiting){
         this.store.addChat({id:uid("msg"),sessionId:session.id,role:"assistant",text:waiting,createdAt:nowIso(),context});
@@ -2345,7 +2358,7 @@ export class Runtime {
       }
       const markdown=binding&&scope?.saveReplyMarkdown?{workbenchId:binding.workbench.id,
         title:scope.saveReplyMarkdown.title||(binding.workbench.name+"总结").slice(0,120)}:undefined;
-      const hold=!!markdown||contract.outputs.length>0 || contract.mode!=="simple" ||
+      const needsReview=!!markdown||contract.outputs.length>0 || contract.mode!=="simple" ||
         (!material&&!!priorTurn([...priorHistory.slice(-2),userMessage],userMessage.id,session.id,s=>cleanEvidence(this.store,s))?.checks);
       const hasFiles=contract.inputs.length>0 || contract.outputs.length>0 ||
         /\.(?:jsonl?|csv|tsv|md|txt|html|ya?ml|log)\b/i.test(message);
@@ -2364,6 +2377,7 @@ export class Runtime {
         securityNote: detectPromptExtraction(message) ? PROMPT_EXTRACTION_GUARD : undefined,
         apiConnectionId: turnTarget.connectionId,
       });
+      const hold=needsReview||evidence(this.store,contract).some(e=>e.kind==="action"&&e.payload.tool==="plugin_access");
       let assistantText = "";
       let finalAnswer = "";
       let assistantThinking = "";
@@ -2544,6 +2558,10 @@ export class Runtime {
         finalAnswer=reviewed.answer;
         workbenchArtifact=reviewed.artifact;
         delivery=reviewed.verdict.decision;
+        if(delivery!=="PASS"&&!assistantError&&(!binding||this.store.workbenchSessionActive(session.id,binding.workbench.id,binding.workbench))){
+          const changes=confirmedChanges(this.store,contract,activeWorkspaceDir);
+          if(changes)finalAnswer=changes+"\n\n"+finalAnswer;
+        }
         assistantText="";
         appendEvidence(this.store,contract,"usage",assistantUsage);
       }
@@ -2557,7 +2575,7 @@ export class Runtime {
       }
 
       if (assistantError) {
-        const text = `任务未完成：${redactSecrets(assistantError, knownSecrets)}`;
+        const text = [confirmedChanges(this.store,contract,activeWorkspaceDir),`任务未完成：${redactSecrets(assistantError, knownSecrets)}`].filter(Boolean).join("\n\n");
         if (assistantText) emit({ type: "replace", text });
         emit({ type: "error", message: text });
         persistAssistant(text);
@@ -2577,7 +2595,7 @@ export class Runtime {
         emit({ type: "replace", text: assistantText });
       }
 
-      if (!workbenchArtifact&&assistantText.trim() && needsNotificationNotice(instruction, assistantText)) {
+      if ((!delivery||delivery==="PASS")&&!workbenchArtifact&&assistantText.trim() && needsNotificationNotice(instruction, assistantText)) {
         assistantText += NO_OUTBOUND_NOTIFICATION_NOTICE;
         emit({ type: "delta", text: NO_OUTBOUND_NOTIFICATION_NOTICE });
       }
@@ -2702,7 +2720,7 @@ export class Runtime {
     );
     const binding = new WorkbenchService(this.store).forSession(sessionId, incoming);
     const requestText = incoming;
-    const turnBrief = binding && workbenchBrief(incoming);
+    const turnBrief = binding ? workbenchBrief(incoming) : textBrief(incoming);
     const materialOnly = turnBrief?.kind === "material";
     if (materialOnly) incoming = turnBrief.goal;
     const historyMessages = buildHistoryMessagesForAgent(materialOnly ? [] : prior, {
@@ -2773,7 +2791,7 @@ export class Runtime {
       priorHistory: prior,
       turnStartedAtMs,
     });
-    const customSkills = binding ? [] : this.store.listCustomSkills().filter((s) => s.enabled);
+    const customSkills = binding || materialOnly ? [] : this.store.listCustomSkills().filter((s) => s.enabled);
     // Project only fresh interactive delivery contracts. Do not change the
     // workbench preset or a worker's independent grant on a later request.
     const exportExclusions=standalone&&!activeSessionTasks.length&&!customSkills.length&&
@@ -2782,7 +2800,7 @@ export class Runtime {
       !contract.parentId&&!contract.taskId&&!contract.runId
       ?excludedExportControls(incoming,binding?.workbench.instructions):undefined;
     if(exportExclusions)for(const tool of exportExclusions)limits.denied.add(tool);
-    const granted = role?.tools ?? this.applyTurnLimits(this.plugins.availableToolNames(),limits);
+    const granted = role?.tools ?? (materialOnly ? [] : this.applyTurnLimits(this.plugins.availableToolNames(),limits));
     // A workbench's own controls always take precedence. Only unbound
     // reports can inspect their provider's account-level source status.
     const lookup=!binding&&!limits.watch?limits.source?.report:undefined;
@@ -2803,7 +2821,10 @@ export class Runtime {
       turnOptions.deferAutomation(row.id);
       return true;
     };
-    const scope=role??(limits.selected?{pluginIds:[],tools:granted,sourceTypes:[],channels:[],toolOnly:true}:undefined);
+    const scope = role ?? (materialOnly || limits.selected ? {
+      pluginIds: [], tools: granted, sourceTypes: [], channels: [], toolOnly: true,
+      ...(materialOnly ? { briefMode: "material" as const } : {}),
+    } : undefined);
     const tags = binding && scopedTags(binding.workbench);
     const monitorNotice=role&&!turnOptions?.securityNote&&!limits.selected&&!limits.denied.has("notify_user")&&
       !limits.denied.has("create_monitor")&&!limits.monitor&&!limits.watch&&!role.toolOnly
@@ -2866,7 +2887,12 @@ export class Runtime {
     const sourceFile=singleSource&&(readers.length===1||!directGrant.length)
       ?{reader:readers[0],translation:/翻译|译文/.test(contract.goal)}:undefined;
     const omitPersonal=materialOnly||sourceScope||limits.office?.fromWorkspace||excludesPersonalContext(incoming);
+    const access=incoming&&!binding&&!scope&&!omitPersonal&&!limits.monitor&&!limits.watch&&!limits.suppliedOnly&&
+      !limits.office&&!turnOptions?.referenceContext&&!turnOptions?.securityNote&&!contract?.taskId&&!contract?.runId
+      ?this.plugins.accessFor(incoming,prior.slice().reverse().find(m=>m.role==="user"&&m.sessionId===sessionId)?.text):[];
+    if(contract&&access.length)appendEvidence(this.store,contract,"action",{tool:"plugin_access",entries:access,observedAt:nowIso()});
     const extras = {
+      access,
       sourceFile,
       profile: omitPersonal?undefined:clipText(renderProfileForPrompt(readProfile(this.store)), MAX_PROFILE_PROMPT_CHARS),
       profileReadOnly: !!binding || limits.denied.has("update_profile"),
@@ -2882,7 +2908,7 @@ export class Runtime {
       // steer a public lookup towards private briefs. Use list_files on demand.
       workspaceSummary: scope||limits.watch||limits.monitor ? undefined : this.summarizeWorkspaceDir(activeWorkspaceDir),
       customSkills,
-      referenceContext: turnOptions?.referenceContext,
+      referenceContext: materialOnly && !binding ? undefined : turnOptions?.referenceContext,
       pluginHints: query?[granted.length?query.hint:"本轮指定查询未启用或不在当前工作台权限内。说明限制，不得推断查询结果。"]:
         role?.officeLookup?
         [role.tools.length?"仅在指定应用查找。搜索也会匹配正文，按标题核实。站内链接用 #/office/"+role.officeLookup+"/ 加实际条目 ID，不能当成公开分享链接。":
@@ -2893,7 +2919,7 @@ export class Runtime {
         incoming?{message:incoming,root:activeWorkspaceDir}:undefined),
       workbenchScope: scope,
       explicitLayout: binding?.constrained,
-      workbenchContext: childWrite?[binding?.context,"关注任务可按指定权限处理工作区记录。当前对话使用在线应用交付，不另写工作区文件。"].filter(Boolean).join("\n"):
+      workbenchContext: materialOnly && !binding ? "仅依据本条消息中的材料，在对话里直接给出结果。" : childWrite?[binding?.context,"关注任务可按指定权限处理工作区记录。当前对话使用在线应用交付，不另写工作区文件。"].filter(Boolean).join("\n"):
         limits.watch?[binding?.context,watchGuide(limits.watch)].filter(Boolean).join("\n"):
         limits.monitor?[binding?.context,"核对已有来源，仅创建站内只读监控。前台准备和交付所需的权限不转交后台。核验已有计划时保持原配置。"].filter(Boolean).join("\n"):
         binding?.context ?? (limits.selected?"按本轮明确指定的工具范围完成任务。":
@@ -2994,10 +3020,13 @@ export class Runtime {
       deniedControls:childWrite?new Set([...limits.denied,"write_file","create_task","schedule_task","add_calendar_source",
         "add_webhook_source","feishu_status","feishu_configure","decide_message"]):limits.denied,
       observeRoutes:routes?(signal)=>routes.observe(signal):undefined,
+      recordNativeRead:(tool,call,text,error)=>{
+        if(contract)recordNativeRead(this.store,contract,tool,call,text,error);
+      },
       recordListing: (tool,visibleCount,entries)=>{
         if(turnOptions?.contract)appendEvidence(this.store,turnOptions.contract,"action",{
           tool,visibleCount,scope:binding?"workbench_session":"account",clipped:visibleCount>entries.length,
-          ...(["list_tasks","list_inbox"].includes(tool)?{observedAt:nowIso()}:{}),
+          observedAt:nowIso(),
           entries:entries.map(({name,...entry})=>{
             const task=tool==="list_tasks"&&routes?routes.listed(entry.id,entry.status):undefined;
             const summary=task?.status==="done"&&task.summary?plainInbox(task.summary):undefined;
@@ -3043,7 +3072,7 @@ export class Runtime {
         const deferred=deferForFiles(monitor);
         const saved=turnOptions?.contract && this.store.getMonitor(monitor.id);
         if (turnOptions?.contract) appendEvidence(this.store,turnOptions.contract,"action",{
-          tool:"create_monitor",id:monitor.id,name:monitor.name,enabled:monitor.enabled,sourceCount:monitor.sourceIds.length,
+          tool:"create_monitor",id:monitor.id,name:monitor.name,enabled:monitor.enabled,sourceCount:monitor.sourceIds.length,observedAt:nowIso(),
           ...(saved && saved.originChatSessionId===sessionId ? monitorRuleEvidence(this.store,saved) : {}),
           deferred,
           tools:monitor.tools,volume:monitor.volume,channel:monitor.output?.channel,notify:monitor.output?.notify,
@@ -3094,6 +3123,10 @@ export class Runtime {
           ...(patch.intent !== undefined ? { intentSource: "chat" } : {}),
         });
         if (updated) {
+          if(contract)appendEvidence(this.store,contract,"action",{
+            tool:"update_monitor",id:updated.id,enabled:updated.enabled,observedAt:nowIso(),
+            ...(updated.originChatSessionId===sessionId?monitorRuleEvidence(this.store,updated):{}),
+          });
           try {
             appendHistoryJournal(this.store, {
               kind: "monitor_updated",
@@ -3256,7 +3289,7 @@ export class Runtime {
           originChatSessionId: sessionId,
           workspaceDir: activeWorkspaceDir,
         }));
-        if(turnOptions?.contract)appendEvidence(this.store,turnOptions.contract,"action",{tool:"create_task",title:task.title,status:task.status});
+        if(turnOptions?.contract)appendEvidence(this.store,turnOptions.contract,"action",{tool:"create_task",id:task.id,title:task.title,status:task.status});
         try {
           appendHistoryJournal(this.store, {
             kind: "task_created",
@@ -3549,8 +3582,8 @@ export class Runtime {
           })),
         };
       },
-      buildDigest: (date) => buildDigest(this.store, { date }).markdown,
-      buildWeekly: (weeksAgo) => buildWeeklyReport(this.store, new Date(), weeksAgo ?? 0).markdown,
+      buildDigest: date=>reportSnapshot(this.store,contract,buildDigest(this.store,{date})),
+      buildWeekly: weeksAgo=>reportSnapshot(this.store,contract,buildWeeklyReport(this.store,new Date(),weeksAgo??0)),
       getTask: (id) => this.store.getTask(id),
       apiKeyFor: (provider) => this.store.apiKeyFor(provider, turnTarget.connectionId),
       modelOverride: { provider: turnTarget.provider, model: turnTarget.model },
@@ -3590,131 +3623,20 @@ export class Runtime {
 
     const tools: ChatToolTrace[] = [];
     let reply: string;
-    const sessObj = sessionId ? this.store.getChatSession(sessionId) : undefined;
-    const wsRoot = resolveWorkspaceRoot(this.store, sessObj?.workspaceDir);
 
-    const runDemoToolTrace = async (toolName: string, args: Record<string, unknown>) => {
-      const toolId = uid("tool");
-      const input = formatTraceValue(args);
-      emit({ type: "tool", phase: "start", id: toolId, name: toolName, input });
-      const startedAt = Date.now();
-      const res = await executeTool(
-        this.store,
-        { allowedTools: [toolName], workspaceDir: wsRoot },
-        toolName,
-        args,
-      );
-      const output = res.content.map((b) => b.text).join("\n");
-      const durationMs = Date.now() - startedAt;
-      tools.push({ id: toolId, name: toolName, status: res.isError ? "error" : "done", input, output, durationMs });
-      emit({ type: "tool", phase: "end", id: toolId, name: toolName, isError: Boolean(res.isError), output, durationMs });
-      return { output, isError: Boolean(res.isError) };
-    };
-
+    // A demo has no model to resolve an ambiguous grant. Never start a
+    // purchase, recruiting workflow or financial monitor from a keyword.
     if (/(A股|沪深|量化盯盘|买入价格)/i.test(message)) {
-      const scanRes = await runDemoToolTrace("ashare_screen", {
-        symbols: "600519,300750,601318,002594,600036,000333",
-        topK: 3,
-      });
-      const src = this.store.addSource({
-        name: "A股核心标的实时量化数据流",
-        type: "ashare",
-        config: { symbols: "600519,300750,601318,002594,600036,000333", minBuyScore: 68, includeWatchSetup: true },
-      });
-      const monitor = this.store.addMonitor({
-        name: "A股核心行情常驻量化盯盘",
-        intent: message,
-        sourceIds: [src.id],
-        volume: { mode: "immediate", minIntervalMinutes: 5, topK: 4, maxTasksPerDay: 0 },
-        tools: ["ashare_quote", "ashare_quant_analyze", "ashare_screen"],
-        originType: "chat",
-        originChatSessionId: sessionId,
-        intentSource: "chat",
-      });
-      this.wake(monitor.sourceIds);
-      reply =
-        `演示模式：已为你开启常驻任务「${monitor.name}」（每分钟巡检沪深实时行情与前复权日 K 线多因子数据流；严格仅做信号提醒，绝不代客买卖）。\n\n` +
-        `首轮实盘量化扫描快照（含建议买入价格区间、目标/止损卖出价格与持仓比例）：\n\n${scanRes.output.slice(0, 1400)}`;
-    } else if (/(悦荔|荔枝冰酒|抢购)/i.test(message)) {
-      const rushRes = await runDemoToolTrace("taobao_rush_cart", {
-        shopName: "悦荔官方旗舰店",
-        keyword: "荔枝冰酒",
-        quantity: 1,
-        autoAddToCart: true,
-      });
-      const tbSrc = this.store.addSource({
-        name: "淘宝 · 悦荔官方旗舰店荔枝冰酒",
-        type: "taobao",
-        config: { mode: "rush", shopName: "悦荔官方旗舰店", keyword: "荔枝冰酒", quantity: 1, autoAddToCart: true },
-      });
-      const jdSrc = this.store.addSource({
-        name: "京东 · 悦荔官方旗舰店荔枝冰酒",
-        type: "jd",
-        config: { mode: "rush", shopName: "悦荔官方旗舰店", keyword: "荔枝冰酒", quantity: 1, autoAddToCart: true },
-      });
-      const monitor = this.store.addMonitor({
-        name: "在悦荔官方旗舰店抢购一瓶荔枝冰酒",
-        intent: message,
-        sourceIds: [tbSrc.id, jdSrc.id],
-        volume: { mode: "immediate", minIntervalMinutes: 1, topK: 4, maxTasksPerDay: 0 },
-        tools: ["taobao_rush_cart", "jd_rush_cart", "taobao_purchase_handoff", "jd_purchase_handoff"],
-        originType: "chat",
-        originChatSessionId: sessionId,
-        intentSource: "chat",
-      });
-      this.wake(monitor.sourceIds);
-      reply =
-        `演示模式：已开启常驻抢购盯盘「${monitor.name}」，同时高频盯紧淘宝与京东「悦荔官方旗舰店」放货动态；一旦现货上架将自动安全加入购物车（严禁自动提交订单或支付），并第一时间提醒你本人确认付款。\n\n` +
-        `${rushRes.output.slice(0, 900)}`;
-    } else if (/(脉脉|BOSS|直聘|求职盯岗|投递简历)/i.test(message)) {
-      const statusCheck = inspectUserResume(this.store, wsRoot);
-      if (!statusCheck.ready) {
-        await runDemoToolTrace("resume_status", {});
-        reply =
-          "演示模式：在接入脉脉与 BOSS直聘开启常驻盯岗前，我需要先获取你的简历才能精准匹配岗位与生成自荐话术。请直接在此粘贴简历正文，或点击输入框下方「📎 上传文件/简历」上传 PDF / Word / Markdown 简历，并告诉我意向城市与期望薪资。";
-      } else {
-        const matchRes = await runDemoToolTrace("boss_resume_match", {
-          keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
-          city: statusCheck.profile?.preferredCities[0] || "北京",
-        });
-        const bossSrc = this.store.addSource({
-          name: "BOSS直聘 · 简历匹配盯岗",
-          type: "boss",
-          config: {
-            mode: "smart",
-            keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
-            city: statusCheck.profile?.preferredCities[0] || "北京",
-            minMatchScore: 55,
-          },
-        });
-        const mmSrc = this.store.addSource({
-          name: "脉脉 · 岗位与内推盯岗",
-          type: "maimai",
-          config: {
-            mode: "smart",
-            keyword: statusCheck.profile?.targetRoles[0] || "AI Agent 工程师",
-            minMatchScore: 55,
-          },
-        });
-        const monitor = this.store.addMonitor({
-          name: "脉脉与 BOSS直聘常驻求职匹配",
-          intent: message,
-          sourceIds: [bossSrc.id, mmSrc.id],
-          volume: { mode: "continuous", minIntervalMinutes: 30, topK: 5, maxTasksPerDay: 0 },
-          tools: ["resume_status", "boss_resume_match", "boss_apply_handoff", "maimai_resume_match", "maimai_outreach_handoff"],
-          originType: "chat",
-          originChatSessionId: sessionId,
-          intentSource: "chat",
-        });
-        this.wake(monitor.sourceIds);
-        reply =
-          `演示模式：已识别你的简历档案（${statusCheck.profile?.headline ?? "求职者画像"}），并开启常驻盯岗任务「${monitor.name}」。\n\n` +
-          `${matchRes.output.slice(0, 1000)}`;
-      }
-    } else if (/(全部操作|本地.*PPT|git diff|日报与周报)/i.test(message)) {
-      await this.ensureFreshActivities(0);
-      const digestMd = buildDigest(this.store, {}).markdown;
-      reply = `演示模式：已实时同步系统内全部操作、类 git diff 差异及本机外部文件/PPT 变更，汇总日报如下：\n\n${digestMd}`;
+      reply="演示模式下没有创建盯盘任务。连接模型后可设置观察范围和提醒条件。";
+    } else if (/(淘宝|天猫|京东|悦荔|购物车|到货|加购|抢购)/i.test(message)) {
+      reply="演示模式下未访问购物平台、加购或创建任务。请先确定平台、商品链接和规格。";
+    } else if (/(脉脉|BOSS|直聘|求职|投递简历)/i.test(message)) {
+      reply="演示模式下没有读取简历、匹配职位或投递。求职前可以先准备简历、意向岗位、城市和期望薪资。";
+    } else if (/(全部操作|本地.*PPT|git diff|日报|周报)/i.test(message)) {
+      const reports=[];
+      if(!/周报/.test(message)||/日报/.test(message))reports.push(buildDigest(this.store,{}).markdown);
+      if(/周报/.test(message))reports.push(buildWeeklyReport(this.store,new Date(),0).markdown);
+      reply="演示模式，仅汇总已记录的活动。\n\n"+reports.join("\n\n");
     } else if (wantsMonitor) {
       const source = state.sources.find((candidate) => candidate.id === "arxiv-ai") ?? state.sources[0];
       if (source) {

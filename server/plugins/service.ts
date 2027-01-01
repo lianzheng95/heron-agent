@@ -138,6 +138,48 @@ export class PluginService {
     return stored === undefined ? manifest.defaultEnabled : stored;
   }
 
+  /** Only switches and field presence. Never export config values or infer login. */
+  availability(id:string) {
+    const plugin=this.get(id);
+    if(!plugin||!this.enabled(id))return "disabled" as const;
+    const required=plugin.fields.filter(f=>f.required);
+    const alternatives=plugin.access?.anyOf;
+    if(required.length||alternatives?.length){
+      const config=this.config(id);
+      if(required.some(f=>!present(config[f.key])))return "needs_setup" as const;
+      if(alternatives?.length&&!alternatives.some(k=>present(config[k])))return "limited" as const;
+    }
+    return "enabled" as const;
+  }
+
+  // This is explanatory evidence, never a grant. No dynamic plugin text,
+  // disabled executors or credential values enter the model context.
+  accessFor(message:string,previousUserText=""){
+    const lookup=(query:string)=>{
+      const text=query.toLowerCase().replace(/\s+/g,"");
+      return this.manifests.filter(p=>{
+        if(p.dynamic||p.locked)return false;
+        const terms=[p.id,p.name,...(p.access?.aliases??[])];
+        return terms.some(t=>t.length>=2&&(/^[a-z0-9_-]+$/i.test(t)
+          ?new RegExp("(?:^|[^a-z0-9])"+t+"(?:$|[^a-z0-9])","i").test(query)
+          :text.includes(t.toLowerCase().replace(/\s+/g,""))));
+      });
+    };
+    // Use history only to resolve a reference, never to replay a login, tool
+    // grant or old status. Re-read the switches on every such turn.
+    const stateRequest=/接入|启用|停用|可用|配置|登录|连接/.test(message);
+    let matched=lookup(message);
+    if(!matched.length&&previousUserText&&stateRequest&&
+       /(?:两家|两个|上述|这[些两几]|刚才|前述|之前|该|它们|那[些两几]).{0,8}(?:平台|插件|服务|来源|数据源)/u.test(message)){
+      const prior=lookup(previousUserText);
+      if(prior.length>0&&prior.length<=4&&(!/两家|两个/.test(message)||prior.length===2))matched=prior;
+    }
+    return matched.flatMap(p=>{
+      const status=this.availability(p.id);
+      return status==="enabled"&&!stateRequest?[]:[{id:p.id,name:p.name,status}];
+    }).slice(0,8);
+  }
+
   enabledIds(): string[] {
     return this.manifests.filter((manifest) => this.enabled(manifest.id)).map((manifest) => manifest.id);
   }

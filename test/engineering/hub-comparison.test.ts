@@ -20,7 +20,7 @@ const reason="两榜比较：4 条可比条目 likes 增幅低于 2%。";
 const row={date,fetched_at:now.fetched_at,rules:["R1","R2"],alerts:[],no_alert_reason:reason};
 const lead="快照已追加到 "+file+"，审计已追加到 "+audit+"。";
 const op=(payload:Receipt)=>({kind:"operation",payload} as Evidence);
-function setup(t:TestContext,opts:{prior?:typeof old;current?:typeof now;skipRead?:boolean;raw?:string}={}){
+function setup(t:TestContext,opts:{prior?:typeof old;current?:typeof now;skipRead?:boolean;raw?:string;sortLine?:string}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"hub-fixture-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const drafts=new RunDrafts("run",root);
@@ -29,7 +29,7 @@ function setup(t:TestContext,opts:{prior?:typeof old;current?:typeof now;skipRea
   const history=(["models","datasets"] as const).map(k=>{
     const entries=current[k],models=k==="models";
     const excerpt="Hugging Face "+(models?"模型":"数据集")+"检索结果（共 "+entries.length+" 条）：\n"+
-      entries.map(v=>"- "+v.id+" (♥"+v.likes+" · ↓"+v.downloads+")\n  https://huggingface.co/"+
+      (opts.sortLine ? opts.sortLine + "\n" : "") + entries.map(v=>"- "+v.id+" (♥"+v.likes+" · ↓"+v.downloads+")\n  https://huggingface.co/"+
         (models?"":"datasets/")+v.id).join("\n");
     return op({tool:"hf_search_models",call:k,status:"ok",excerpt,outputHash:digest(excerpt),parameters:{limit:entries.length}});
   });
@@ -51,6 +51,13 @@ function setup(t:TestContext,opts:{prior?:typeof old;current?:typeof now;skipRea
   };
   return {amend,fix,history,hint,root,drafts,original,candidate};
 }
+test("the sort metadata is bounded and cannot introduce extra catalog rows", t => {
+  const sortLine = "请求排序=trending（降序），仅限返回样本，未核验发布者身份。";
+  assert.match(setup(t, {sortLine}).hint!, /共有3项/);
+  for (const line of [sortLine + "额外", sortLine.replace("trending", "other"), sortLine + "\n" + sortLine])
+    assert.equal(setup(t, {sortLine: line}).hint, undefined);
+});
+
 test("paired ranks and distinct maxima come from observed counts, with no identifiers in the hint",t=>{
   const {hint,fix,root,original}=setup(t);
   assert.match(hint!,/今日第2条快照，共有3项，点赞变化2项、持平1项/);

@@ -120,6 +120,7 @@ const KNOWN_SKILLS = [
   "全栈",
   "算法",
   "测试",
+  "Power BI",
   "运维",
   "Figma",
   "UI",
@@ -133,7 +134,10 @@ export function skillsMentioned(text:string){
     const re = /^[A-Za-z0-9+#.]+$/.test(skill)
       ? new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i")
       : new RegExp(escaped, "i");
-    if (re.test(text) && !skills.includes(skill)) {
+    // Examples and fixture disclaimers are not evidence of QA experience.
+    const content = skill==="测试" ? text.replace(/(?:供|用于|用作|作为)测试(?=用?的|[，。,.\s]|$)|测试用?(?:虚构|模拟|示例)?(?:简历|样例|样本)/g,"") : text;
+    const found=skill==="Power BI"?/(?:^|[^a-z0-9])power\s*bi(?:$|[^a-z0-9])/i.test(content):re.test(content);
+    if (found && !skills.includes(skill)) {
       skills.push(skill);
     }
   }

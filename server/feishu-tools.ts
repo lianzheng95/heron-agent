@@ -129,8 +129,13 @@ export async function runFeishuTool(
   if (!service) return fail("飞书能力没有挂载到当前运行时。");
   try {
     switch (name) {
-      case "feishu_list_chats":
+      case "feishu_list_chats": {
+        if (args.accessOnly !== undefined && typeof args.accessOnly !== "boolean") return fail("accessOnly 只能为布尔值");
+        if (args.accessOnly) return ok("本地接入检查（飞书）：" +
+          (service.configured ? "应用凭据已填写，群权限待核实。" : "应用凭据未配置，停止查询。") +
+          "未联网，未读取会话，不能判断有哪些群。");
         return await listChats(service,observe);
+      }
       case "feishu_read_messages":
         return await readMessages(service, args,observe);
       case "feishu_send_message":

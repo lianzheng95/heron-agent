@@ -42,7 +42,7 @@ Heron 是一款运行在你电脑上的个人 AI 助手。你可以在对话里�
 
 1. [下载 Windows 安装包](https://github.com/lianzheng95/heron-agent/releases/latest)或[从源码启动](docs/getting-started.md#从源码运行)，创建本地用户。
 2. 选择模型服务商，填写 API Key。在「插件」中开启所需功能，连接相应的信息源。
-3. 打开对话，描述要完成的任务。需要定期执行时，告诉 Heron 何时运行、结果放在哪里。
+3. 打开「新会话」，点击一张[自带材料的样例卡片](docs/getting-started.md#试用新会话样例)，或直接描述自己的任务。需要定期执行时，说明时间和交付位置。
 
 关闭主窗口后，Heron 仍可在系统托盘中运行。要让任务按时执行，请让电脑保持唤醒。
 
@@ -100,31 +100,33 @@ Heron 在本机保存对话和记忆。调度器常驻后台，在指定时间�
 
 ## 测试结果
 
-我们使用 DeepSeek Flash、公开外部数据和隔离的业务样本进行测试。题库共 830 题，下表仅对比四组配置都已评分的 **320 道题**。每轮都取得必要的工具结果，且整段对话满足任务要求，才算严格通过。
+我们用 DeepSeek Flash、公开数据和隔离业务资料，对基线和默认推理版的固定代码快照各测试了 **830 道题**。严格通过要求每轮取得必要的工具结果，整段对话也要满足任务要求。桌面交付、定时执行和通知送达单独验证。
 
 <table>
   <thead>
     <tr></tr>
-    <tr><th align="left">指标</th><th align="right">基线</th><th align="right">优化后</th></tr>
+    <tr><th align="left">指标</th><th align="right">基线</th><th align="right">默认推理</th></tr>
   </thead>
   <tbody>
-    <tr><td>严格通过率</td><td align="right">72.8% (233/320)</td><td align="right"><strong>84.1% (269/320)</strong></td></tr>
+    <tr><td>严格通过率</td><td align="right">71.9% (597/830)</td><td align="right"><strong>86.4% (717/830)</strong></td></tr>
   </tbody>
   <tbody>
-    <tr><td>跨插件任务通过率</td><td align="right">66.7%</td><td align="right">84.3%</td></tr>
+    <tr><td>跨插件任务通过率</td><td align="right">68.2%</td><td align="right">87.4%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>至少五轮的任务通过率</td><td align="right">59.7%</td><td align="right">79.1%</td></tr>
+    <tr><td>至少五轮的任务通过率</td><td align="right">62.9%</td><td align="right">83.7%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>工具召回率</td><td align="right">94.8%</td><td align="right">98.7%</td></tr>
+    <tr><td>工具召回率</td><td align="right">95.4%</td><td align="right">99.1%</td></tr>
   </tbody>
   <tbody>
-    <tr><td>输入缓存命中率</td><td align="right">53.6%</td><td align="right">55.8%</td></tr>
+    <tr><td>输入缓存命中率</td><td align="right">56.9%</td><td align="right">57.0%</td></tr>
   </tbody>
 </table>
 
-总 Token 用量增加约 0.4%。计入共享队列等待后，单轮耗时 P95 从 10.29 秒升至 26.20 秒。[测试方法、完整数据与局限](docs/evaluation.md)
+总 Token 用量增加 5.8%。计入共享队列等待后，单轮耗时 P95 从 15.44 秒变为 19.36 秒。[分项结果与局限](docs/evaluation.md)
+
+后续[插件专项复测](test/reports/plugin-retest-20270101/README.md)中，450 题严格通过率从 80.4% 升至 82.4%。提升主要来自权限核验，290 道业务题通过率从 92.1% 降至 89.3%。
 
 ## 文档
 

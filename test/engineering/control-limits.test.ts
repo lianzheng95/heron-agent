@@ -137,7 +137,7 @@ test("a ban on new sources rejects hidden inline creation but accepts an existin
   }
 });
 
-const carts=["jd_rush_cart","taobao_rush_cart"];
+const carts=["jd_rush_cart","taobao_rush_cart","jd_purchase_handoff","taobao_purchase_handoff"];
 test("cart prohibition differs from duplicate prevention, quoted examples and add-on pricing",()=>{
   for(const text of ["不要实际加购/下单/付款","不要加购或下单","请勿下单、加购","禁止自动帮我加入购物车","只做查价，别加购"]){
     assert.deepEqual(limits(text),new Set(carts),text);
@@ -154,7 +154,8 @@ test("cart restrictions reach scheduled and immediate workers even with no expli
   const full=tools(session,"搜索商品。");
   const view=tools(session,"建一个后台任务和一个定时计划，只查价，不要实际加购。");
   for(const id of ["jd","taobao"]){
-    assert.ok(full.has(id+"_rush_cart")&&!view.has(id+"_rush_cart"));
+    for(const action of ["_rush_cart","_purchase_handoff"])
+      assert.ok(full.has(id+action)&&!view.has(id+action),id+action);
     assert.ok(view.has(id+"_search"));
   }
   const call=(name:string,args:object)=>view.get(name).execute("offline",args);

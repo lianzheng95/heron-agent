@@ -260,6 +260,7 @@ export async function fetchMaimaiSource(
 export const maimaiPlugin: PluginManifest = {
   id: "maimai",
   name: "脉脉智能盯岗与内推匹配接力",
+  access:{aliases:["脉脉"],anyOf:["sessionCookie","apiUrl"]},
   description:
     "结合用户求职简历（RESUME.md）常驻追踪脉脉职位与同行内推机会，输出 5 维匹配度评分、定制内推破冰私信与官方沟通接力。",
   icon: "🤝",

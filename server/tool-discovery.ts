@@ -29,10 +29,12 @@ const common = ["list_sources","list_files","read_file","write_file","update_pro
 const continuation = /(?:呢(?:[?？。！!，,\s]|$)|同一|同样|刚才|上(?:次|个|一)|前(?:面|者|一个)|后者|再(?:查|看|找|算)|继续|那(?:个|份|条|家|封|么|里|边)|另一个|也查|相比|合计|(?:比对|对照|再看|核对).{0,10}(?:\d+月|同月|上月|下月)|\b(?:what about|how about|same|earlier|previous|again)\b)/i;
 const aliases: Record<string, string> = {
   list_sources: "信息源 订阅 RSS webhook",
+  list_monitors: "监控列表 关注任务 哪些监控 绑定关系 监控状态 启用 暂停",
   feishu_status: "飞书连接 飞书是否 飞书传输 飞书状态 feishu_status",
   create_monitor: "监控 关注 订阅 跟踪 提醒 来源 rss webhook",
   weekly_digest: "每周 周报",
   daily_digest: "日报 每日简报",
+  usage_report: "用量统计 费用 令牌消耗 token 成本",
   schedule_task: "定时 每天 每周 每月 每日 周期",
   create_task: "后台任务",
   list_tasks: "任务进度",
